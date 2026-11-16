@@ -613,13 +613,44 @@ function drawReplayOverlays() {
   }
 }
 
+// 与 mapEditorSession.convexHull 同算法：去重 + monotone chain，避免乱序 clearances 画出穿车对角线
+function cross(origin: Point, left: Point, right: Point) {
+  return (left.x - origin.x) * (right.y - origin.y) - (left.y - origin.y) * (right.x - origin.x)
+}
+
+function clearanceOutline(points: Point[]): Point[] {
+  const unique = [
+    ...new Map(
+      points
+        .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y))
+        .map((p) => [`${p.x},${p.y}`, p] as const)
+    ).values()
+  ].sort((a, b) => (a.x === b.x ? a.y - b.y : a.x - b.x))
+  if (unique.length <= 2) return unique
+  const lower: Point[] = []
+  const upper: Point[] = []
+  for (const point of unique) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], point) <= 0) lower.pop()
+    lower.push(point)
+  }
+  for (let i = unique.length - 1; i >= 0; i -= 1) {
+    const point = unique[i]
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], point) <= 0) upper.pop()
+    upper.push(point)
+  }
+  lower.pop()
+  upper.pop()
+  return [...lower, ...upper]
+}
+
 function drawClearances() {
-  if (!ctx || store.clearances.length < 2) return
+  if (!ctx) return
+  const outline = clearanceOutline(store.clearances)
+  if (outline.length < 2) return
   ctx.strokeStyle = '#f59e0b'
   ctx.lineWidth = 2
-  // 将 clearances 各点按顺序连成一圈闭合多边形
   ctx.beginPath()
-  store.clearances.forEach((p, i) => {
+  outline.forEach((p, i) => {
     const s = worldToScreen(p)
     if (i === 0) ctx!.moveTo(s.x, s.y)
     else ctx!.lineTo(s.x, s.y)
