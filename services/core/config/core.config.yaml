@@ -111,6 +111,10 @@ taskflow:
   low_battery_pct: 20
   resume_battery_pct: 80
   poll_ms: 500
+  # auto_drive 到位判定：路线结束时车辆与目标 PathPoint 距离上限（毫米）
+  auto_drive_arrive_mm: 500
+  # wait 节点超时 = time + 本值（秒）；time=-1 不设超时
+  wait_timeout_margin_s: 30
 # 安全：急停上升沿强制退出现场锁
 safety:
   estop_exit_site: true

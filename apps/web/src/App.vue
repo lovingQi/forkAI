@@ -1,6 +1,6 @@
 <template>
   <div class="app-root">
-    <header v-if="route.name !== 'boot'" class="app-header">
+    <header v-if="route.name !== 'boot' && !isHmi" class="app-header">
       <div class="brand"><span class="brand-mark">EASYFORK</span><span class="brand-sub">玖物智能叉车</span></div>
       <div class="meta">
         <span class="veh">{{ session.vehicleId || '未选车' }}</span>
@@ -32,11 +32,11 @@
     </header>
 
     <div class="app-body" :class="{ 'nav-bottom': navBottom }">
-      <AppNav v-if="showNav && !navBottom" />
-      <main class="app-main" :class="{ 'is-dash': isDash, 'is-boot': route.name === 'boot' }">
+      <AppNav v-if="showNav && !navBottom && !isHmi" />
+      <main class="app-main" :class="{ 'is-dash': isDash, 'is-boot': route.name === 'boot', 'is-hmi': isHmi }">
         <router-view />
       </main>
-      <AppNav v-if="showNav && navBottom" />
+      <AppNav v-if="showNav && navBottom && !isHmi" />
     </div>
 
     <el-dialog v-model="siteVisible" title="现场授权 · SITE AUTHORIZATION" width="420px" class="auth-dialog">
@@ -90,6 +90,7 @@ const showNav = computed(
   () => session.paired && consoleStore.setupCompleted === true && !['boot', 'pair', 'welcome', 'setup'].includes(String(route.name))
 )
 const isDash = computed(() => route.name === 'dashboard')
+const isHmi = computed(() => route.path.startsWith('/hmi'))
 const showHudToggle = computed(() => route.name === 'dashboard')
 const canForce = computed(() => consoleStore.isKiosk || !!consoleStore.status?.allowRemoteForce)
 
@@ -260,6 +261,7 @@ body,
 .app-main { flex: 1; min-width: 0; min-height: 0; padding: 12px; display: flex; flex-direction: column; }
 .app-main.is-dash { padding: 0; }
 .app-main.is-boot { padding: 0; }
+.app-main.is-hmi { padding: 0; }
 .app-main > * { flex: 1; min-height: 0; }
 .auth-code {
   font-family: var(--hud-mono, Consolas, monospace);

@@ -116,7 +116,9 @@ const NODE_TYPES = [
   { type: 'follow_back', label: '点到点/盲叉' },
   { type: 'get_pallet', label: '栈板识别取货' },
   { type: 'charge', label: '自动充电' },
-  { type: 'drive', label: '定时点动' }
+  { type: 'drive', label: '定时点动' },
+  { type: 'auto_drive', label: '前往点位' },
+  { type: 'wait', label: '停留等待' }
 ]
 
 const flowId = ref('')

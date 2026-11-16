@@ -58,7 +58,9 @@ const TYPE_LABELS: Record<string, string> = {
   follow_back: '点到点/盲叉',
   get_pallet: '栈板识别取货',
   charge: '自动充电',
-  drive: '定时点动'
+  drive: '定时点动',
+  auto_drive: '前往点位',
+  wait: '停留等待'
 }
 
 function typeLabel(t: string) {

@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 
 _ASCII_STATION = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
-_STATION_KEYS = ("start_name", "target_name", "goal")
+_STATION_KEYS = ("start_name", "target_name", "goal", "goal_name")
 
 
 def strip_spoken_station_suffix(name: str) -> str:
@@ -68,6 +68,39 @@ def extract_path_point_names(payload) -> list[str]:
                 elif isinstance(p, str):
                     _add(p)
     return names
+
+
+def extract_path_point_poses(payload) -> dict:
+    """从 Jarvis GET /api/map JSON 取 PathPoint 坐标：{名称: (x_mm, y_mm, yaw_deg)}。
+
+    UMCL 的 pose 为字符串 "x y yaw"（毫米、度）；解析失败的点跳过。
+    """
+    if not isinstance(payload, dict):
+        return {}
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        data = payload
+    objs = data.get("Objs") or data.get("objs")
+    if not isinstance(objs, dict):
+        return {}
+    pts = objs.get("PathPoint") or objs.get("pathPoint") or []
+    out: dict = {}
+    if not isinstance(pts, list):
+        return out
+    for p in pts:
+        if not isinstance(p, dict):
+            continue
+        name = str(p.get("name") or "").strip()
+        parts = str(p.get("pose") or "").split()
+        if not name or len(parts) < 2:
+            continue
+        try:
+            x, y = float(parts[0]), float(parts[1])
+            yaw = float(parts[2]) if len(parts) > 2 else 0.0
+        except ValueError:
+            continue
+        out[name] = (x, y, yaw)
+    return out
 
 
 def resolve_station_name(name: str, map_names: list[str] | None = None) -> str:

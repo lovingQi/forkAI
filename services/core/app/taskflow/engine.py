@@ -47,6 +47,15 @@ def _pose_th(state: dict) -> float | None:
         return None
 
 
+def _pose_xy(state: dict) -> tuple[float, float] | None:
+    """从 state.pose（"x,y,th" 字符串）取位置 (x, y)，单位与地图 PathPoint 一致（毫米）。"""
+    try:
+        parts = str(state.get("pose") or "").split(",")
+        return float(parts[0]), float(parts[1])
+    except (ValueError, IndexError):
+        return None
+
+
 def _norm_angle_deg(a: float) -> float:
     """归一化到 (-180, 180]。"""
     while a > 180.0:
@@ -72,18 +81,23 @@ class _Redispatch(Exception):
 
 
 class FlowEngine:
-    def __init__(self, cfg: dict, store, jarvis, bus, tracer=None):
+    def __init__(self, cfg: dict, store, jarvis, bus, tracer=None, history=None):
         self._cfg = cfg
         self._store = store
         self._jarvis = jarvis
         self._bus = bus
         self._tracer = tracer
+        self._history = history
         self._trace_id = None
+        self._started_ts = 0
+        self._flow_source = "backend"
         tf = cfg.get("taskflow", {}) or {}
         self._node_timeout_s = float(tf.get("node_timeout_s", 120))
         self._low_battery_pct = float(tf.get("low_battery_pct", 20))
         self._resume_battery_pct = float(tf.get("resume_battery_pct", 80))
         self._poll_s = float(tf.get("poll_ms", 500)) / 1000.0
+        self._arrive_mm = float(tf.get("auto_drive_arrive_mm", 500))
+        self._wait_margin_s = float(tf.get("wait_timeout_margin_s", 30))
 
         self._status = "idle"
         self._flow = None
@@ -182,9 +196,27 @@ class FlowEngine:
         elif status == "cancelled":
             self._tr("TASK", "任务流已取消", "warn")
         if status in ("succeeded", "failed", "cancelled"):
+            self._record_history(status)
             self._drop_snapshot()
         else:
             self._save_snapshot()
+
+    def _record_history(self, status: str) -> None:
+        if self._history is None or not self._flow:
+            return
+        failed = next((nid for nid, st in self._node_states.items() if st == "failed"), None)
+        try:
+            self._history.append({
+                "flowId": self._flow.get("id"),
+                "flowName": self._flow.get("name") or "",
+                "source": self._flow_source,
+                "startedTs": self._started_ts,
+                "endedTs": int(time.time() * 1000),
+                "status": status,
+                "failedNodeId": failed,
+            })
+        except Exception:
+            pass
 
     def _set_node_state(self, nid: str, state: str) -> None:
         self._node_states[nid] = state
@@ -253,6 +285,9 @@ class FlowEngine:
             self._drop_snapshot()
             return False
         self._flow = flow
+        meta = flow.get("meta") if isinstance(flow.get("meta"), dict) else {}
+        self._flow_source = meta.get("source") or "backend"
+        self._started_ts = int(time.time() * 1000)
         self._node_states = snap.get("nodeStates") or {
             n["id"]: "pending" for n in flow["nodes"]
         }
@@ -288,6 +323,9 @@ class FlowEngine:
         if not flow:
             raise KeyError(flow_id)
         self._flow = flow
+        meta = flow.get("meta") if isinstance(flow.get("meta"), dict) else {}
+        self._flow_source = meta.get("source") or "backend"
+        self._started_ts = int(time.time() * 1000)
         self._node_states = {n["id"]: "pending" for n in flow["nodes"]}
         self._current_unit = None
         self._current_node_id = None
@@ -335,6 +373,23 @@ class FlowEngine:
         self._resume_event.set()
         self._emit()
         self._tr("TASK", "任务流继续", "ok")
+        return True
+
+    async def proceed(self) -> bool:
+        """结束当前 wait 节点（一直等待由操作员继续）：向车端发 stop，路线结束后节点判完成。"""
+        if self._status != "running" or not self._current_node_id:
+            return False
+        node = next(
+            (n for n in (self._flow or {}).get("nodes") or [] if n.get("id") == self._current_node_id),
+            None,
+        )
+        if not node or node.get("type") != "wait":
+            return False
+        try:
+            await self._jarvis.control("stop")
+        except Exception:
+            return False
+        self._tr("TASK", f"节点 {self._current_node_id} 等待结束（操作员继续）", "ok")
         return True
 
     async def cancel(self) -> bool:
@@ -462,8 +517,15 @@ class FlowEngine:
         ntype, params = node["type"], dict(node.get("params") or {})
         if ntype == "drive":
             return await self._exec_drive(params)
-        if ntype == "follow_back":
+        if ntype in ("follow_back", "auto_drive"):
             params = resolve_station_fields(params, await self._jarvis.path_point_names())
+        goal_pose = None
+        if ntype == "auto_drive":
+            poses = await self._jarvis.path_point_poses()
+            goal_pose = poses.get(params.get("goal_name"))
+            if poses and goal_pose is None:
+                self._tr("ACT", f"auto_drive 目标点不在地图中: {params.get('goal_name')}", "fail")
+                return False
         route = build_route(ntype, params)
         route_name = route["name"]
         # 节点下发重试 3 次（间隔 1s）仍失败才判 failed（步骤49 断网续跑）
@@ -501,11 +563,20 @@ class FlowEngine:
             raise _Paused()
         # 节点级 timeout_s 覆盖（测试/特殊节点），否则流 options / config
         timeout_s = float(params.get("timeout_s") or self._node_timeout_s)
+        if ntype == "wait":
+            wait_s = int(params.get("time", 0))
+            timeout_s = float("inf") if wait_s < 0 else wait_s + self._wait_margin_s
         deadline = asyncio.get_running_loop().time() + timeout_s
         # 启动宽限：jarvis Start 为异步入队，route 名出现在 state 前需要一小段时间
         start_grace_deadline = asyncio.get_running_loop().time() + min(10.0, timeout_s)
         # head 判定基准：下发时刻的朝向
-        ctx = {"seen_running": False, "start_th": None, "grace_deadline": start_grace_deadline}
+        ctx = {
+            "seen_running": False,
+            "start_th": None,
+            "grace_deadline": start_grace_deadline,
+            "goal_pose": goal_pose,
+            "t0": asyncio.get_running_loop().time(),
+        }
         try:
             st0 = await self._jarvis.get_state()
             ctx["start_th"] = _pose_th(st0)
@@ -623,6 +694,17 @@ class FlowEngine:
             delta = _norm_angle_deg(th_now - ctx["start_th"])
             err = abs(_norm_angle_deg(delta - want))
             return err <= 8.6  # 原 0.15rad ≈ 8.6°
+        if ntype == "auto_drive":
+            goal, xy = ctx.get("goal_pose"), _pose_xy(state)
+            if goal is None or xy is None:
+                return None
+            return ((xy[0] - goal[0]) ** 2 + (xy[1] - goal[1]) ** 2) ** 0.5 <= self._arrive_mm
+        if ntype == "wait":
+            # 车端等待结束即完成；短等待可能在两次轮询间结束，从未观察到运行时按已过时长判定
+            wait_s = int(params.get("time", 0))
+            if wait_s >= 0 and asyncio.get_running_loop().time() - ctx.get("t0", 0) >= wait_s:
+                return True
+            return None
         # follow_back / get_pallet：state 无物理量可判（目标点是地图名、识别结果无字段）
         return None
 

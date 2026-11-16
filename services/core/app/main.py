@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api import routes_console, routes_flows, routes_jarvis_mapping, routes_mapping, routes_pair, routes_robot, routes_site, routes_trace, routes_voice, ws_proxy
+from .api import routes_console, routes_flows, routes_hmi, routes_jarvis_mapping, routes_mapping, routes_pair, routes_robot, routes_site, routes_trace, routes_voice, ws_proxy
 from .api.deps import LocalOnlyError, UnpairedError
 from .config import load_config
 from .console.controller import ConsoleController
@@ -23,6 +23,9 @@ from .console.params_service import ParamsService
 from .console.store import ConsoleStore
 from .events import EventBus
 from .executor import IntentExecutor
+from .hmi.history import FlowHistory
+from .hmi.store import HmiStore
+from .speak import load_overrides
 from .jarvis.client import JarvisClient
 from .nlu.llm import LLMClient
 from .safety.alarm_monitor import AlarmMonitor
@@ -73,11 +76,14 @@ except (TypeError, ValueError):
 tracer = Tracer(bus, _trace_cap)
 bus.add_listener(tracer.on_bus_event)
 executor.set_tracer(tracer)
-flow_engine = FlowEngine(cfg, flow_store, jarvis, bus, tracer=tracer)
+flow_history = FlowHistory()
+flow_engine = FlowEngine(cfg, flow_store, jarvis, bus, tracer=tracer, history=flow_history)
 executor.set_flow_engine(flow_engine)
 executor.set_flow_store(flow_store)
 state_observer = StateObserver(cfg, jarvis, tracer)
 console_store = ConsoleStore(cfg)
+hmi_store = HmiStore(cfg)
+load_overrides(console_store.root / "utterance_overrides.json")
 console = ConsoleController(cfg, sessions, jarvis, watchdog, bus, flow_engine)
 params_svc = ParamsService(cfg, jarvis, console_store, sessions)
 
@@ -92,6 +98,8 @@ app.state.flow_store = flow_store
 app.state.flow_engine = flow_engine
 app.state.tracer = tracer
 app.state.console_store = console_store
+app.state.hmi_store = hmi_store
+app.state.flow_history = flow_history
 app.state.console = console
 app.state.params_svc = params_svc
 attach_prewarm_state(app)
@@ -119,6 +127,7 @@ app.include_router(routes_robot.router)
 app.include_router(routes_flows.router)
 app.include_router(routes_trace.router)
 app.include_router(routes_console.router)
+app.include_router(routes_hmi.router)
 app.include_router(routes_mapping.router)
 app.include_router(routes_jarvis_mapping.router)
 app.include_router(ws_proxy.router)

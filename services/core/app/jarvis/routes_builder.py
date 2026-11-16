@@ -14,6 +14,10 @@ route 节点格式（JMode* 执行，jarvis 侧已研究确认）：
    "need_check":false,"pallet_x":0.0,"pallet_y":0.0,"need_scan_barcode":false}
 - charge（自动充电 JModeFltCharge）：
   {"cmd":"charge","goal":"充电桩名或auto","side":0,"angle":5,"waitTime":10}
+- auto_drive（前往点位 JModeAutoDrive，src/mode/fork/JModeAutoDrive.cpp）：
+  {"cmd":"auto_drive","start_name":"any","goal_name":PathPoint名}
+- wait（停留等待 JModeWait，ext/grm_ext/src/task/JModeWait.cpp；期间车保持停止）：
+  {"cmd":"wait","time":秒}，-1 为一直等待
 
 build_route(task_type, params) 通用入口；缺 required 参数抛 ValueError；
 未知 task_type 抛 NotImplementedError。
@@ -105,12 +109,27 @@ def _build_charge(params: dict) -> dict:
     }
 
 
+def _build_auto_drive(params: dict) -> dict:
+    _require(params, "goal_name")
+    goal = str(params["goal_name"]).strip()
+    if not goal:
+        raise ValueError("缺 required 参数: goal_name")
+    return {"cmd": "auto_drive", "start_name": "any", "goal_name": goal}
+
+
+def _build_wait(params: dict) -> dict:
+    _require(params, "time")
+    return {"cmd": "wait", "time": int(params["time"])}
+
+
 _BUILDERS = {
     "head": _build_head,
     "focklift": _build_focklift,
     "follow_back": _build_follow_back,
     "get_pallet": _build_get_pallet,
     "charge": _build_charge,
+    "auto_drive": _build_auto_drive,
+    "wait": _build_wait,
 }
 
 

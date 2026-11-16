@@ -15,6 +15,7 @@ import {
 import { EventWs } from '@/api/ws'
 import { joinByTicket, pairLocal } from '@/api/console'
 import { useConsoleStore } from '@/stores/console'
+import { useHmiStore } from '@/hmi/stores/hmi'
 import { useTraceStore } from '@/stores/trace'
 import { ElMessage } from 'element-plus'
 
@@ -26,15 +27,35 @@ function ttsEngineLabel(engine: string, hasAudio: boolean): string {
   return engine || '未知'
 }
 
+function playbackVolume(): number {
+  try {
+    if (!useConsoleStore().isKiosk) return 1
+    return Math.min(1, Math.max(0, useHmiStore().settings.volume / 100))
+  } catch {
+    return 1
+  }
+}
+
+function markSpeaking(on: boolean) {
+  try {
+    useSessionStore().speaking = on
+  } catch {
+    /* 应用尚未挂载 */
+  }
+}
+
 function speakBrowser(text: string, style: string) {
   if (!('speechSynthesis' in window)) return
   const u = new SpeechSynthesisUtterance(text)
   u.lang = 'zh-CN'
+  u.volume = playbackVolume()
   u.rate = style === 'fail' ? 0.9 : style === 'wake' ? 1.1 : 1.05
   const voices = window.speechSynthesis.getVoices()
   const female = voices.find((v) => /female|Xiaoxiao|Tingting|Yaoyao|中文/.test(v.name))
   if (female) u.voice = female
+  u.onend = () => markSpeaking(false)
   window.speechSynthesis.cancel()
+  markSpeaking(true)
   window.speechSynthesis.speak(u)
 }
 
@@ -64,11 +85,16 @@ async function playBase64Audio(audioBase64: string, text: string, style: string)
     stopCurrentAudio()
     const src = ctx.createBufferSource()
     src.buffer = buf
-    src.connect(ctx.destination)
+    const gain = ctx.createGain()
+    gain.gain.value = playbackVolume()
+    src.connect(gain)
+    gain.connect(ctx.destination)
     src.onended = () => {
       if (currentSrc === src) currentSrc = null
+      markSpeaking(false)
     }
     currentSrc = src
+    markSpeaking(true)
     src.start()
     console.log('[forkai] TTS 音频播放(AudioContext)')
   } catch (e) {
@@ -88,6 +114,7 @@ function stopCurrentAudio() {
     currentSrc = null
   }
   if ('speechSynthesis' in window) window.speechSynthesis.cancel()
+  markSpeaking(false)
 }
 
 let eventWs: EventWs | null = null
@@ -107,9 +134,11 @@ export const useSessionStore = defineStore('session', {
     lastTtsEngine: '',
     lastIntent: '',
     listening: false,
+    speaking: false,
     wakeArmed: false,
     flowStatus: 'idle',
     flowId: '' as string,
+    currentNodeId: '' as string,
     flowNodeStates: {} as Record<string, string>,
     logs: [] as string[]
   }),
@@ -181,6 +210,9 @@ export const useSessionStore = defineStore('session', {
       ) {
         useConsoleStore().onEvent(msg)
       }
+      if (msg.type === 'hmi_settings') {
+        useHmiStore().onEvent(msg.payload || {})
+      }
       if (msg.type === 'watchdog_stop') {
         this.pushLog('看门狗停车')
       }
@@ -205,8 +237,12 @@ export const useSessionStore = defineStore('session', {
         const p = msg.payload || {}
         if (p.flowStatus) this.flowStatus = p.flowStatus
         if (p.flowId) this.flowId = p.flowId
+        if (p.nodeId) this.currentNodeId = p.nodeId
         if (p.nodeId && p.nodeStatus) {
           this.flowNodeStates = { ...this.flowNodeStates, [p.nodeId]: p.nodeStatus }
+        }
+        if (['succeeded', 'failed', 'cancelled', 'idle'].includes(p.flowStatus)) {
+          this.currentNodeId = ''
         }
       }
     },

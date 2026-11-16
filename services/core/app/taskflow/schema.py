@@ -3,7 +3,7 @@
 结构：
     {
       "id": "uuid", "name": "标准取货流程",
-      "nodes": [{"id": "n1", "type": "focklift|head|follow_back|get_pallet|charge|drive",
+      "nodes": [{"id": "n1", "type": "focklift|head|follow_back|get_pallet|charge|drive|auto_drive|wait",
                  "params": {...}}],
       "edges": [{"from": "n1", "to": "n2", "on": "success|fail"}],
       "parallel_groups": [["n3", "n4"]],           # 可选
@@ -12,11 +12,15 @@
 
 - drive 节点（流程内定时点动）：params {trans, rot, speed, duration_s}，
   直接 jarvis.control('drive') → sleep(duration) → control('stop')，不走 watchdog
+- auto_drive 节点（前往点位）：params {goal_name}，必须非空
+- wait 节点（停留等待）：params {time}，整数秒，0–3600，-1 为一直等待
+- 可选 "meta"（车载屏任务标记等），引擎不读取
 - 入口节点 = 无入边的节点（必须恰好 1 个，并行组视作整体）
 """
 from ..tasks.schemas import TASK_SCHEMAS
 
-NODE_TYPES = {"focklift", "head", "follow_back", "get_pallet", "charge", "drive"}
+NODE_TYPES = {"focklift", "head", "follow_back", "get_pallet", "charge", "drive", "auto_drive", "wait"}
+WAIT_MAX_S = 3600
 
 # route cmd → tasks/schemas.py 的意图名（复用其 required 参数定义）
 _CMD_INTENT = {
@@ -66,6 +70,14 @@ def validate(flow) -> list:
             for p in _FOCKLIFT_REQUIRED:
                 if params.get(p) is None:
                     errors.append(f"{nid}: focklift 缺 required 参数 {p}")
+        elif ntype == "auto_drive":
+            goal = params.get("goal_name")
+            if not isinstance(goal, str) or not goal.strip():
+                errors.append(f"{nid}: auto_drive 缺 required 参数 goal_name")
+        elif ntype == "wait":
+            t = params.get("time")
+            if isinstance(t, bool) or not isinstance(t, int) or not (t == -1 or 0 <= t <= WAIT_MAX_S):
+                errors.append(f"{nid}: wait 参数 time 必须为 -1 或 0–{WAIT_MAX_S} 的整数")
         else:
             schema = TASK_SCHEMAS[_CMD_INTENT[ntype]]
             for pname, spec in schema["params"].items():

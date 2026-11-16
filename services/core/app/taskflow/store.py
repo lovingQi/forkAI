@@ -80,12 +80,37 @@ class FlowStore:
             return True
 
     async def list(self) -> list:
-        """摘要：id/name/节点数。"""
+        """摘要：id/name/节点数/meta/更新时间。meta.hidden 的临时任务不列出。"""
         async with self._lock:
-            return [
-                {"id": f["id"], "name": f.get("name", ""), "nodes": len(f.get("nodes") or [])}
-                for f in self._flows.values()
-            ]
+            out = []
+            for f in self._flows.values():
+                meta = f.get("meta") if isinstance(f.get("meta"), dict) else None
+                if meta and meta.get("hidden"):
+                    continue
+                path = self._dir / f"{f['id']}.json"
+                try:
+                    updated = int(path.stat().st_mtime * 1000)
+                except OSError:
+                    updated = 0
+                out.append({
+                    "id": f["id"],
+                    "name": f.get("name", ""),
+                    "nodes": len(f.get("nodes") or []),
+                    "meta": meta,
+                    "updatedTs": updated,
+                })
+            return out
+
+    async def upsert(self, fid: str, flow: dict) -> None:
+        """按 id 新建或整份覆盖。"""
+        async with self._lock:
+            flow = dict(flow, id=fid)
+            old = self._flows.get(fid)
+            if old:
+                self._name_index.pop(_denoise(old.get("name")), None)
+            self._flows[fid] = flow
+            self._name_index[_denoise(flow.get("name"))] = fid
+            self._write(flow)
 
     @property
     def dir(self) -> Path:

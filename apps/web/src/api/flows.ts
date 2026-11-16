@@ -21,12 +21,15 @@ export interface FlowDef {
   parallel_groups?: string[][]
   options?: Record<string, any>
   ui?: { positions?: Record<string, { x: number; y: number }>; viewport?: any }
+  meta?: Record<string, any>
 }
 
 export interface FlowSummary {
   id: string
   name: string
   nodes: number
+  meta?: Record<string, any> | null
+  updatedTs?: number
 }
 
 export interface EngineStatus {
@@ -78,6 +81,11 @@ export async function resumeFlow() {
 
 export async function cancelFlow() {
   const { data } = await http.post('/flow-engine/cancel')
+  return data
+}
+
+export async function proceedFlow() {
+  const { data } = await http.post('/flow-engine/proceed')
   return data
 }
 

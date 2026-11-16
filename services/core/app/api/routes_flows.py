@@ -35,6 +35,18 @@ _EXTRA_NODE_SCHEMAS = {
             "duration_s": {"type": "number", "required": True, "ask": "请告诉我点动时长（秒）"},
         },
     },
+    "auto_drive": {
+        "route_cmd": "auto_drive",
+        "params": {
+            "goal_name": {"type": "name", "required": True, "safety": True, "ask": "请告诉我要前往的点位"},
+        },
+    },
+    "wait": {
+        "route_cmd": "wait",
+        "params": {
+            "time": {"type": "number", "required": True, "default": 30, "ask": "请告诉我停留时长（秒，-1 为一直等待）"},
+        },
+    },
 }
 
 
@@ -136,6 +148,14 @@ async def cancel_flow(request: Request, _client_id: str = Depends(auth)):
     ok = await _engine(request).cancel()
     if not ok:
         return JSONResponse(status_code=409, content={"succeed": False, "error": "not_running"})
+    return {"succeed": True}
+
+
+@router.post("/api/flow-engine/proceed")
+async def proceed_flow(request: Request, _client_id: str = Depends(auth)):
+    ok = await _engine(request).proceed()
+    if not ok:
+        return JSONResponse(status_code=409, content={"succeed": False, "error": "not_waiting"})
     return {"succeed": True}
 
 

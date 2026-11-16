@@ -7,6 +7,7 @@
  (b) mock 的 current_routes.status 恒为 "running"（空闲与 route 执行中都成立）
  (c) focklift route 完整跑通：引擎判定 succeeded（复合判定：routes→TEMP_DEFAULT + 叉高达标）
  (d) mock_fail 路线：引擎判定 failed 并走 fail 边
+ (h) auto_drive / wait 路线体与车端源码读取的键一致
 
 用法（services/core 目录下）：.venv/bin/python scripts/protocol_conformance.py
 """
@@ -108,9 +109,29 @@ async def test_ef() -> None:
     check("f. post_config→/api/config 且整段下发", ok, f"path={path} avoid={body.get('avoid')}")
 
 
+def test_h() -> None:
+    """auto_drive / wait 路线体（JModeAutoDrive.cpp:34-35、JModeWait.cpp:18 读取的键）。"""
+    from app.jarvis.routes_builder import build_route
+
+    ad = build_route("auto_drive", {"goal_name": "p3"})
+    check(
+        "h1. auto_drive route 结构",
+        ad["content"]["a"] == {"cmd": "auto_drive", "start_name": "any", "goal_name": "p3"},
+        str(ad),
+    )
+    wt = build_route("wait", {"time": -1})
+    check("h2. wait route 结构", wt["content"]["a"] == {"cmd": "wait", "time": -1}, str(wt))
+    try:
+        build_route("auto_drive", {"goal_name": " "})
+        check("h3. auto_drive 空 goal_name 拒绝", False)
+    except ValueError:
+        check("h3. auto_drive 空 goal_name 拒绝", True)
+
+
 async def main() -> int:
     await test_a()
     await test_ef()
+    test_h()
 
     async with httpx.AsyncClient(timeout=30) as c:
         # 配对 + 解锁

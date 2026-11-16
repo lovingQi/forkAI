@@ -1,0 +1,55 @@
+/* 车载屏专用。只在 html[data-hmi-theme] 下生效，不改后台战术终端变量。 */
+html[data-hmi-theme='light'] {
+  --hmi-bg: #f4f5f7;
+  --hmi-card: #ffffff;
+  --hmi-text: #1c2430;
+  --hmi-muted: #6b7280;
+  --hmi-line: #e4e7ec;
+  --hmi-accent: #3b82f6;
+  --hmi-accent-text: #ffffff;
+  --hmi-danger: #dc2626;
+  --hmi-ok: #16a34a;
+  --hmi-warn: #d97706;
+  --hmi-eye: #1c2430;
+  --hmi-pupil: #ffffff;
+  --hmi-shadow: 0 8px 24px rgba(28, 36, 48, 0.08);
+}
+html[data-hmi-theme='dark'] {
+  --hmi-bg: #12161c;
+  --hmi-card: #1c232d;
+  --hmi-text: #f3f4f6;
+  --hmi-muted: #9ca3af;
+  --hmi-line: #2c3542;
+  --hmi-accent: #60a5fa;
+  --hmi-accent-text: #0b1220;
+  --hmi-danger: #f87171;
+  --hmi-ok: #4ade80;
+  --hmi-warn: #fbbf24;
+  --hmi-eye: #f3f4f6;
+  --hmi-pupil: #12161c;
+  --hmi-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.hmi-shell {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--hmi-bg);
+  color: var(--hmi-text);
+  font-size: 18px;
+}
+.hmi-body { flex: 1; min-height: 0; position: relative; }
+.hmi-body > * { height: 100%; }
+.hmi-btn {
+  min-height: 64px;
+  min-width: 64px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--hmi-card);
+  color: var(--hmi-text);
+  font-size: 18px;
+  box-shadow: var(--hmi-shadow);
+}
+.hmi-btn.primary { background: var(--hmi-accent); color: var(--hmi-accent-text); }
+.hmi-btn.danger { background: var(--hmi-danger); color: #fff; }
+.hmi-btn:disabled { opacity: 0.45; }

@@ -73,6 +73,8 @@ NODE_CALLS = {
     "get_pallet": ("task.get_pallet()", "栈板识别取货"),
     "charge": ("task.charge(goal={goal})", "自动充电 {goal}"),
     "drive": ("drive.timed({duration_s}s)", "定时点动 {duration_s}s"),
+    "auto_drive": ("task.auto_drive(goal={goal_name})", "前往 {goal_name}"),
+    "wait": ("task.wait({time}s)", "停留 {time} 秒"),
 }
 
 
@@ -114,6 +116,8 @@ def node_step(node: dict) -> dict:
     ntype = (node or {}).get("type") or "?"
     params = (node or {}).get("params") if isinstance((node or {}).get("params"), dict) else {}
     call, label = _pair(NODE_CALLS, ntype, params)
+    if ntype == "wait" and params.get("time") == -1:
+        label = "等待确认"
     return {
         "id": (node or {}).get("id") or "?",
         "call": call,

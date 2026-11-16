@@ -1,0 +1,50 @@
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { useConsoleStore } from '@/stores/console'
+import { useRobotStore } from '@/stores/robot'
+import { useSessionStore } from '@/stores/session'
+import { useTraceStore } from '@/stores/trace'
+import { useHmiStore } from '@/hmi/stores/hmi'
+
+/** 首页空闲、没有任务、没有语音浮层、没有急停，并且超过设定秒数没人触摸时进入待机。 */
+export function useIdleTimer() {
+  const idle = ref(false)
+  const route = useRoute()
+  const hmi = useHmiStore()
+  const session = useSessionStore()
+  const robot = useRobotStore()
+  const consoleStore = useConsoleStore()
+  const trace = useTraceStore()
+  let last = Date.now()
+  let timer = 0
+
+  function poke() {
+    last = Date.now()
+  }
+
+  function busy() {
+    const flow = session.flowStatus === 'running' || session.flowStatus === 'paused'
+    const voice = trace.mission?.status === 'running' || trace.mission?.status === 'paused'
+    const estop = !!consoleStore.status?.estopLatched || robot.alarm === 'estop'
+    return flow || voice || estop || hmi.voiceOpen
+  }
+
+  onMounted(() => {
+    window.addEventListener('pointerdown', poke, true)
+    timer = window.setInterval(() => {
+      if (route.name !== 'hmi-home' || busy()) {
+        idle.value = false
+        return
+      }
+      const wait = hmi.settings.idleSeconds
+      if (wait > 0 && Date.now() - last >= wait * 1000) idle.value = true
+    }, 1000)
+  })
+
+  onBeforeUnmount(() => {
+    window.removeEventListener('pointerdown', poke, true)
+    window.clearInterval(timer)
+  })
+
+  return { idle, poke }
+}

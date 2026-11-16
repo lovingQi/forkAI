@@ -27,7 +27,9 @@ const ICONS: Record<string, string> = {
   follow_back: 'Van',
   get_pallet: 'Aim',
   charge: 'Lightning',
-  drive: 'Position'
+  drive: 'Position',
+  auto_drive: 'Location',
+  wait: 'Timer'
 }
 
 const iconName = computed(() => ICONS[props.data.taskType] || 'Box')
@@ -59,6 +61,10 @@ const summary = computed(() => {
       return `${p.duration_s ?? '?'}s`
     case 'get_pallet':
       return '自动识别取货'
+    case 'auto_drive':
+      return `→${p.goal_name ?? '?'}`
+    case 'wait':
+      return p.time === -1 ? '等待确认' : `${p.time ?? '?'}s`
     default:
       return ''
   }

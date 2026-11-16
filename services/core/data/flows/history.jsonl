@@ -1,0 +1,10 @@
+{"flowId": "hmi-adhoc", "flowName": "临时前往", "source": "hmi", "startedTs": 1794818594753, "endedTs": 1794818595769, "status": "succeeded", "failedNodeId": null}
+{"flowId": "hmi-adhoc", "flowName": "临时前往", "source": "hmi", "startedTs": 1794818663007, "endedTs": 1794818664026, "status": "succeeded", "failedNodeId": null}
+{"flowId": "3a889c77a2d2", "flowName": "w3_seq", "source": "backend", "startedTs": 1794818727469, "endedTs": 1794818732035, "status": "succeeded", "failedNodeId": null}
+{"flowId": "7081afc86d03", "flowName": "w3_failbranch", "source": "backend", "startedTs": 1794818732336, "endedTs": 1794818735378, "status": "succeeded", "failedNodeId": "n1"}
+{"flowId": "2b68d15f41f7", "flowName": "w3_pause", "source": "backend", "startedTs": 1794818735384, "endedTs": 1794818737414, "status": "succeeded", "failedNodeId": null}
+{"flowId": "ffa0ff33eef8", "flowName": "w3_cancel", "source": "backend", "startedTs": 1794818737519, "endedTs": 1794818737826, "status": "cancelled", "failedNodeId": null}
+{"flowId": "69eb032bc41d", "flowName": "w3_lowbat", "source": "backend", "startedTs": 1794818738336, "endedTs": 1794818745073, "status": "cancelled", "failedNodeId": null}
+{"flowId": "bd7006b8f041", "flowName": "w3_lock", "source": "backend", "startedTs": 1794818745380, "endedTs": 1794818746897, "status": "succeeded", "failedNodeId": null}
+{"flowId": "hmi-adhoc", "flowName": "前往p1", "source": "hmi", "startedTs": 1794819940623, "endedTs": 1794819942670, "status": "failed", "failedNodeId": "l1s1a"}
+{"flowId": "a4dd554d233d", "flowName": "屏上演示", "source": "hmi", "startedTs": 1794819943730, "endedTs": 1794819943866, "status": "cancelled", "failedNodeId": null}

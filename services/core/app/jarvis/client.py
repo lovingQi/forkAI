@@ -7,7 +7,7 @@ import time
 
 import httpx
 
-from .station_names import extract_path_point_names
+from .station_names import extract_path_point_names, extract_path_point_poses
 
 _MAP_NAMES_TTL_S = 60.0
 
@@ -30,6 +30,8 @@ class JarvisClient:
         )
         self._map_names: list[str] | None = None
         self._map_names_at = 0.0
+        self._map_poses: dict | None = None
+        self._map_poses_at = 0.0
 
     def _url(self, path: str) -> str:
         return f"{self._base}{path}"
@@ -61,6 +63,19 @@ class JarvisClient:
             return names
         except Exception:
             return list(self._map_names or [])
+
+    async def path_point_poses(self) -> dict:
+        """缓存地图 PathPoint 坐标 {名称: (x_mm, y_mm, yaw_deg)}；失败时返回上次结果或空字典。"""
+        now = time.monotonic()
+        if self._map_poses is not None and (now - self._map_poses_at) < _MAP_NAMES_TTL_S:
+            return self._map_poses
+        try:
+            poses = extract_path_point_poses(await self.get_map())
+            self._map_poses = poses
+            self._map_poses_at = now
+            return poses
+        except Exception:
+            return dict(self._map_poses or {})
 
     async def get_params(self):
         return await self._get("/api/params", "params")

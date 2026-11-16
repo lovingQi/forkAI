@@ -155,7 +155,9 @@ const MODE_NAMES = {
   follow_back: 'ModeFollowBack', // JModeFollowBack.cpp:11
   get_pallet: 'ModeAutoGetPallet', // JModeAutoGetPallet.cpp:8
   charge: 'ModeCharge', // JModeFltCharge.cpp:17
-  forkextend: 'ModeFockExtend'
+  forkextend: 'ModeFockExtend',
+  auto_drive: 'ModeAutoDrive', // JModeAutoDrive.cpp:8
+  wait: 'Wait' // ext/grm_ext/src/task/JModeWait.cpp:11
 }
 
 // 真车 route 结束（成功/失败/中止相同）后 SetDefaultRICK：routes="TEMP_DEFAULT"、
@@ -166,6 +168,7 @@ let forkTimer = null
 let moveTimer = null
 let driveTimer = null
 let headTimer = null
+let waitTimer = null
 // 动画期间推给 /ws/high 的剩余路径折线；空闲为 []
 let pathPointsForHigh = []
 // 真车 current_routes.status 恒为 "running"（JWebService.cpp:171 硬编码）
@@ -192,6 +195,13 @@ function clearHeadTimer() {
   if (headTimer) {
     clearInterval(headTimer)
     headTimer = null
+  }
+}
+
+function clearWaitTimer() {
+  if (waitTimer) {
+    clearTimeout(waitTimer)
+    waitTimer = null
   }
 }
 
@@ -244,6 +254,7 @@ function routeBegin(name, cmd) {
   }
   clearMoveTimer()
   clearHeadTimer()
+  clearWaitTimer()
   stopDriveMotion()
   currentRoutes = { routes: name, key: 'a', id: '', status: 'running' }
   state.mode = MODE_NAMES[cmd] || 'Idle'
@@ -617,12 +628,54 @@ function startForkExtendSim(name, node) {
   }, 200)
 }
 
-/** head/follow_back/get_pallet/charge 节点模拟。mock_fail:true → 无物理效果直接结束。 */
+/** 离当前位姿最近的 PathPoint 名；地图无点时返回 null。 */
+function nearestPathPoint() {
+  const graph = buildPathGraph(mapData)
+  let best = null
+  let bestD = Infinity
+  for (const [n, xy] of Object.entries(graph.pts)) {
+    if (!xy) continue
+    const d = Math.hypot(xy.x - state.pose[0], xy.y - state.pose[1])
+    if (d < bestD) {
+      bestD = d
+      best = n
+    }
+  }
+  return best
+}
+
+/** wait：time 秒后结束；-1 一直等待到 stop 或新路线。 */
+function startWaitSim(name, node) {
+  const sec = Number(node.time)
+  routeBegin(name, 'wait')
+  state.vel = [0, 0, 0]
+  console.log(`【mock车】wait 开始 name=${name} time=${sec}`)
+  if (sec >= 0) {
+    waitTimer = setTimeout(() => {
+      waitTimer = null
+      routeEnd()
+      console.log(`【mock车】wait 结束 name=${name}`)
+    }, sec * 1000)
+  }
+}
+
+/** head/follow_back/get_pallet/charge/auto_drive/wait 节点模拟。mock_fail:true → 无物理效果直接结束。 */
 function startTaskSim(name, node) {
   const cmd = node.cmd
   const fail = !!node.mock_fail
   if (cmd === 'follow_back') {
     startFollowBackMove(name, node)
+    return
+  }
+  if (cmd === 'auto_drive') {
+    // 车端 start_name 恒为 any；mock 以最近路径点为起点复用 follow_back 的路径动画
+    startFollowBackMove(name, { ...node, start_name: nearestPathPoint(), target_name: node.goal_name })
+    state.mode = MODE_NAMES.auto_drive
+    state.substatus = `前往${node.goal_name}`
+    return
+  }
+  if (cmd === 'wait') {
+    startWaitSim(name, node)
     return
   }
   if (cmd === 'head') {
@@ -756,6 +809,7 @@ function handleControl(action, payload) {
       }
       clearMoveTimer()
       clearHeadTimer()
+      clearWaitTimer()
       stopDriveMotion()
       currentRoutes = { ...DEFAULT_ROUTES }
       state.mode = 'Idle'
@@ -798,7 +852,7 @@ function handleControl(action, payload) {
       const forkNode = nodes.find((n) => n.cmd === 'focklift')
       const extendNode = nodes.find((n) => n.cmd === 'forkextend')
       const taskNode = nodes.find((n) =>
-        ['head', 'follow_back', 'get_pallet', 'charge'].includes(n.cmd)
+        ['head', 'follow_back', 'get_pallet', 'charge', 'auto_drive', 'wait'].includes(n.cmd)
       )
       if (forkNode) {
         startForkSim(name, forkNode)
