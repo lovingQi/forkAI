@@ -28,6 +28,18 @@ npx playwright test
 | 04-ptt-audio | PTT 音频链路（假麦，验证链路走通+优雅降级） |
 | 05-flow-editor | 任务流编辑器（加节点/填参/连线/保存/执行/暂停/继续/取消/刷新还原） |
 | 06-estop | 急停强制退出现场 |
+| 07-boot-join | 车载屏开机、二维码接入 |
+| 08-control | 基本控制按住前进与软件急停 |
+| 09-params | 参数修改与备份 |
+| 10-setup-wizard | 初始向导，完成后进入车载屏首页 |
+| 11-mapping | 2D 在线建图入口与现场锁 |
+| 12-mapping-3d | 3D 在线建图到保存 |
+| 13-hmi-shell | 车载屏外壳与急停横幅 |
+| 14-hmi-idle | 待机眨眼，按住不退出，轻触退出 |
+| 15-hmi-tasks | 快速下发与自定义任务 |
+| 16-hmi-voice-manual | 语音浮层与手动操作 |
+| 17-hmi-settings | 主题、密码、播报语 |
+| 18-hmi-mapping | 车载屏地图编辑缩放；在线建图仅在引擎可用时执行 |
 
 ## 说明
 

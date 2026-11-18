@@ -1,5 +1,5 @@
 <template>
-  <div class="editor" data-testid="map-editor" @keydown="onKey">
+  <div class="editor" data-testid="map-editor" :class="{ 'touch-ui': touchUi }" :data-scale="scaleText" @keydown="onKey">
     <canvas
       ref="canvas"
       data-testid="editor-canvas"
@@ -22,6 +22,10 @@
         <button v-else type="button" data-testid="tool-expand" @click="toolbarOpen = true">展开</button>
         <button type="button" data-testid="tool-undo" @click="run(() => session?.undo())">撤销</button>
         <button type="button" data-testid="tool-redo" @click="run(() => session?.redo())">重做</button>
+        <button type="button" data-testid="tool-zoom-in" @click="zoomBy(1.1)">放大</button>
+        <button type="button" data-testid="tool-zoom-out" @click="zoomBy(0.9)">缩小</button>
+        <button type="button" data-testid="tool-fit" @click="fit">适配</button>
+        <button type="button" data-testid="tool-delete" @click="removeSelected">删除选中</button>
         <label>直径 <input data-testid="diameter" type="number" :step="stepMm" :min="stepMm" :max="2000" v-model.number="diameter" @change="snapDiameter" /></label>
         <button type="button" data-testid="layer-all-on" @click="setLayers(true)">全部显示</button>
         <button type="button" data-testid="layer-all-off" @click="setLayers(false)">全部隐藏</button>
@@ -77,7 +81,7 @@ import { saveMapRevision } from '@/api/mapping'
 import { groupLabel, type Pt, type Sem } from '@/editor/umclObjects'
 import { ALL_ADD_GROUPS, MapEditorSession, objectCenter } from '@/editor/mapEditorSession'
 
-const props = defineProps<{ projectId: string; name: string; map: Record<string, any>; transform: { txMm: number; tyMm: number; yawRad: number } }>()
+const props = defineProps<{ projectId: string; name: string; map: Record<string, any>; transform: { txMm: number; tyMm: number; yawRad: number }; touchUi?: boolean }>()
 const emit = defineEmits<{ saved: [project: { projectId: string; name: string }]; back: [] }>()
 
 const canvas = ref<HTMLCanvasElement | null>(null)
@@ -98,6 +102,12 @@ const ty = ref('0')
 const yawDeg = ref('0')
 const draft = reactive({ name: '', x: '', y: '', yaw: '', x2: '', y2: '', pass: false, connections: [] as { name: string; cost: string; posture: string; type: string; x1: string; y1: string; x2: string; y2: string }[] })
 const view = { cx: 0, cy: 0, scale: 0.2 }
+const scaleText = ref('0.2')
+const touchUi = computed(() => !!props.touchUi)
+const pointers = new Map<number, { x: number; y: number }>()
+let pinch: { dist: number; mx: number; my: number } | null = null
+let longTimer = 0
+let downScreen = { x: 0, y: 0 }
 const tools = [
   { id: 'pointer', label: '浏览' },
   { id: 'box', label: '矩形删除' },
@@ -151,9 +161,40 @@ function worldFromEvent(ev: PointerEvent): Pt {
 function screenFromWorld(x: number, y: number, width: number, height: number) {
   return [width / 2 + (x - view.cx) * view.scale, height / 2 - (y - view.cy) * view.scale]
 }
+function pinchState() {
+  const pts = [...pointers.values()]
+  const dx = pts[0].x - pts[1].x
+  const dy = pts[0].y - pts[1].y
+  return { dist: Math.max(1, Math.hypot(dx, dy)), mx: (pts[0].x + pts[1].x) / 2, my: (pts[0].y + pts[1].y) / 2 }
+}
+function abortGesture() {
+  if (drag && (drag.kind === 'move' || drag.kind === 'handle')) session.value?.endObjectDrag()
+  drag = null
+  window.clearTimeout(longTimer)
+}
+function zoomBy(factor: number) {
+  view.scale = Math.max(0.02, Math.min(5, view.scale * factor))
+  draw()
+}
 function onDown(ev: PointerEvent) {
+  pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY })
+  if (pointers.size >= 2) {
+    abortGesture()
+    pinch = pinchState()
+    return
+  }
   const world = worldFromEvent(ev)
+  downScreen = { x: ev.clientX, y: ev.clientY }
   drag = { kind: tool.value, start: world, last: world, path: [world] }
+  if (touchUi.value && tool.value === 'pointer') {
+    window.clearTimeout(longTimer)
+    longTimer = window.setTimeout(() => {
+      const found = session.value?.pick(world, 12 / view.scale, undefined, visible)
+      hoverText.value = found ? `${label(found.group)} ${found.name}` : ''
+      hoverAt.x = ev.clientX - canvas.value!.getBoundingClientRect().left
+      hoverAt.y = ev.clientY - canvas.value!.getBoundingClientRect().top
+    }, 500)
+  }
   if (tool.value === 'pointer') {
     if (pending.value) {
       const uid = session.value?.addObject(pending.value, world) || ''
@@ -184,6 +225,17 @@ function onDown(ev: PointerEvent) {
   draw()
 }
 function onMove(ev: PointerEvent) {
+  if (pointers.has(ev.pointerId)) pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY })
+  if (pointers.size >= 2 && pinch) {
+    const next = pinchState()
+    view.scale = Math.max(0.02, Math.min(5, view.scale * (next.dist / pinch.dist)))
+    view.cx -= (next.mx - pinch.mx) / view.scale
+    view.cy += (next.my - pinch.my) / view.scale
+    pinch = next
+    draw()
+    return
+  }
+  if (Math.hypot(ev.clientX - downScreen.x, ev.clientY - downScreen.y) > 8) window.clearTimeout(longTimer)
   const world = worldFromEvent(ev)
   const rect = canvas.value!.getBoundingClientRect()
   hoverAt.x = ev.clientX - rect.left
@@ -211,7 +263,14 @@ function onMove(ev: PointerEvent) {
   drag.last = world
   draw()
 }
-function onUp() {
+function onUp(ev?: PointerEvent) {
+  if (ev) pointers.delete(ev.pointerId)
+  window.clearTimeout(longTimer)
+  if (pointers.size < 2) pinch = null
+  if (pointers.size > 0) {
+    drag = null
+    return
+  }
   if (!drag || !session.value) return
   const current = drag
   drag = null
@@ -391,6 +450,7 @@ function onLeave(ev: BeforeUnloadEvent) {
   if (saveState.value === 'unsaved') { ev.preventDefault(); ev.returnValue = '' }
 }
 function draw() {
+  scaleText.value = String(view.scale)
   const el = canvas.value
   const current = session.value
   if (!el || !current) return
@@ -480,4 +540,5 @@ button.on { border-color: #b6ff3b; color: #b6ff3b; }
 label { display: flex; gap: 4px; align-items: center; font-size: 12px; }
 .hover { position: absolute; background: #172017; padding: 4px 6px; pointer-events: none; }
 .msg, .state { font-size: 12px; color: #b7c4b8; }
+.editor.touch-ui button { min-height: 56px; min-width: 56px; }
 </style>

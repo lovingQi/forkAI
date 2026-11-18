@@ -80,6 +80,8 @@
 
 车载屏走 `POST /api/pair/local`（本机回环地址 + kiosk 口令）免码进入。手机扫描 join-ticket 里的地址，`POST /api/pair/join` 一次完成配对并取得现场锁。遥控、货叉和改参数仍要现场锁；软件急停任意已配对终端都能触发。
 
+V2.2 车载屏界面在 `apps/web/src/hmi`，带 kiosk 口令且向导完成后只走 `/hmi`。设置、密码、话术覆盖、任务记录和临时任务在 `services/core/app/hmi`。任务流增加 `auto_drive` 与 `wait` 两种节点。
+
 ## 3. 关键链路时序
 
 ### 3.1 文本语音指令（/api/voice/text）

@@ -24,6 +24,17 @@ export async function resetSiteViaKiosk(request: APIRequestContext) {
   expect(ended.ok(), await ended.text()).toBeTruthy()
 }
 
+/** 解除软件急停并恢复车端告警。前面的急停用例会留下锁定，车载屏横幅会一直盖住页面。 */
+export async function releaseEstopViaKiosk(request: APIRequestContext) {
+  const paired = await request.post('/api/pair/local', { data: { kioskToken: kioskToken() } })
+  const body = await paired.json()
+  expect(paired.ok(), JSON.stringify(body)).toBeTruthy()
+  const headers = { Authorization: `Bearer ${body.pairToken}` }
+  await request.post('/api/site/unlock', { headers, data: { local: true, force: true } })
+  await request.post('/api/console/estop/release', { headers, data: { confirm: true } })
+  await request.post('http://127.0.0.1:8080/api/debug/state', { data: { alarm: 'normal', motor: true } })
+}
+
 /** 标记初始向导已完成，避免功能页被向导拦住。 */
 export async function ensureSetupCompleted(request: APIRequestContext) {
   const started = await request.post('/api/pair/start')

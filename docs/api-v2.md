@@ -49,15 +49,16 @@
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | /api/flows | `{"flows":[{"id","name","nodes"}]}` |
+| GET | /api/flows | `{"flows":[{"id","name","nodes","meta","updatedTs"}]}`。`meta.hidden` 的临时任务不列出 |
 | POST | /api/flows | 创建，body=FlowJSON；校验失败 `400 {"succeed":false,"errors":[...]}`；成功 `{"succeed":true,"id"}` |
 | GET/PUT/DELETE | /api/flows/{id} | 详情/更新（PUT 同样校验）/删除；不存在 `404 {"succeed":false,"error":"not_found"}` |
 | POST | /api/flows/{id}/start | 启动（**不要求现场锁**，任务流与点动分级）；占用 `409 {"succeed":false,"error":"already_running","flowId"}` |
 | POST | /api/flow-engine/pause | 暂停（立即停车）；非 running `409 not_running` |
 | POST | /api/flow-engine/resume | 继续（当前节点从头重发）；非 paused `409 not_paused` |
 | POST | /api/flow-engine/cancel | 取消（停车，剩余节点 skipped） |
+| POST | /api/flow-engine/proceed | 结束当前 `wait` 节点（向车端发 stop）。不是等待节点时 `409 not_waiting` |
 | GET | /api/flow-engine/status | `{"flowId","flowStatus","currentNodeId","nodeStates":{...}}`；flowStatus ∈ idle/running/paused/succeeded/failed/cancelled；nodeStates ∈ pending/running/paused/succeeded/failed/skipped |
-| GET | /api/tasks/schemas | 6 种节点参数元信息（按 route cmd 建键，见 §3） |
+| GET | /api/tasks/schemas | 节点参数元信息（按 route cmd 建键，含 auto_drive、wait，见 §3） |
 | GET | /api/trace | `?limit=`（默认 300，夹在 1～缓冲容量）。`{"entries":[...],"mission":null\|{...}}`。entries 为最近追踪日志，mission 为当前任务时间线。只读内存，不落盘 |
 
 ### 1.6 mock 调试（仅 services/mock-jarvis）
@@ -117,7 +118,8 @@
 }
 ```
 
-- `type` ∈ focklift / head / follow_back / get_pallet / charge / drive。
+- `type` ∈ focklift / head / follow_back / get_pallet / charge / drive / auto_drive / wait。
+- 可选 `meta`：车载屏任务为 `{source:"hmi",version:1,kind,steps,loops,endAction,createdTs}`。引擎不读取。后台编辑器保存时不保留 `meta`。`meta.hidden` 的任务不出现在列表。
 - validate 规则（POST/PUT 时执行，400 返回 errors 数组）：节点类型合法；required 参数齐（复用 §4 schema，focklift 需 pos、drive 需 duration_s）；边 from/to 引用存在；`on` ∈ success|fail；每节点每类出边 ≤1 条；并行组引用存在且不重叠；入口节点（无入边，并行组视作整体）恰好 1 个；无环（缩点 DFS）。
 - `options.node_timeout_s`（流级）、节点 `params.timeout_s`（节点级）可覆盖 config `taskflow.node_timeout_s`。
 - `ui` 为前端布局扩展字段，后端不解析、原样存取。
@@ -218,4 +220,21 @@ core 把 `/api/mapping/{path}` 原样转到 `http://127.0.0.1:19010/api/v1/mappi
 建图服务自身的错误体是 `{"error":{"code","message","diagnosticId"}}`。code 取 `MAPPING_ENGINE_UNAVAILABLE`、`MAPPING_ENGINE_INCOMPATIBLE`、`MAPPING_INPUT_INVALID`、`MAPPING_CALIBRATION_MISSING`、`MAPPING_TASK_BUSY`、`MAPPING_TASK_START_FAILED`、`MAPPING_TASK_INTERRUPTED`、`MAPPING_RESULT_INVALID`。
 
 常见错误：`409 estop/fork_busy/chassis_moving/flow_running/robot_moving`，`400 confirm_required/invalid_direction/invalid_params/not_supported`，`502` 车端失败。`invalid_params` 带 `details`。货叉 `confirm_required` 带 `current` 与 `target`。
+
+## 7. V2.2 车载屏
+
+全部需要已配对。设了密码后，写设置和改话术要带 `X-Hmi-Unlock`。密码只保护这些接口，不保护 `/api/flows`。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET/PUT | /api/hmi/settings | 主题、音量、待机秒数、待机点、是否已设密码。非法值 `400 invalid_params`。未解锁 `403 locked` |
+| POST | /api/hmi/password/verify | `{password}`。成功 `{token,expiresAt}`，10 分钟。错误 `401 bad_password`。连续 5 次 `429 locked` |
+| POST | /api/hmi/password | `{old,new}`。`new` 为 4–12 位数字，空字符串表示清除。旧密码不对 `401 bad_password` |
+| GET/PUT | /api/hmi/utterances | 可改话术。PUT `{key,text}`，`text` 为空表示恢复该键。占位符必须与默认一致 |
+| POST | /api/hmi/utterances/reset-all | 清空全部覆盖 |
+| GET | /api/hmi/info | 车辆编号、core 版本、提交号、车端摘要、建图服务是否可用 |
+| GET | /api/hmi/history | `?limit=`，默认 50，上限 500。任务流终态记录 |
+| POST | /api/hmi/run-adhoc | 校验后写入隐藏任务 `hmi-adhoc` 并启动。占用 `409 already_running` |
+
+`auto_drive` 路线节点为 `{"cmd":"auto_drive","start_name":"any","goal_name"}`。`wait` 为 `{"cmd":"wait","time"}`，`-1` 表示一直等待。完成判定见 `docs/requirements-v2.2-hmi.md`。事件 `hmi_settings` 在设置保存后广播。
 

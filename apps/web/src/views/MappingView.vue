@@ -1,5 +1,5 @@
 <template>
-  <div class="mapping">
+  <div class="mapping" :class="{ 'touch-ui': touchUi }">
     <MappingHome
       v-if="step === 'home'"
       :capabilities="store.status?.capabilities"
@@ -18,7 +18,7 @@
     />
     <template v-else-if="step === 'running' && store.task">
       <LiveMap3D v-if="store.task?.dimension === '3d'" :points="cloudPoints" />
-      <LiveMap2D v-else ref="live" :png="bitmap" :meta="meta" :trajectory="trajectory" :pose="pose" :scan="scan" />
+      <LiveMap2D v-else ref="live" :touch-ui="touchUi" :png="bitmap" :meta="meta" :trajectory="trajectory" :pose="pose" :scan="scan" />
       <MappingRunPanel :task="store.task" @finish="onFinish" @cancel="onCancel" />
     </template>
     <MapEditor
@@ -27,6 +27,7 @@
       :name="editorDoc.name"
       :map="editorDoc.map"
       :transform="editorDoc.map2dFromLocalization"
+      :touch-ui="touchUi"
       @saved="onEdited"
       @back="step = 'home'"
     />
@@ -44,7 +45,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import MappingHome from '@/components/mapping/MappingHome.vue'
 import MappingPrepare from '@/components/mapping/MappingPrepare.vue'
@@ -58,6 +59,8 @@ import { cancelMapping, deleteMappingMap, downloadMappingZip, editorDocument, fi
 import { useMappingStore } from '@/stores/mapping'
 import { useSessionStore } from '@/stores/session'
 
+const props = defineProps<{ touchUi?: boolean }>()
+const touchUi = computed(() => !!props.touchUi)
 const store = useMappingStore()
 const session = useSessionStore()
 const step = ref<'home' | 'prepare' | 'running' | 'result' | 'edit'>('home')
@@ -230,6 +233,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .mapping { height: 100%; min-height: 0; display: grid; grid-template-columns: 1fr 420px; }
+.mapping.touch-ui { grid-template-columns: 1fr 380px; }
 .mapping > :only-child { grid-column: 1 / -1; }
 .wait { padding: 24px; color: var(--hud-muted, #7f8f84); }
 @media (max-width: 900px) {

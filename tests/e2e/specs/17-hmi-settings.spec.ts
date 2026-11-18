@@ -1,0 +1,52 @@
+import { test, expect } from '@playwright/test'
+import { ensureSetupCompleted, kioskToken, releaseEstopViaKiosk } from '../helpers'
+
+test.use({ viewport: { width: 1280, height: 800 } })
+
+test('用例17：车载屏设置', async ({ page, request }) => {
+  test.setTimeout(90_000)
+  await releaseEstopViaKiosk(request)
+  await ensureSetupCompleted(request)
+  await page.goto(`/?kiosk=${encodeURIComponent(kioskToken())}`)
+  await expect(page.getByTestId('hmi-home')).toBeVisible({ timeout: 20_000 })
+  const token = await page.evaluate(() => localStorage.getItem('forkai_pair_token'))
+  const headers = { Authorization: `Bearer ${token}` }
+  try {
+    await page.getByRole('button', { name: '更多设置' }).click()
+    await page.getByRole('button', { name: '显示与声音' }).click()
+    await page.getByRole('button', { name: '深色' }).click()
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.hmiTheme)).toBe('dark')
+    await page.getByRole('button', { name: '浅色' }).click()
+
+    await page.getByRole('button', { name: '密码与安全' }).click()
+    await page.getByPlaceholder('新密码，4 到 12 位数字').fill('1234')
+    await page.getByPlaceholder('再输入一次').fill('1234')
+    await page.getByRole('button', { name: '保存密码' }).click()
+    await expect(page.getByRole('button', { name: '清除密码' })).toBeVisible()
+
+    await page.evaluate(() => {
+      window.location.hash = '#/hmi'
+    })
+    await expect(page.getByTestId('hmi-home')).toBeVisible()
+    await page.getByRole('button', { name: '更多设置' }).click()
+    const pad = page.locator('.pad')
+    await expect(pad).toBeVisible()
+    for (const digit of '0000') await pad.getByRole('button', { name: digit, exact: true }).click()
+    await pad.getByRole('button', { name: '确定' }).click()
+    await expect(pad.getByText('密码不正确')).toBeVisible()
+    for (const digit of '1234') await pad.getByRole('button', { name: digit, exact: true }).click()
+    await pad.getByRole('button', { name: '确定' }).click()
+    await expect(pad).toBeHidden()
+
+    await page.getByRole('button', { name: '播报语' }).click()
+    const card = page.locator('article', { hasText: '任务流开始' })
+    await card.locator('textarea').fill('车载屏开始{name}')
+    await card.getByRole('button', { name: '保存' }).click()
+    await expect(card.locator('textarea')).toHaveValue('车载屏开始{name}')
+    await page.getByRole('button', { name: '全部重置' }).click()
+    await expect(card.locator('textarea')).toHaveValue('好的，开始执行{name}')
+  } finally {
+    await request.post('/api/hmi/password', { headers, data: { old: '1234', new: '' } })
+    await request.put('/api/hmi/settings', { headers, data: { theme: 'light', volume: 80, idleSeconds: 60 } })
+  }
+})

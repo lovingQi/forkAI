@@ -5,7 +5,7 @@
       <router-view />
       <HmiIdleScreen v-if="showIdle" @wake="wake" />
       <HmiEstopBanner />
-      <div v-if="hmi.voiceOpen" class="voice" @click="hmi.voiceOpen = false">语音操作在下一步接入，点此关闭</div>
+      <HmiVoiceOverlay v-if="hmi.voiceOpen" />
     </div>
   </div>
 </template>
@@ -19,6 +19,7 @@ import { useHmiStore } from '@/hmi/stores/hmi'
 import HmiStatusBar from '@/hmi/components/HmiStatusBar.vue'
 import HmiEstopBanner from '@/hmi/components/HmiEstopBanner.vue'
 import HmiIdleScreen from '@/hmi/components/HmiIdleScreen.vue'
+import HmiVoiceOverlay from '@/hmi/components/HmiVoiceOverlay.vue'
 import { useIdleTimer } from '@/hmi/composables/useIdleTimer'
 import '@/hmi/styles/hmi.css'
 
@@ -63,15 +64,3 @@ onBeforeUnmount(() => {
 })
 </script>
 
-<style scoped>
-.voice {
-  position: absolute;
-  inset: 0;
-  z-index: 30;
-  display: grid;
-  place-items: center;
-  background: rgba(0, 0, 0, 0.45);
-  color: #fff;
-  font-size: 22px;
-}
-</style>

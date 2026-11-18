@@ -31,3 +31,5 @@
 | fail_nlu | 没听清，请再说一次 | NLU/LLM 超时或非 JSON，整句不执行 |
 | fail_goto | 失败：站点无效 | 错误 |
 | fail_generic | 失败：{reason} | 错误 |
+
+车载屏可以改任务和任务流相关话术。覆盖保存在 `services/core/data/console/utterance_overrides.json`，本表和 `utterances.zh-CN.json` 的默认文本不变。占位符必须与默认一致。

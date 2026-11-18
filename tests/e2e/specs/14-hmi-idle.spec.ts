@@ -1,10 +1,11 @@
 import { test, expect } from '@playwright/test'
-import { ensureSetupCompleted, kioskToken } from '../helpers'
+import { ensureSetupCompleted, kioskToken, releaseEstopViaKiosk } from '../helpers'
 
 test.use({ viewport: { width: 1280, height: 800 } })
 
 test('用例14：待机眨眼，按住不退出，轻触退出', async ({ page, request }) => {
   test.setTimeout(90_000)
+  await releaseEstopViaKiosk(request)
   await ensureSetupCompleted(request)
   await page.goto(`/?kiosk=${encodeURIComponent(kioskToken())}`)
   await expect(page.getByTestId('hmi-home')).toBeVisible({ timeout: 20_000 })

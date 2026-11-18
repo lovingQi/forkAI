@@ -24,10 +24,10 @@ const router = createRouter({
         { path: 'tasks', name: 'hmi-tasks', component: () => import('@/hmi/views/HmiTaskList.vue'), meta: { title: '任务清单' } },
         { path: 'tasks/new', name: 'hmi-task-new', component: () => import('@/hmi/views/HmiTaskEditor.vue'), meta: { title: '自定义任务' } },
         { path: 'tasks/:id', name: 'hmi-task-edit', component: () => import('@/hmi/views/HmiTaskEditor.vue'), meta: { title: '编辑任务' } },
-        { path: 'manual', name: 'hmi-manual', component: () => import('@/hmi/views/HmiPlaceholder.vue'), meta: { title: '手动操作' } },
+        { path: 'manual', name: 'hmi-manual', component: () => import('@/hmi/views/HmiManual.vue'), meta: { title: '手动操作' } },
         { path: 'history', name: 'hmi-history', component: () => import('@/hmi/views/HmiHistory.vue'), meta: { title: '任务记录' } },
-        { path: 'settings/:section?', name: 'hmi-settings', component: () => import('@/hmi/views/HmiPlaceholder.vue'), meta: { title: '更多设置' } },
-        { path: 'maps', name: 'hmi-maps', component: () => import('@/hmi/views/HmiPlaceholder.vue'), meta: { title: '地图管理' } }
+        { path: 'settings/:section?', name: 'hmi-settings', component: () => import('@/hmi/views/HmiSettings.vue'), meta: { title: '更多设置' } },
+        { path: 'maps', name: 'hmi-maps', component: () => import('@/hmi/views/HmiMaps.vue'), meta: { title: '地图管理' } }
       ]
     }
   ]

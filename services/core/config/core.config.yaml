@@ -107,7 +107,7 @@ llm:
     api_key_env: FORKAI_DEEPSEEK_API_KEY
 # 任务流引擎
 taskflow:
-  node_timeout_s: 120
+  node_timeout_s: 12000
   low_battery_pct: 20
   resume_battery_pct: 80
   poll_ms: 500
