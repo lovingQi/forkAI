@@ -65,7 +65,7 @@ function open(id: string) {
     router.push('/hmi/maps')
     return
   }
-  router.push(`/hmi/settings/${id}`)
+  router.replace(`/hmi/settings/${id}`)
 }
 
 async function unlock(password: string) {
