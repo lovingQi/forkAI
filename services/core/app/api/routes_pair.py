@@ -15,6 +15,11 @@ def _loopback(request: Request) -> bool:
     return host in ("127.0.0.1", "::1", "localhost")
 
 
+def _allow_lan_kiosk(request: Request) -> bool:
+    console = (request.app.state.cfg.get("console") or {})
+    return console.get("allowLanKiosk") is True
+
+
 def _token_eq(a: str, b: str) -> bool:
     a = str(a or "")
     b = str(b or "")
@@ -53,8 +58,8 @@ async def pair_confirm(request: Request):
 
 @router.post("/api/pair/local")
 async def pair_local(request: Request):
-    """车载屏免码配对：本机回环地址 + kiosk 口令。"""
-    if not _loopback(request):
+    """车载屏免码配对：默认为本机回环地址加口令；console.allowLanKiosk 为真时不限制来源。"""
+    if not _loopback(request) and not _allow_lan_kiosk(request):
         return JSONResponse(status_code=403, content={"succeed": False, "error": "not_local"})
     body = await read_body(request)
     store = request.app.state.console_store

@@ -28,7 +28,7 @@ test('用例5：任务流编辑器', async ({ page, request }) => {
   await unlockSiteViaUI(page, request)
 
   // 清理历史同名流程（多次运行累积），避免加载下拉框歧义
-  const token = await page.evaluate(() => localStorage.getItem('forkai_pair_token'))
+  const token = await page.evaluate(() => sessionStorage.getItem('forkai_pair_token'))
   const listR = await request.get('http://127.0.0.1:19000/api/flows', {
     headers: { Authorization: `Bearer ${token}` }
   })

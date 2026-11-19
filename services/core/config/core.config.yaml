@@ -124,6 +124,8 @@ console:
   joinTicketTtlMs: 120000
   publicHost: ""
   allowRemoteForce: false
+  # 调试用。为 true 时，非回环地址凭正确口令也可配对成车载屏。交付和真车必须保持 false。
+  allowLanKiosk: true
   drive:
     heartbeatMs: 200
     minTrans: 100

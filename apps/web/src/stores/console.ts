@@ -6,11 +6,17 @@ import {
   type SelfCheck
 } from '@/api/console'
 
+const KIOSK_FLAG = 'forkai_is_kiosk'
+const KIOSK_TOKEN = 'forkai_kiosk_token'
+
+localStorage.removeItem(KIOSK_FLAG)
+localStorage.removeItem(KIOSK_TOKEN)
+
 export const useConsoleStore = defineStore('console', {
   state: () => ({
     booted: false,
-    isKiosk: localStorage.getItem('forkai_is_kiosk') === '1',
-    kioskToken: localStorage.getItem('forkai_kiosk_token') || '',
+    isKiosk: sessionStorage.getItem(KIOSK_FLAG) === '1',
+    kioskToken: sessionStorage.getItem(KIOSK_TOKEN) || '',
     setupCompleted: null as boolean | null,
     selfcheck: null as SelfCheck | null,
     status: null as ConsoleStatus | null,
@@ -21,14 +27,14 @@ export const useConsoleStore = defineStore('console', {
     setKiosk(token: string) {
       this.isKiosk = true
       this.kioskToken = token
-      localStorage.setItem('forkai_is_kiosk', '1')
-      localStorage.setItem('forkai_kiosk_token', token)
+      sessionStorage.setItem(KIOSK_FLAG, '1')
+      sessionStorage.setItem(KIOSK_TOKEN, token)
     },
     clearKiosk() {
       this.isKiosk = false
       this.kioskToken = ''
-      localStorage.removeItem('forkai_is_kiosk')
-      localStorage.removeItem('forkai_kiosk_token')
+      sessionStorage.removeItem(KIOSK_FLAG)
+      sessionStorage.removeItem(KIOSK_TOKEN)
     },
     finishBoot() {
       this.booted = true

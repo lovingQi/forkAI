@@ -182,7 +182,7 @@
 
 | 方法 | 路径 | 认证 | 说明 |
 |------|------|------|------|
-| POST | /api/pair/local | 无 | body `{kioskToken}`。须来自本机回环地址。成功同 confirm，并 `local:true`。口令错 `403 invalid_kiosk`，非本机 `403 not_local` |
+| POST | /api/pair/local | 无 | body `{kioskToken}`。默认须来自本机回环地址。`console.allowLanKiosk` 为布尔 `true` 时不限制来源，会话仍是 `local:true`；默认 `false`，只用于调试，交付必须关闭。成功同 confirm，并 `local:true`。口令错 `403 invalid_kiosk`。开关关闭时非本机在校验口令前返回 `403 not_local` |
 | POST | /api/pair/join | 无 | body `{ticket}`。核销一次性凭证，配对并强制取得现场锁。失败 `400 invalid_ticket` |
 | GET | /api/pair/join-ticket | 车载屏 | `{ticket,expiresAt,url}`。url 含 `join=`。非车载屏 `403 not_local` |
 | POST | /api/site/unlock | 配对 | 增加 `local:true`（仅车载屏，免现场码）。`force` 在车载屏、无车载屏配对、或 `allowRemoteForce` 时生效 |

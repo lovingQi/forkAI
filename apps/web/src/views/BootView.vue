@@ -69,11 +69,14 @@ async function enter() {
 
 async function run() {
   error.value = ''
-  const kiosk = params.get('kiosk') || (consoleStore.isKiosk ? consoleStore.kioskToken : '')
+  const urlKiosk = params.get('kiosk') || ''
+  const storedKiosk = consoleStore.isKiosk ? consoleStore.kioskToken : ''
+  const kiosk = urlKiosk || storedKiosk
   const join = params.get('join')
   try {
     if (kiosk) {
-      if (!session.paired) await session.pairAsLocal(kiosk)
+      const same = consoleStore.isKiosk && consoleStore.kioskToken === kiosk && session.paired
+      if (!same) await session.pairAsLocal(kiosk)
       consoleStore.setKiosk(kiosk)
     } else if (join && !session.paired) {
       await session.pairByJoin(join)

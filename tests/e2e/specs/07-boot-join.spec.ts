@@ -11,7 +11,7 @@ test('用例7：开机自检后进入配对，车载屏显示二维码', async (
   await expect(page.getByRole('img', { name: '接入二维码' })).toBeVisible({ timeout: 15000 })
   await expect(page.getByRole('button', { name: '在本屏继续' })).toBeVisible()
 
-  const token = await page.evaluate(() => localStorage.getItem('forkai_pair_token') || '')
+  const token = await page.evaluate(() => sessionStorage.getItem('forkai_pair_token') || '')
   const ticket = await request.get('/api/pair/join-ticket', {
     headers: { Authorization: `Bearer ${token}` }
   })

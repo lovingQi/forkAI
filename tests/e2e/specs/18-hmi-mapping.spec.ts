@@ -18,7 +18,7 @@ test('用例18：车载屏地图触屏', async ({ page, request }) => {
   const showed = await known.waitFor({ state: 'visible', timeout: 3000 }).then(() => true).catch(() => false)
   if (showed) await known.click()
 
-  const token = await page.evaluate(() => localStorage.getItem('forkai_pair_token'))
+  const token = await page.evaluate(() => sessionStorage.getItem('forkai_pair_token'))
   await request.post('/api/site/unlock', {
     headers: { Authorization: `Bearer ${token}` },
     data: { local: true, force: true }

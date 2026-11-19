@@ -49,6 +49,18 @@ KIOSK="$ROOT/services/core/data/console/kiosk.token"
 if [ -f "$KIOSK" ]; then
   echo "车载屏入口: http://127.0.0.1:19000/?kiosk=$(tr -d '[:space:]' < "$KIOSK")"
 fi
+if [ -x "$ROOT/services/core/.venv/bin/python" ]; then
+  lan_kiosk=$("$ROOT/services/core/.venv/bin/python" -c '
+import sys, yaml
+with open(sys.argv[1], encoding="utf-8") as f:
+    data = yaml.safe_load(f) or {}
+console = data.get("console") or {}
+print("yes" if console.get("allowLanKiosk") is True else "no")
+' "$ROOT/services/core/config/core.config.yaml")
+  if [ "$lan_kiosk" = "yes" ]; then
+    echo "同一口令也可用于 http://<本机局域网地址>:19000/?kiosk=<口令>"
+  fi
+fi
 echo "日志: $LOG/{mock,core,mapping}.log"
 echo "停止: pkill -f 'mock-jarvis/src/index.js'; pkill -f 'uvicorn app.main:app'"
 echo "其中 pkill uvicorn 会同时停掉 core 和 mapping。只停建图服务: pkill -f 'uvicorn app.main:app --host 127.0.0.1 --port 19010'"

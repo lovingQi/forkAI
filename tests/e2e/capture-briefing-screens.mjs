@@ -96,7 +96,7 @@ await page.screenshot({ path: path.join(outDir, '03-voice-text-forward.png'), fu
 await page.getByRole('button', { name: '任务流编辑器' }).click()
 await page.waitForURL(/#\/flow/)
 
-const token = await page.evaluate(() => localStorage.getItem('forkai_pair_token'))
+const token = await page.evaluate(() => sessionStorage.getItem('forkai_pair_token'))
 const listR = await page.request.get(baseURL + '/api/flows', {
   headers: { Authorization: `Bearer ${token}` }
 })

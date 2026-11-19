@@ -4,22 +4,25 @@ import { config } from '@/config'
 const TOKEN_KEY = 'forkai_pair_token'
 const CLIENT_KEY = 'forkai_client_id'
 
+localStorage.removeItem(TOKEN_KEY)
+localStorage.removeItem(CLIENT_KEY)
+
 export function getPairToken() {
-  return localStorage.getItem(TOKEN_KEY) || ''
+  return sessionStorage.getItem(TOKEN_KEY) || ''
 }
 
 export function setPairSession(token: string, clientId: string) {
-  localStorage.setItem(TOKEN_KEY, token)
-  localStorage.setItem(CLIENT_KEY, clientId)
+  sessionStorage.setItem(TOKEN_KEY, token)
+  sessionStorage.setItem(CLIENT_KEY, clientId)
 }
 
 export function clearPairSession() {
-  localStorage.removeItem(TOKEN_KEY)
-  localStorage.removeItem(CLIENT_KEY)
+  sessionStorage.removeItem(TOKEN_KEY)
+  sessionStorage.removeItem(CLIENT_KEY)
 }
 
 export function getClientId() {
-  return localStorage.getItem(CLIENT_KEY) || ''
+  return sessionStorage.getItem(CLIENT_KEY) || ''
 }
 
 export const http = axios.create({

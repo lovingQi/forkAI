@@ -9,7 +9,7 @@ test('用例17：车载屏设置', async ({ page, request }) => {
   await ensureSetupCompleted(request)
   await page.goto(`/?kiosk=${encodeURIComponent(kioskToken())}`)
   await expect(page.getByTestId('hmi-home')).toBeVisible({ timeout: 20_000 })
-  const token = await page.evaluate(() => localStorage.getItem('forkai_pair_token'))
+  const token = await page.evaluate(() => sessionStorage.getItem('forkai_pair_token'))
   const headers = { Authorization: `Bearer ${token}` }
   try {
     await page.getByRole('button', { name: '更多设置' }).click()

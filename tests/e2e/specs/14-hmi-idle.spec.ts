@@ -9,7 +9,7 @@ test('用例14：待机眨眼，按住不退出，轻触退出', async ({ page, 
   await ensureSetupCompleted(request)
   await page.goto(`/?kiosk=${encodeURIComponent(kioskToken())}`)
   await expect(page.getByTestId('hmi-home')).toBeVisible({ timeout: 20_000 })
-  const token = await page.evaluate(() => localStorage.getItem('forkai_pair_token'))
+  const token = await page.evaluate(() => sessionStorage.getItem('forkai_pair_token'))
   const headers = { Authorization: `Bearer ${token}` }
   const put = await request.put('/api/hmi/settings', { headers, data: { idleSeconds: 5 } })
   expect(put.ok(), await put.text()).toBeTruthy()
