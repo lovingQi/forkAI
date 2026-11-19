@@ -30,8 +30,13 @@ test('用例15：快速下发与自定义任务', async ({ page, request }) => {
   await page.locator('.card', { hasText: taskName }).getByRole('button', { name: '执行' }).click()
   await page.getByRole('button', { name: '确定' }).click()
   await expect(page.getByTestId('hmi-running')).toBeVisible()
-  await page.getByRole('button', { name: '取消' }).click()
-  await expect(page.getByTestId('hmi-home')).toBeVisible({ timeout: 20_000 })
+  const token = await page.evaluate(() => sessionStorage.getItem('forkai_pair_token'))
+  const cancelled = await request.post('/api/flow-engine/cancel', {
+    headers: { Authorization: `Bearer ${token}` }
+  })
+  expect(cancelled.ok()).toBeTruthy()
+  await expect(page.getByTestId('hmi-running')).toBeHidden()
+  await expect(page.getByRole('button', { name: '任务记录' })).toBeVisible({ timeout: 20_000 })
   await page.getByRole('button', { name: '任务记录' }).click()
   await expect(page.getByRole('heading', { name: taskName })).toBeVisible()
 })

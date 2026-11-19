@@ -1,11 +1,12 @@
 <template>
   <div class="hmi-shell">
-    <HmiStatusBar />
+    <HmiStatusBar v-if="!flowBusy" />
     <div class="hmi-body">
       <router-view />
       <HmiIdleScreen v-if="showIdle" @wake="wake" />
+      <HmiRunningPanel v-if="flowBusy" />
       <HmiEstopBanner />
-      <HmiVoiceOverlay v-if="hmi.voiceOpen" />
+      <HmiVoiceOverlay v-if="hmi.voiceOpen && !flowBusy" />
     </div>
   </div>
 </template>
@@ -17,6 +18,7 @@ import { useSessionStore } from '@/stores/session'
 import { useTraceStore } from '@/stores/trace'
 import { useHmiStore } from '@/hmi/stores/hmi'
 import HmiStatusBar from '@/hmi/components/HmiStatusBar.vue'
+import HmiRunningPanel from '@/hmi/components/HmiRunningPanel.vue'
 import HmiEstopBanner from '@/hmi/components/HmiEstopBanner.vue'
 import HmiIdleScreen from '@/hmi/components/HmiIdleScreen.vue'
 import HmiVoiceOverlay from '@/hmi/components/HmiVoiceOverlay.vue'
@@ -31,6 +33,7 @@ const swallowing = ref(false)
 const hadDark = ref(false)
 let swallowTimer = 0
 const showIdle = computed(() => idle.value || swallowing.value)
+const flowBusy = computed(() => session.flowStatus === 'running' || session.flowStatus === 'paused')
 
 function wake() {
   idle.value = false

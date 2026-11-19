@@ -1,7 +1,5 @@
 <template>
   <div data-testid="hmi-home" class="home">
-    <HmiRunningPanel v-if="busy" />
-    <template v-else>
       <section class="status">
         <img v-if="top" :src="top" alt="车辆俯视" />
         <ul>
@@ -24,7 +22,6 @@
         <button type="button" @click="go('/hmi/history')">任务记录</button>
         <button type="button" @click="go('/hmi/settings')">更多设置</button>
       </nav>
-    </template>
   </div>
 </template>
 
@@ -36,24 +33,14 @@ import { runAdhoc } from '@/hmi/api/hmi'
 import { useHmiStore } from '@/hmi/stores/hmi'
 import { buildQuick } from '@/hmi/quickTemplates'
 import { useRobotStore } from '@/stores/robot'
-import { useSessionStore } from '@/stores/session'
-import { useTraceStore } from '@/stores/trace'
 import { vehicleTopImage } from '@/vehicle/topView'
 import HmiEntryTile from '@/hmi/components/HmiEntryTile.vue'
-import HmiRunningPanel from '@/hmi/components/HmiRunningPanel.vue'
 
 const hmi = useHmiStore()
 const box = { confirmButtonText: '确定', cancelButtonText: '取消' }
 const robot = useRobotStore()
-const session = useSessionStore()
-const trace = useTraceStore()
 const router = useRouter()
 const top = ref('')
-const busy = computed(() => {
-  const flow = session.flowStatus === 'running' || session.flowStatus === 'paused'
-  const voice = trace.mission?.status === 'running' || trace.mission?.status === 'paused'
-  return flow || voice
-})
 const forkHeight = computed(() => {
   const h = robot.forkInfo?.fork_height
   return h == null ? '-' : `${h} mm`
