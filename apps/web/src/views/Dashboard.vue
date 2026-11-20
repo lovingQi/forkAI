@@ -1,7 +1,7 @@
 <template>
   <div class="dashboard">
     <div class="dash-map" :class="{ 'hud-on': trace.hudVisible }">
-      <CanvasView :show-map="true" />
+      <CanvasView :show-map="true" enable-relocate />
     </div>
     <template v-if="trace.hudVisible">
       <div class="hud-left">

@@ -868,6 +868,18 @@ function handleControl(action, payload) {
     case 'schedulerthis':
       console.log('【mock车】警告：schedulerthis 已废弃（真车 404），请用 /api/control/scheduler')
       break
+    case 'localize': {
+      if (p.target === 'pose') {
+        const x = Number(p.poseX)
+        const y = Number(p.poseY)
+        const th = Number(p.poseTh)
+        if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(th)) {
+          state.pose = [x, y, th]
+          console.log(`【mock车】localize pose=${x},${y},${th}`)
+        }
+      }
+      break
+    }
     default:
       console.log(`【mock车】未识别 action=${action}，仍返回成功`)
   }

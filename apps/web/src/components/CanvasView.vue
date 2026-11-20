@@ -1,7 +1,15 @@
 <template>
   <div ref="wrap" class="canvas-wrap">
-    <canvas ref="cv" class="canvas-el"></canvas>
+    <canvas ref="cv" class="canvas-el" :class="{ 'relocate-cursor': relocateMode }"></canvas>
     <div class="canvas-toolbar">
+      <el-button
+        v-if="enableRelocate"
+        size="small"
+        :type="relocateMode ? 'primary' : 'default'"
+        :disabled="!!relocateBlockReason"
+        :title="relocateBlockReason"
+        @click="enterRelocate"
+      >重定位</el-button>
       <el-button size="small" @click="recenter">回中</el-button>
       <el-button size="small" @click="zoom(1.2)">放大</el-button>
       <el-button size="small" @click="zoom(1 / 1.2)">缩小</el-button>
@@ -24,9 +32,10 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRobotStore, type Point } from '@/stores/robot'
+import { useSessionStore } from '@/stores/session'
 import { TOP_VIEW, topCenterZ, vehicleTopImage } from '@/vehicle/topView'
 import { control } from '@/api/http'
 
@@ -39,10 +48,17 @@ export interface ReplayPoint extends Point {
 }
 
 const props = withDefaults(
-  defineProps<{ showMap?: boolean; showAvoidBox?: boolean; trajectory?: ReplayPoint[]; eventPoints?: ReplayPoint[] }>(),
+  defineProps<{
+    showMap?: boolean
+    showAvoidBox?: boolean
+    enableRelocate?: boolean
+    trajectory?: ReplayPoint[]
+    eventPoints?: ReplayPoint[]
+  }>(),
   {
     showMap: true,
     showAvoidBox: false,
+    enableRelocate: false,
     trajectory: () => [],
     eventPoints: () => []
   }
@@ -50,6 +66,36 @@ const props = withDefaults(
 const emit = defineEmits<{ (e: 'select-replay-point', point: ReplayPoint): void }>()
 
 const store = useRobotStore()
+const session = useSessionStore()
+
+const MIN_RELOCATE_PX = 24
+const relocateMode = ref(false)
+let relocateDragging = false
+let relocateStartScreen: Point | null = null
+let relocateStartWorld: Point | null = null
+let relocateGhost: { x: number; y: number; th: number; aimed: boolean } | null = null
+
+const RELOCATE_ERRORS: Record<string, string> = {
+  flow_running: '任务执行中，不能重定位',
+  flow_paused: '任务暂停，不能重定位',
+  route_unknown: '暂时无法确认车是不是在跑路线',
+  route_busy: '车端正在跑路线，不能重定位',
+  invalid_pose: '重定位位姿无效'
+}
+
+const relocateBlockReason = computed(() => {
+  if (!props.enableRelocate) return ''
+  if (session.flowStatus === 'running') return '任务执行中，不能重定位'
+  if (session.flowStatus === 'paused') return '任务暂停，不能重定位'
+  if (!store.routesKnown) return '暂时无法确认车是不是在跑路线'
+  const routes = store.currentRoutes?.routes
+  if (routes !== '' && routes !== 'TEMP_DEFAULT') return '车端正在跑路线，不能重定位'
+  return ''
+})
+
+watch(relocateBlockReason, (reason) => {
+  if (reason && relocateMode.value && !relocateDragging) exitRelocate()
+})
 
 // 激光分组固定配色(按组序号取色)
 const LASER_COLORS = ['#f87171', '#fbbf24', '#c084fc', '#f472b6', '#22d3ee', '#38bdf8']
@@ -245,6 +291,39 @@ function worldToScreen(p: Point): Point {
   }
 }
 
+function screenToWorld(sx: number, sy: number): Point {
+  const c = cv.value!
+  const cw = centerWorld()
+  return {
+    x: cw.x + (sx - c.width / 2) / scale.value,
+    y: cw.y - (sy - c.height / 2) / scale.value
+  }
+}
+
+function eventToCanvas(e: MouseEvent): Point {
+  const rect = cv.value!.getBoundingClientRect()
+  return { x: e.clientX - rect.left, y: e.clientY - rect.top }
+}
+
+function enterRelocate() {
+  if (relocateBlockReason.value || relocateMode.value) return
+  relocateMode.value = true
+}
+
+function exitRelocate() {
+  relocateMode.value = false
+  relocateDragging = false
+  relocateStartScreen = null
+  relocateStartWorld = null
+  relocateGhost = null
+}
+
+function localizeErrorMessage(e: any): string {
+  const code = e?.response?.data?.error
+  if (typeof code === 'string' && RELOCATE_ERRORS[code]) return RELOCATE_ERRORS[code]
+  return '请求失败：' + (e?.message ? e.message : e)
+}
+
 /** 航向转弧度。真车 Jarvis pose.th 为度。 */
 function poseYawToRad(th: number): number {
   if (!Number.isFinite(th)) return 0
@@ -393,6 +472,16 @@ function onDown(e: MouseEvent) {
     emit('select-replay-point', replayPoint)
     return
   }
+  if (props.enableRelocate && relocateMode.value) {
+    if (relocateBlockReason.value) return
+    const screen = eventToCanvas(e)
+    const world = screenToWorld(screen.x, screen.y)
+    relocateDragging = true
+    relocateStartScreen = screen
+    relocateStartWorld = world
+    relocateGhost = { x: world.x, y: world.y, th: 0, aimed: false }
+    return
+  }
   userInteracted = true
   dragging = true
   lastX = e.clientX
@@ -415,6 +504,25 @@ function hitTestReplayPoint(px: number, py: number): ReplayPoint | null {
 }
 
 function onMove(e: MouseEvent) {
+  if (relocateDragging && relocateStartScreen && relocateStartWorld) {
+    const screen = eventToCanvas(e)
+    const dist = Math.hypot(screen.x - relocateStartScreen.x, screen.y - relocateStartScreen.y)
+    const aimed = dist >= MIN_RELOCATE_PX
+    let th = 0
+    if (aimed) {
+      const world = screenToWorld(screen.x, screen.y)
+      const dx = world.x - relocateStartWorld.x
+      const dy = world.y - relocateStartWorld.y
+      th = (Math.atan2(dy, dx) * 180) / Math.PI
+    }
+    relocateGhost = {
+      x: relocateStartWorld.x,
+      y: relocateStartWorld.y,
+      th,
+      aimed
+    }
+    return
+  }
   if (!dragging) return
   const dx = e.clientX - lastX
   const dy = e.clientY - lastY
@@ -431,7 +539,38 @@ function onMove(e: MouseEvent) {
   panY += dy / scale.value
 }
 
-function onUp() {
+async function onUp() {
+  if (relocateDragging) {
+    const ghost = relocateGhost
+    const world = relocateStartWorld
+    const blocked = relocateBlockReason.value
+    relocateDragging = false
+    relocateGhost = null
+    if (blocked) {
+      ElMessage.warning(blocked)
+      exitRelocate()
+      return
+    }
+    if (!ghost?.aimed || !world) {
+      ElMessage.warning('朝向没有定出来')
+      exitRelocate()
+      return
+    }
+    const body = {
+      target: 'pose',
+      poseX: Math.round(world.x),
+      poseY: Math.round(world.y),
+      poseTh: Math.round(ghost.th)
+    }
+    try {
+      await control('localize', body)
+      ElMessage.success('已下发重定位')
+    } catch (e: any) {
+      ElMessage.error(localizeErrorMessage(e))
+    }
+    exitRelocate()
+    return
+  }
   dragging = false
 }
 
@@ -755,8 +894,29 @@ function drawTop(x: number, y: number, th: number) {
 }
 
 function drawRobot() {
-  if (!ctx) return
   const [x, y, yaw] = store.pose
+  drawRobotAt(x, y, yaw)
+}
+
+function drawGhost() {
+  if (!ctx || !relocateGhost) return
+  const ghost = relocateGhost
+  ctx.save()
+  ctx.globalAlpha = 0.45
+  if (ghost.aimed) {
+    drawRobotAt(ghost.x, ghost.y, ghost.th)
+  } else {
+    const center = worldToScreen({ x: ghost.x, y: ghost.y })
+    ctx.fillStyle = '#bbf7d0'
+    ctx.beginPath()
+    ctx.arc(center.x, center.y, Math.max(2.2, scale.value * 60), 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.restore()
+}
+
+function drawRobotAt(x: number, y: number, yaw: number) {
+  if (!ctx) return
   const th = poseYawToRad(yaw)
   if (drawTop(x, y, th)) {
     const center = worldToScreen({ x, y })
@@ -852,6 +1012,7 @@ function render() {
     drawAvoidBox()
     drawLaser()
     drawRobot()
+    drawGhost()
   }
   raf = requestAnimationFrame(render)
 }
@@ -913,6 +1074,10 @@ onBeforeUnmount(() => {
 }
 .canvas-el:active {
   cursor: grabbing;
+}
+.canvas-el.relocate-cursor,
+.canvas-el.relocate-cursor:active {
+  cursor: crosshair;
 }
 .canvas-toolbar {
   position: absolute;

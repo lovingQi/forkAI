@@ -251,7 +251,7 @@ POST /api/pair/start → 车载 GET /api/pair/pending 显示 6 位码
 | person_follow（:762-789） | `{stop\|cmd,follow_distance,max_speed,lost_timeout}` → `person_follow`/`stop` | |
 | scheduler | 见 7.2 | forkAI 六任务唯一入口 |
 | routes | 见 7.2 | 命名 route |
-| localize（:824-875） | `{target,goal,poseX,poseY,poseTh}` | 重定位 |
+| localize（:824-875） | `{target,goal,poseX,poseY,poseTh}` | 重定位。forkAI 只转发 `target=pose` 的整数毫米和度。任务流 running 回 `flow_running`，paused 回 `flow_paused`，路线不是 `""` 或 `TEMP_DEFAULT` 回 `route_busy`，路线读不到回 `route_unknown`，均为 409 且不转发。位姿非法 400 `invalid_pose`。车端 `succeed:true` 只表示受理 |
 | motor / safe | `{flag}` | 电机使能 / 安全模式开关（影响 drive→safedrive） |
 | map / flap / ctrl / output | 参数见源码 | 切图、挡板、控制权、IO 输出 |
 

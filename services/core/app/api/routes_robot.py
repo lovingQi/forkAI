@@ -3,12 +3,14 @@
 - GET 代理失败返回 502 {"error": msg}
 - POST /api/control/drive 需持有现场锁，否则 403 no_site
 - POST /api/control/stop 走 watchdog.stop
+- POST /api/control/localize 不要求现场锁。任务流 running/paused、车端路线非空闲或路线未知时 409，非法位姿 400，通过后转发
 - 其余 action 转发 jarvis.control，网络异常 502
 """
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from ..jarvis.client import JarvisError
+from ..jarvis.localize import localize_block_reason, localize_pose_payload
 from .deps import auth, read_body
 
 router = APIRouter()
@@ -36,6 +38,36 @@ async def get_params(request: Request, _client_id: str = Depends(auth)):
     return await _proxy_get(request, "get_params")
 
 
+def _reject(status: int, error: str):
+    return JSONResponse(status_code=status, content={"succeed": False, "error": error})
+
+
+async def _control_localize(request: Request, body: dict):
+    flow_status = str(request.app.state.flow_engine.status().get("flowStatus") or "idle")
+    if flow_status in ("running", "paused"):
+        reason = localize_block_reason(flow_status, "")
+        if reason:
+            return _reject(409, reason)
+    try:
+        state = await request.app.state.jarvis.get_state()
+    except JarvisError:
+        return _reject(409, "route_unknown")
+    current = state.get("current_routes") if isinstance(state, dict) else None
+    routes = current.get("routes") if isinstance(current, dict) else None
+    if not isinstance(routes, str):
+        routes = None
+    reason = localize_block_reason("idle", routes)
+    if reason:
+        return _reject(409, reason)
+    payload = localize_pose_payload(body if isinstance(body, dict) else {})
+    if payload is None:
+        return _reject(400, "invalid_pose")
+    try:
+        return await request.app.state.jarvis.control("localize", payload)
+    except JarvisError as e:
+        return _reject(502, str(e))
+
+
 @router.post("/api/control/{action}")
 async def control(action: str, request: Request, client_id: str = Depends(auth)):
     if action in ("motor", "safe"):
@@ -47,8 +79,10 @@ async def control(action: str, request: Request, client_id: str = Depends(auth))
     if action == "stop":
         await request.app.state.watchdog.stop(False)
         return {"succeed": True}
+    body = await read_body(request)
+    if action == "localize":
+        return await _control_localize(request, body)
     try:
-        body = await read_body(request)
         return await request.app.state.jarvis.control(action, body)
     except JarvisError as e:
         return JSONResponse(status_code=502, content={"succeed": False, "error": str(e)})

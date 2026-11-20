@@ -55,6 +55,7 @@ export const useRobotStore = defineStore('robot', {
     motor: false,
     alarm: 'normal',
     currentRoutes: {} as Record<string, any>,
+    routesKnown: false,
     forkInfo: {} as Record<string, any>,
     io: { input: [] as number[], output: [] as number[], virtual: [] as number[] },
     vel: [0, 0, 0] as [number, number, number],
@@ -109,7 +110,11 @@ export const useRobotStore = defineStore('robot', {
       if (msg.safe !== undefined) this.safe = !!msg.safe
       if (msg.motor !== undefined) this.motor = !!msg.motor
       if (msg.alarm !== undefined) this.alarm = msg.alarm
-      if (msg.current_routes !== undefined) this.currentRoutes = msg.current_routes
+      if (msg.current_routes !== undefined) {
+        this.currentRoutes = msg.current_routes
+        const routes = msg.current_routes?.routes
+        this.routesKnown = typeof routes === 'string'
+      }
       if (msg.fork_info !== undefined) this.forkInfo = msg.fork_info
       if (msg.input || msg.output || msg.virtual) {
         this.io = {
