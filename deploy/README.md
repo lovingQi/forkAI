@@ -3,7 +3,7 @@
 把 forkAI 部署到车载工控机，对接真车 jarvis。**V2 组件变化**：统一后端 `forkai-core`（FastAPI，含 ASR/NLU/TTS/任务流）+ `forkai-llm`（llama.cpp 侧车），替代 V1 的 `forkai-gateway` + `forkai-speech`（install.sh 会自动停用并删除旧单元）。
 
 - 支持架构：**x86_64 / aarch64**（armv7l 不支持：sherpa-onnx 无 32 位 wheel）
-- 目标系统：Ubuntu 20.04（glibc 2.31：llama.cpp 一律源码编译，不用预编译二进制）
+- 目标系统：Ubuntu 20.04 服务器版（glibc 2.31：llama.cpp 一律源码编译，不用预编译二进制）。服务器版不启用 NetworkManager。车载屏配网使用系统里的 `iw` 和 netplan，只写入 `/etc/netplan/60-forkai-wifi.yaml`。Jarvis 参数目录写在 `network.jarvisParamsDir`，指向车上正在加载的 `params/service`。
 - 安装路径：`/usr/local/forkai`
 - 端口：`19000` forkai-core（外部访问入口）；`19002` forkai-llm（仅本机回环）
 - 真车 jarvis 由车端自身提供（HTTP `/api/*` + WS `/ws/high|low`），core 只做代理，**不需要 mock-jarvis**

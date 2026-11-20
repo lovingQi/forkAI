@@ -72,6 +72,101 @@ export async function getHmiHistory(limit = 50) {
   return data.items as Array<Record<string, any>>
 }
 
+export interface WifiHotspot {
+  ssid: string
+  signal: number
+  bars: number
+  security: 'open' | 'wpa'
+  inUse: boolean
+}
+
+export interface NetworkStatus {
+  scanAvailable: boolean
+  netplanAvailable: boolean
+  jarvisParamsConfigured: boolean
+  busy: boolean
+  preferred: 'wifi' | '5g' | null
+  actual: 'wifi' | '5g' | 'unknown'
+  restartRequired: boolean
+  wifi: {
+    interface: string | null
+    interfaces: Array<{ device: string }>
+    needPick: boolean
+    ssid: string
+    hasPassword: boolean
+    method: 'manual' | 'auto' | null
+    ip: string
+    netmask: string
+    gateway: string
+    dns: string
+    unfinished: boolean
+  }
+  fiveg: {
+    interface: string
+    interfaces: Array<{ device: string; address: string }>
+    address: string
+    robotIp: string
+  }
+}
+
+export async function getNetwork(): Promise<NetworkStatus> {
+  const { data } = await http.get('/hmi/network')
+  return data
+}
+
+export async function scanWifi(): Promise<WifiHotspot[]> {
+  const { data } = await http.post('/hmi/network/wifi/scan')
+  return data.hotspots
+}
+
+export async function setWifiInterface(iface: string) {
+  const { data } = await http.put('/hmi/network/wifi-interface', { interface: iface }, { headers: unlockHeader() })
+  return data
+}
+
+export async function connectWifi(body: { ssid: string; password: string; security: string }) {
+  const { data } = await http.post('/hmi/network/wifi/connect', body, { headers: unlockHeader() })
+  return data as { ip: string; netmask: string; gateway: string; dns: string }
+}
+
+export async function cancelWifi() {
+  const { data } = await http.post('/hmi/network/wifi/cancel', {}, { headers: unlockHeader() })
+  return data
+}
+
+export async function saveWifi(body: {
+  ssid: string
+  password: string
+  security: string
+  ip: string
+  netmask: string
+  gateway: string
+  dns: string
+}) {
+  const { data } = await http.put('/hmi/network/wifi', body, { headers: unlockHeader() })
+  return data
+}
+
+export async function setFivegInterface(iface: string) {
+  const { data } = await http.put('/hmi/network/fiveg/interface', { interface: iface }, { headers: unlockHeader() })
+  return data
+}
+
+export async function setFivegAddress(robotIp: string) {
+  const { data } = await http.put('/hmi/network/fiveg/address', { robotIp }, { headers: unlockHeader() })
+  return data
+}
+
+export async function setNetworkPriority(mode: 'wifi' | '5g') {
+  const { data } = await http.put('/hmi/network/priority', { mode }, { headers: unlockHeader() })
+  return data
+}
+
+export async function pingNetwork(iface: string, host: string) {
+  const { data } = await http.post('/hmi/network/ping', { iface, host })
+  return data as { ok: boolean; received: number; transmitted: number }
+}
+
 export async function runAdhoc(flow: Record<string, any>) {
   const { data } = await http.post('/hmi/run-adhoc', flow)
   return data as { succeed: boolean; flowId: string }

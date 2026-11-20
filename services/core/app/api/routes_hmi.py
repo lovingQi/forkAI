@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from ..hmi.info import collect_info
+from ..hmi.network import NetError, reject_busy
 from ..hmi.utterances import editable_keys, scene_of, validate_override
 from ..speak import OVERRIDES, TEMPLATES, set_override
 from ..taskflow.engine import FlowBusyError
@@ -29,6 +30,49 @@ def _need_unlock(request: Request):
     if _unlocked(request):
         return None
     return JSONResponse(status_code=403, content={"succeed": False, "error": "locked"})
+
+
+_NET_STATUS = {
+    "busy": 409,
+    "locked": 403,
+    "jarvis_params_unconfigured": 503,
+    "jarvis_params_invalid": 500,
+    "iw_missing": 503,
+    "netplan_missing": 503,
+    "wifi_nic_required": 400,
+    "wifi_nic_invalid": 400,
+    "no_wifi_device": 400,
+    "ssid_not_allowed": 400,
+    "invalid_params": 400,
+    "not_static": 400,
+    "fiveg_incomplete": 400,
+    "connect_failed": 400,
+    "command_failed": 502,
+}
+
+
+def _net(request: Request):
+    return request.app.state.network
+
+
+def _busy(request: Request):
+    return reject_busy(request.app.state.flow_engine.is_busy())
+
+
+async def _state_ip(request: Request) -> str:
+    try:
+        state = await request.app.state.jarvis.get_state()
+    except Exception:
+        return ""
+    return str((state or {}).get("ip") or "")
+
+
+def _net_call(action):
+    try:
+        return action()
+    except NetError as exc:
+        status = _NET_STATUS.get(exc.code, 400)
+        return JSONResponse(status_code=status, content={"succeed": False, "error": exc.code})
 
 
 @router.get("/api/hmi/settings")
@@ -145,3 +189,129 @@ async def run_adhoc(request: Request, _client_id: str = Depends(auth)):
             content={"succeed": False, "error": "already_running"},
         )
     return {"succeed": True, "flowId": _ADHOC_ID}
+
+
+@router.get("/api/hmi/network")
+async def hmi_network(request: Request, _client_id: str = Depends(auth)):
+    body = _net(request).status(await _state_ip(request))
+    body["busy"] = _busy(request) == "busy"
+    return body
+
+
+@router.post("/api/hmi/network/wifi/scan")
+async def hmi_network_scan(request: Request, _client_id: str = Depends(auth)):
+    result = _net_call(lambda: _net(request).scan())
+    if isinstance(result, JSONResponse):
+        return result
+    return result
+
+
+@router.put("/api/hmi/network/wifi-interface")
+async def hmi_network_wifi_interface(request: Request, _client_id: str = Depends(auth)):
+    denied = _need_unlock(request) or _busy_response(request)
+    if denied:
+        return denied
+    body = await read_body(request)
+    result = _net_call(lambda: _net(request).set_wifi_interface(str(body.get("interface") or "")))
+    if isinstance(result, JSONResponse):
+        return result
+    return {"succeed": True}
+
+
+@router.post("/api/hmi/network/wifi/connect")
+async def hmi_network_connect(request: Request, _client_id: str = Depends(auth)):
+    denied = _need_unlock(request) or _busy_response(request)
+    if denied:
+        return denied
+    body = await read_body(request)
+    result = _net_call(lambda: _net(request).connect(
+        str(body.get("ssid") or ""),
+        str(body.get("password") or ""),
+        str(body.get("security") or ""),
+    ))
+    if isinstance(result, JSONResponse):
+        return result
+    return {"succeed": True, **result}
+
+
+@router.post("/api/hmi/network/wifi/cancel")
+async def hmi_network_cancel(request: Request, _client_id: str = Depends(auth)):
+    denied = _need_unlock(request)
+    if denied:
+        return denied
+    result = _net_call(lambda: _net(request).cancel())
+    if isinstance(result, JSONResponse):
+        return result
+    return {"succeed": True}
+
+
+@router.put("/api/hmi/network/wifi")
+async def hmi_network_save_wifi(request: Request, _client_id: str = Depends(auth)):
+    denied = _need_unlock(request) or _busy_response(request)
+    if denied:
+        return denied
+    body = await read_body(request)
+    result = _net_call(lambda: _net(request).save_wifi(
+        str(body.get("ssid") or ""),
+        str(body.get("password") or ""),
+        str(body.get("security") or ""),
+        str(body.get("ip") or ""),
+        str(body.get("netmask") or ""),
+        str(body.get("gateway") or ""),
+        str(body.get("dns") or ""),
+    ))
+    if isinstance(result, JSONResponse):
+        return result
+    return {"succeed": True}
+
+
+@router.put("/api/hmi/network/fiveg/interface")
+async def hmi_network_fiveg_interface(request: Request, _client_id: str = Depends(auth)):
+    denied = _need_unlock(request) or _busy_response(request)
+    if denied:
+        return denied
+    body = await read_body(request)
+    result = _net_call(lambda: _net(request).set_fiveg_interface(str(body.get("interface") or "")))
+    if isinstance(result, JSONResponse):
+        return result
+    return {"succeed": True}
+
+
+@router.put("/api/hmi/network/fiveg/address")
+async def hmi_network_fiveg_address(request: Request, _client_id: str = Depends(auth)):
+    denied = _need_unlock(request) or _busy_response(request)
+    if denied:
+        return denied
+    body = await read_body(request)
+    result = _net_call(lambda: _net(request).set_fiveg_address(str(body.get("robotIp") or "")))
+    if isinstance(result, JSONResponse):
+        return result
+    return {"succeed": True}
+
+
+@router.put("/api/hmi/network/priority")
+async def hmi_network_priority(request: Request, _client_id: str = Depends(auth)):
+    denied = _need_unlock(request) or _busy_response(request)
+    if denied:
+        return denied
+    body = await read_body(request)
+    result = _net_call(lambda: _net(request).set_priority(str(body.get("mode") or "")))
+    if isinstance(result, JSONResponse):
+        return result
+    return {"succeed": True}
+
+
+@router.post("/api/hmi/network/ping")
+async def hmi_network_ping(request: Request, _client_id: str = Depends(auth)):
+    body = await read_body(request)
+    result = _net_call(lambda: _net(request).ping(str(body.get("iface") or ""), str(body.get("host") or "")))
+    if isinstance(result, JSONResponse):
+        return result
+    return result
+
+
+def _busy_response(request: Request):
+    code = _busy(request)
+    if not code:
+        return None
+    return JSONResponse(status_code=409, content={"succeed": False, "error": code})

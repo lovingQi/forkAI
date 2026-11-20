@@ -18,6 +18,7 @@
       <UtterancePanel v-else-if="section === 'utterances'" />
       <SecurityPanel v-else-if="section === 'security'" />
       <JoinPanel v-else-if="section === 'join'" />
+      <NetworkPanel v-else-if="section === 'network'" />
       <DiagnosisPanel v-else-if="section === 'diagnosis'" />
       <VersionPanel v-else />
     </section>
@@ -40,6 +41,7 @@ import SecurityPanel from '@/hmi/settings/SecurityPanel.vue'
 import JoinPanel from '@/hmi/settings/JoinPanel.vue'
 import DiagnosisPanel from '@/hmi/settings/DiagnosisPanel.vue'
 import VersionPanel from '@/hmi/settings/VersionPanel.vue'
+import NetworkPanel from '@/hmi/settings/NetworkPanel.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -54,6 +56,7 @@ const menu = [
   { id: 'security', label: '密码与安全' },
   { id: 'maps', label: '地图管理' },
   { id: 'join', label: '手机接入' },
+  { id: 'network', label: '网络设置' },
   { id: 'diagnosis', label: '诊断' },
   { id: 'version', label: '版本信息' }
 ]

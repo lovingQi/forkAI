@@ -160,3 +160,8 @@ trace:
 mapping:
   baseUrl: http://127.0.0.1:19010
   timeoutMs: 30000
+# 车载屏网络设置。jarvisParamsDir 指向车上 Jarvis 的 params/service；空则不能写优先和 5G 地址。
+# Ubuntu 服务器版不启用 NetworkManager，无线连接只写 wifiNetplanPath 这一份文件。
+network:
+  jarvisParamsDir: ""
+  wifiNetplanPath: /etc/netplan/60-forkai-wifi.yaml

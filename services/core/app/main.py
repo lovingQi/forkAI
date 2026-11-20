@@ -24,6 +24,7 @@ from .console.store import ConsoleStore
 from .events import EventBus
 from .executor import IntentExecutor
 from .hmi.history import FlowHistory
+from .hmi.network import NetworkService
 from .hmi.store import HmiStore
 from .speak import load_overrides
 from .jarvis.client import JarvisClient
@@ -83,6 +84,7 @@ executor.set_flow_store(flow_store)
 state_observer = StateObserver(cfg, jarvis, tracer)
 console_store = ConsoleStore(cfg)
 hmi_store = HmiStore(cfg)
+network = NetworkService(cfg, console_store.root)
 load_overrides(console_store.root / "utterance_overrides.json")
 console = ConsoleController(cfg, sessions, jarvis, watchdog, bus, flow_engine)
 params_svc = ParamsService(cfg, jarvis, console_store, sessions)
@@ -99,6 +101,7 @@ app.state.flow_engine = flow_engine
 app.state.tracer = tracer
 app.state.console_store = console_store
 app.state.hmi_store = hmi_store
+app.state.network = network
 app.state.flow_history = flow_history
 app.state.console = console
 app.state.params_svc = params_svc
@@ -154,6 +157,10 @@ async def _startup_log():
     await console.on_startup()
     await state_observer.start()
     await flow_engine.restore_snapshot()
+    try:
+        await asyncio.to_thread(network.restore_on_startup)
+    except Exception as exc:
+        print(f"[forkai-core] wifi snapshot restore failed: {exc}")
     tts_cfg = cfg.get("tts") or {}
     if tts_cfg.get("prewarm_on_startup"):
         start_prewarm(app)

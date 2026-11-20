@@ -13,6 +13,9 @@ test('用例17：车载屏设置', async ({ page, request }) => {
   const headers = { Authorization: `Bearer ${token}` }
   try {
     await page.getByRole('button', { name: '更多设置' }).click()
+    await page.getByRole('button', { name: '网络设置' }).click()
+    await expect(page.getByTestId('hmi-net-preferred')).toBeVisible()
+    await expect(page.getByPlaceholder('要 ping 的 IP')).toBeVisible()
     await page.getByRole('button', { name: '显示与声音' }).click()
     await page.getByRole('button', { name: '深色' }).click()
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.hmiTheme)).toBe('dark')
