@@ -1,6 +1,6 @@
 <template>
   <div ref="wrap" class="canvas-wrap">
-    <canvas ref="cv" class="canvas-el" :class="{ 'relocate-cursor': relocateMode }"></canvas>
+    <canvas ref="cv" class="canvas-el" :class="{ 'relocate-cursor': relocateMode || routeNavMode }"></canvas>
     <div class="canvas-toolbar">
       <el-button
         v-if="enableRelocate"
@@ -10,6 +10,17 @@
         :title="relocateBlockReason"
         @click="enterRelocate"
       >重定位</el-button>
+      <el-button
+        v-if="enableRouteNav"
+        size="small"
+        :type="routeNavMode ? 'primary' : 'default'"
+        :disabled="!!routeBlockReason"
+        :title="routeBlockReason"
+        @click="enterRouteNav"
+      >自由导航</el-button>
+      <el-tag v-if="store.routePlan.status !== 'idle'" size="small" type="warning">
+        规划 {{ routeStatusText }}
+      </el-tag>
       <el-button size="small" @click="recenter">回中</el-button>
       <el-button size="small" @click="zoom(1.2)">放大</el-button>
       <el-button size="small" @click="zoom(1 / 1.2)">缩小</el-button>
@@ -27,6 +38,7 @@
       :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }"
     >
       <div class="ctx-menu-item" @click="onAutoDrive">到达 {{ ctxMenu.name }}</div>
+      <div v-if="ctxMenu.slot" class="ctx-menu-item" @click="onRouteSlot">规划入库 {{ ctxMenu.name }}</div>
     </div>
   </div>
 </template>
@@ -52,6 +64,7 @@ const props = withDefaults(
     showMap?: boolean
     showAvoidBox?: boolean
     enableRelocate?: boolean
+    enableRouteNav?: boolean
     trajectory?: ReplayPoint[]
     eventPoints?: ReplayPoint[]
   }>(),
@@ -59,6 +72,7 @@ const props = withDefaults(
     showMap: true,
     showAvoidBox: false,
     enableRelocate: false,
+    enableRouteNav: false,
     trajectory: () => [],
     eventPoints: () => []
   }
@@ -70,31 +84,50 @@ const session = useSessionStore()
 
 const MIN_RELOCATE_PX = 24
 const relocateMode = ref(false)
+const routeNavMode = ref(false)
+let aimKind: 'relocate' | 'route' | '' = ''
 let relocateDragging = false
 let relocateStartScreen: Point | null = null
 let relocateStartWorld: Point | null = null
 let relocateGhost: { x: number; y: number; th: number; aimed: boolean } | null = null
 
 const RELOCATE_ERRORS: Record<string, string> = {
-  flow_running: '任务执行中，不能重定位',
-  flow_paused: '任务暂停，不能重定位',
+  flow_running: '任务执行中，不能下发',
+  flow_paused: '任务暂停，不能下发',
   route_unknown: '暂时无法确认车是不是在跑路线',
-  route_busy: '车端正在跑路线，不能重定位',
-  invalid_pose: '重定位位姿无效'
+  route_busy: '车端正在跑路线，不能下发',
+  invalid_pose: '位姿无效',
+  invalid_goal: '目标无效'
 }
 
-const relocateBlockReason = computed(() => {
-  if (!props.enableRelocate) return ''
-  if (session.flowStatus === 'running') return '任务执行中，不能重定位'
-  if (session.flowStatus === 'paused') return '任务暂停，不能重定位'
+function motionBlock(action: string): string {
+  if (session.flowStatus === 'running') return `任务执行中，不能${action}`
+  if (session.flowStatus === 'paused') return `任务暂停，不能${action}`
   if (!store.routesKnown) return '暂时无法确认车是不是在跑路线'
   const routes = store.currentRoutes?.routes
-  if (routes !== '' && routes !== 'TEMP_DEFAULT') return '车端正在跑路线，不能重定位'
+  if (routes !== '' && routes !== 'TEMP_DEFAULT') return `车端正在跑路线，不能${action}`
   return ''
+}
+
+const relocateBlockReason = computed(() => (props.enableRelocate ? motionBlock('重定位') : ''))
+const routeBlockReason = computed(() => (props.enableRouteNav ? motionBlock('自由导航') : ''))
+const routeStatusText = computed(() => {
+  const map: Record<string, string> = {
+    planning: '规划中',
+    following: '行驶中',
+    waiting: '等待通路',
+    replanning: '重规划',
+    succeed: '已到达',
+    failed: '失败'
+  }
+  return map[store.routePlan.status] || store.routePlan.status
 })
 
 watch(relocateBlockReason, (reason) => {
   if (reason && relocateMode.value && !relocateDragging) exitRelocate()
+})
+watch(routeBlockReason, (reason) => {
+  if (reason && routeNavMode.value && !relocateDragging) exitRouteNav()
 })
 
 // 激光分组固定配色(按组序号取色)
@@ -132,11 +165,12 @@ let lastY = 0
 
 // 右键菜单(到达)状态
 const NODE_HIT_RADIUS = 12 // 右键命中路径点的像素半径
-const ctxMenu = ref<{ visible: boolean; x: number; y: number; name: string }>({
+const ctxMenu = ref<{ visible: boolean; x: number; y: number; name: string; slot: boolean }>({
   visible: false,
   x: 0,
   y: 0,
-  name: ''
+  name: '',
+  slot: false
 })
 
 // 地图离屏缓存(障碍点云预渲染到世界尺度的离屏画布，绘制时整体缩放 blit)
@@ -157,7 +191,7 @@ interface PathEdge {
 let mapGoals: Goal[] = []
 let mapPathPts: Record<string, Point> = {}
 let mapPathEdges: PathEdge[] = []
-let mapPathNodes: Array<{ name: string; x: number; y: number }> = []
+let mapPathNodes: Array<{ name: string; x: number; y: number; slot: boolean }> = []
 
 function parsePoseStr(s?: string): Point {
   if (!s) return { x: 0, y: 0 }
@@ -221,7 +255,7 @@ function buildMapCache() {
       if (pp && pp.name) {
         const pt = parsePoseStr(pp.pose)
         mapPathPts[pp.name] = pt
-        mapPathNodes.push({ name: pp.name, x: pt.x, y: pt.y })
+        mapPathNodes.push({ name: pp.name, x: pt.x, y: pt.y, slot: pp.LiftWarehouse === true })
       }
     }
     // 第二趟：基于 connections 生成边(缺失时回退 vertex 画直线)
@@ -306,12 +340,37 @@ function eventToCanvas(e: MouseEvent): Point {
 }
 
 function enterRelocate() {
-  if (relocateBlockReason.value || relocateMode.value) return
+  if (relocateMode.value) {
+    exitRelocate()
+    return
+  }
+  if (relocateBlockReason.value) return
+  exitRouteNav()
   relocateMode.value = true
 }
 
 function exitRelocate() {
   relocateMode.value = false
+  if (aimKind === 'relocate') aimKind = ''
+  relocateDragging = false
+  relocateStartScreen = null
+  relocateStartWorld = null
+  relocateGhost = null
+}
+
+function enterRouteNav() {
+  if (routeNavMode.value) {
+    exitRouteNav()
+    return
+  }
+  if (routeBlockReason.value) return
+  exitRelocate()
+  routeNavMode.value = true
+}
+
+function exitRouteNav() {
+  routeNavMode.value = false
+  if (aimKind === 'route') aimKind = ''
   relocateDragging = false
   relocateStartScreen = null
   relocateStartWorld = null
@@ -472,8 +531,9 @@ function onDown(e: MouseEvent) {
     emit('select-replay-point', replayPoint)
     return
   }
-  if (props.enableRelocate && relocateMode.value) {
-    if (relocateBlockReason.value) return
+  if ((props.enableRelocate && relocateMode.value) || (props.enableRouteNav && routeNavMode.value)) {
+    if (relocateMode.value ? relocateBlockReason.value : routeBlockReason.value) return
+    aimKind = routeNavMode.value ? 'route' : 'relocate'
     const screen = eventToCanvas(e)
     const world = screenToWorld(screen.x, screen.y)
     relocateDragging = true
@@ -543,17 +603,20 @@ async function onUp() {
   if (relocateDragging) {
     const ghost = relocateGhost
     const world = relocateStartWorld
-    const blocked = relocateBlockReason.value
+    const kind = aimKind
+    const blocked = kind === 'route' ? routeBlockReason.value : relocateBlockReason.value
     relocateDragging = false
     relocateGhost = null
     if (blocked) {
       ElMessage.warning(blocked)
-      exitRelocate()
+      if (kind === 'route') exitRouteNav()
+      else exitRelocate()
       return
     }
     if (!ghost?.aimed || !world) {
       ElMessage.warning('朝向没有定出来')
-      exitRelocate()
+      if (kind === 'route') exitRouteNav()
+      else exitRelocate()
       return
     }
     const body = {
@@ -563,27 +626,33 @@ async function onUp() {
       poseTh: Math.round(ghost.th)
     }
     try {
-      await control('localize', body)
-      ElMessage.success('已下发重定位')
+      if (kind === 'route') {
+        await control('route_nav', body)
+        ElMessage.success('已下发自由导航')
+      } else {
+        await control('localize', body)
+        ElMessage.success('已下发重定位')
+      }
     } catch (e: any) {
       ElMessage.error(localizeErrorMessage(e))
     }
-    exitRelocate()
+    if (kind === 'route') exitRouteNav()
+    else exitRelocate()
     return
   }
   dragging = false
 }
 
 // 命中检测：返回距(px,py)最近且在半径内的路径点名称，否则 null
-function hitTestPathNode(px: number, py: number): string | null {
+function hitTestPathNode(px: number, py: number): { name: string; slot: boolean } | null {
   let best = NODE_HIT_RADIUS
-  let hit: string | null = null
+  let hit: { name: string; slot: boolean } | null = null
   for (const n of mapPathNodes) {
     const s = worldToScreen(n)
     const d = Math.hypot(s.x - px, s.y - py)
     if (d <= best) {
       best = d
-      hit = n.name
+      hit = { name: n.name, slot: n.slot }
     }
   }
   return hit
@@ -595,9 +664,9 @@ function hideCtxMenu() {
 
 function onContextMenu(e: MouseEvent) {
   e.preventDefault()
-  const name = hitTestPathNode(e.offsetX, e.offsetY)
-  if (name) {
-    ctxMenu.value = { visible: true, x: e.offsetX, y: e.offsetY, name }
+  const hit = hitTestPathNode(e.offsetX, e.offsetY)
+  if (hit) {
+    ctxMenu.value = { visible: true, x: e.offsetX, y: e.offsetY, name: hit.name, slot: hit.slot }
   } else {
     ctxMenu.value.visible = false
   }
@@ -612,7 +681,25 @@ async function onAutoDrive() {
     if (res && res.succeed) ElMessage.success('已下发到达: ' + name)
     else ElMessage.error('失败：' + (res && res.error ? res.error : '未知错误'))
   } catch (e: any) {
-    ElMessage.error('请求失败：' + (e && e.message ? e.message : e))
+    ElMessage.error(localizeErrorMessage(e))
+  }
+}
+
+async function onRouteSlot() {
+  const name = ctxMenu.value.name
+  const blocked = routeBlockReason.value
+  hideCtxMenu()
+  if (!name) return
+  if (blocked) {
+    ElMessage.warning(blocked)
+    return
+  }
+  try {
+    const res = await control('route_nav', { target: 'slot', goal_name: name })
+    if (res && res.succeed) ElMessage.success('已下发规划入库: ' + name)
+    else ElMessage.error('失败：' + (res && res.error ? res.error : '未知错误'))
+  } catch (e: any) {
+    ElMessage.error(localizeErrorMessage(e))
   }
 }
 
@@ -683,9 +770,9 @@ function drawMap() {
   // 路径点节点方块 + 名称
   if (mapPathNodes.length > 0) {
     const half = PATH_NODE_SIZE / 2
-    ctx.fillStyle = PATH_NODE_COLOR
     for (const n of mapPathNodes) {
       const s = worldToScreen(n)
+      ctx.fillStyle = n.slot ? '#fb923c' : PATH_NODE_COLOR
       ctx.fillRect(s.x - half, s.y - half, PATH_NODE_SIZE, PATH_NODE_SIZE)
     }
     if (scale.value >= PATH_LABEL_MIN_SCALE) {
@@ -718,6 +805,19 @@ function drawPath() {
   ctx.lineWidth = 2
   ctx.beginPath()
   store.pathPoints.forEach((p, i) => {
+    const s = worldToScreen(p)
+    if (i === 0) ctx!.moveTo(s.x, s.y)
+    else ctx!.lineTo(s.x, s.y)
+  })
+  ctx.stroke()
+}
+
+function drawRoutePlan() {
+  if (!ctx || store.routePlan.points.length < 2) return
+  ctx.strokeStyle = '#f59e0b'
+  ctx.lineWidth = 3
+  ctx.beginPath()
+  store.routePlan.points.forEach((p, i) => {
     const s = worldToScreen(p)
     if (i === 0) ctx!.moveTo(s.x, s.y)
     else ctx!.lineTo(s.x, s.y)
@@ -1008,6 +1108,7 @@ function render() {
     drawMap()
     drawReplayOverlays()
     drawPath()
+    drawRoutePlan()
     drawClearances()
     drawAvoidBox()
     drawLaser()

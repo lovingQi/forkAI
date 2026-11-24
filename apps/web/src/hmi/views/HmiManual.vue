@@ -1,7 +1,7 @@
 <template>
   <div class="manual">
     <div class="map">
-      <CanvasView :show-map="true" :show-avoid-box="true" />
+      <CanvasView :show-map="true" :show-avoid-box="true" enable-route-nav />
     </div>
     <aside>
       <template v-if="session.iAmHolder">

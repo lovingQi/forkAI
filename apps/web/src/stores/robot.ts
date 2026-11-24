@@ -62,6 +62,7 @@ export const useRobotStore = defineStore('robot', {
     pose: [0, 0, 0] as [number, number, number],
     laserGroups: [] as LaserGroup[],
     pathPoints: [] as Point[],
+    routePlan: { status: 'idle', version: 0, points: [] as Point[] },
     clearances: [] as Point[],
     robotSize: { width: 0, length: 0, length_front: 0, length_rear: 0 } as RobotSize,
     map: { name: '', data: null as any },
@@ -81,6 +82,16 @@ export const useRobotStore = defineStore('robot', {
       }
       if (msg.path_points && Array.isArray(msg.path_points.points)) {
         this.pathPoints = msg.path_points.points.map((p: any) => ({ x: p.x, y: p.y }))
+      }
+      if (msg.route_plan && typeof msg.route_plan === 'object') {
+        const points = Array.isArray(msg.route_plan.points)
+          ? msg.route_plan.points.map((p: any) => ({ x: Number(p.x) || 0, y: Number(p.y) || 0 }))
+          : []
+        this.routePlan = {
+          status: typeof msg.route_plan.status === 'string' ? msg.route_plan.status : 'idle',
+          version: Number(msg.route_plan.version) || 0,
+          points
+        }
       }
       if (msg.clearances && Array.isArray(msg.clearances.points)) {
         this.clearances = msg.clearances.points.map((p: any) => ({ x: p.x, y: p.y }))

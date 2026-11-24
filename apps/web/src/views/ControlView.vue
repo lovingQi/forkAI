@@ -1,7 +1,7 @@
 <template>
   <div class="control">
     <div class="map">
-      <CanvasView :show-map="true" :show-avoid-box="true" />
+      <CanvasView :show-map="true" :show-avoid-box="true" enable-route-nav />
     </div>
     <aside class="side">
       <div class="status">
