@@ -67,6 +67,7 @@ class StateObserver:
             h = fork_info.get("fork_height")
             extra = f" · 叉高 {h}mm" if isinstance(h, (int, float)) else ""
             self._emit("TASK", f"车端路线 {prev_route} 结束{extra}")
+            self._close_route_mission()
         if cur["alarm"] != prev.get("alarm"):
             alarm = cur["alarm"] or "normal"
             if alarm != "normal":
@@ -80,6 +81,21 @@ class StateObserver:
         if bool(cur["charing"]) != bool(prev.get("charing")):
             self._emit("OBS", "开始充电" if cur["charing"] else "停止充电")
         self._prev = cur
+
+    def _close_route_mission(self) -> None:
+        tracer = self._tracer
+        if tracer is None:
+            return
+        mission = tracer.current_mission()
+        if not mission:
+            return
+        if mission.get("source") != "route":
+            return
+        if mission.get("status") != "running":
+            return
+        trace_id = mission.get("traceId")
+        tracer.mission_step(trace_id, "route", "done")
+        tracer.mission_status(trace_id, "succeeded")
 
     async def _run(self) -> None:
         try:

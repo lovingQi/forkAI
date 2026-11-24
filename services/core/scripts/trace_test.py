@@ -16,6 +16,7 @@ CORE_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CORE_ROOT))
 
 from app.events import EventBus  # noqa: E402
+from app.trace_observer import StateObserver  # noqa: E402
 from app.tracer import Tracer  # noqa: E402
 
 BASE = "http://127.0.0.1:19000"
@@ -101,6 +102,100 @@ def test_offline() -> None:
     check("恢复 LINK", any("车端恢复" in m for c, m, w in cats))
     check("充满 GUARD", any("等待人工继续" in m for c, m, w in cats))
     check("trace 事件不回环", sum(1 for c, m, w in cats if c == "SAY") == 1)
+
+    route_steps = [
+        {
+            "id": "route",
+            "status": "running",
+            "call": "route_nav(x=10, y=21, th=-1)",
+            "label": "前往 10, 21，朝向 -1",
+            "inserted": False,
+            "note": None,
+        }
+    ]
+    tr.mission_begin("route-1", "route", "自由导航", route_steps)
+    tr.mission_begin("voice-r", "voice", "不要覆盖路线", [{"id": "s0", "status": "queued"}])
+    current = tr.current_mission()
+    check(
+        "运行中的路线任务不被语音覆盖",
+        current["traceId"] == "route-1" and current["source"] == "route" and current["status"] == "running",
+    )
+    tr.mission_status("route-1", "succeeded")
+    tr.mission_begin("voice-r2", "voice", "可以覆盖", [{"id": "s0", "status": "queued"}])
+    check("路线收口后语音可以建立任务", tr.current_mission()["traceId"] == "voice-r2")
+
+    tr.mission_begin("route-2", "route", "自由导航", route_steps)
+    tr.mission_begin(
+        "flow-2",
+        "flow",
+        "取货",
+        [{"id": "n1", "status": "running", "call": "fork.lift(pos=150)", "label": "货叉", "inserted": False, "note": None}],
+    )
+    current = tr.current_mission()
+    check(
+        "任务流可以覆盖运行中的路线任务",
+        current["traceId"] == "flow-2" and current["source"] == "flow",
+    )
+
+    def arm(obs, routes, mode):
+        obs._baseline = False
+        obs._prev = {
+            "mode": mode,
+            "routes": routes,
+            "alarm": "normal",
+            "battery": 100,
+            "charing": False,
+        }
+
+    def vehicle(routes, mode="Idle"):
+        return {
+            "mode": mode,
+            "current_routes": {"routes": routes},
+            "alarm": "normal",
+            "battery": 100,
+            "charing": False,
+        }
+
+    tr_route = Tracer(_Bus(), 20)
+    tr_route.mission_begin("route-obs", "route", "自由导航", route_steps)
+    obs_route = StateObserver({}, None, tr_route)
+    arm(obs_route, "ActiveMode", "ModeRouteNav")
+    obs_route._diff(vehicle("TEMP_DEFAULT"))
+    closed = tr_route.current_mission()
+    check(
+        "TEMP_DEFAULT 收口路线任务",
+        closed["status"] == "succeeded" and closed["steps"][0]["status"] == "done" and closed["endedTs"],
+        str(closed["status"]),
+    )
+
+    tr_idle = Tracer(_Bus(), 20)
+    tr_idle.mission_begin("route-idle", "route", "自由导航", route_steps)
+    obs_idle = StateObserver({}, None, tr_idle)
+    arm(obs_idle, "ActiveMode", "ModeRouteNav")
+    obs_idle._diff(vehicle(""))
+    stayed = tr_idle.current_mission()
+    check(
+        "空字符串不收口",
+        stayed["status"] == "running" and stayed["steps"][0]["status"] == "running",
+        str(stayed["status"]),
+    )
+
+    tr_flow = Tracer(_Bus(), 20)
+    tr_flow.mission_begin(
+        "flow-obs",
+        "flow",
+        "取货",
+        [{"id": "n1", "status": "running", "call": "fork.lift(pos=150)", "label": "货叉", "inserted": False, "note": None}],
+    )
+    obs_flow = StateObserver({}, None, tr_flow)
+    arm(obs_flow, "ActiveMode", "ModeRouteNav")
+    obs_flow._diff(vehicle("TEMP_DEFAULT"))
+    kept = tr_flow.current_mission()
+    check(
+        "flow 任务不被路线收口改写",
+        kept["source"] == "flow" and kept["status"] == "running" and kept["steps"][0]["status"] == "running",
+        str(kept["status"]),
+    )
 
 
 async def _ctx_child(tracer: Tracer) -> None:

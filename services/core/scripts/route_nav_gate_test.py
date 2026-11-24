@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""自由导航请求体与放行判断回归。"""
+"""自由导航请求体、放行判断和任务栏说明回归。"""
 import sys
 from pathlib import Path
 
 CORE_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CORE_ROOT))
 
-from app.jarvis.route_nav import route_nav_block_reason, route_nav_payload  # noqa: E402
+from app.jarvis.route_nav import route_nav_block_reason, route_nav_mission, route_nav_payload  # noqa: E402
 
 
 def check(name: str, got, expect) -> bool:
@@ -34,6 +34,44 @@ def main() -> int:
     )
     ok &= check("empty slot", route_nav_payload({"target": "slot", "goal_name": "  "}), None)
     ok &= check("bad target", route_nav_payload({"target": "goal"}), None)
+    ok &= check(
+        "pose mission",
+        route_nav_mission(route_nav_payload({"target": "pose", "poseX": 10.2, "poseY": 20.6, "poseTh": -1.2})),
+        {
+            "source": "route",
+            "title": "自由导航",
+            "steps": [
+                {
+                    "id": "route",
+                    "call": "route_nav(x=10, y=21, th=-1)",
+                    "label": "前往 10, 21，朝向 -1",
+                    "status": "running",
+                    "inserted": False,
+                    "note": None,
+                }
+            ],
+        },
+    )
+    ok &= check(
+        "slot mission",
+        route_nav_mission(route_nav_payload({"target": "slot", "goal_name": " p72 "})),
+        {
+            "source": "route",
+            "title": "规划入库",
+            "steps": [
+                {
+                    "id": "route",
+                    "call": "route_nav(goal=p72)",
+                    "label": "规划入库 p72",
+                    "status": "running",
+                    "inserted": False,
+                    "note": None,
+                }
+            ],
+        },
+    )
+    ok &= check("bad mission", route_nav_mission({"target": "goal"}), None)
+    ok &= check("empty mission", route_nav_mission({"target": "slot", "goal_name": "  "}), None)
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 

@@ -50,6 +50,7 @@ const sourceLabel = computed(() => {
   const s = mission.value?.source
   if (s === 'voice') return 'VOICE'
   if (s === 'flow') return 'FLOW'
+  if (s === 'route') return 'ROUTE'
   return 'SKILL TIMELINE'
 })
 const statusEn = computed(() => (mission.value?.status || 'idle').toUpperCase())

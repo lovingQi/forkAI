@@ -94,6 +94,13 @@ class Tracer:
             and self._mission.get("status") in ("running", "paused")
         ):
             return
+        if (
+            source == "voice"
+            and self._mission
+            and self._mission.get("source") == "route"
+            and self._mission.get("status") == "running"
+        ):
+            return
         self._mission = {
             "traceId": trace_id,
             "source": source,

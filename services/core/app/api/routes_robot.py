@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 from ..jarvis.client import JarvisError
 from ..jarvis.localize import localize_block_reason, localize_pose_payload
-from ..jarvis.route_nav import route_nav_block_reason, route_nav_payload
+from ..jarvis.route_nav import route_nav_block_reason, route_nav_mission, route_nav_payload
 from .deps import auth, read_body
 
 router = APIRouter()
@@ -85,9 +85,16 @@ async def _control_route_nav(request: Request, body: dict):
     if payload is None:
         return _reject(400, "invalid_goal")
     try:
-        return await request.app.state.jarvis.control("route_nav", payload)
+        result = await request.app.state.jarvis.control("route_nav", payload)
     except JarvisError as e:
         return _reject(502, str(e))
+    if isinstance(result, dict) and result.get("succeed") is True:
+        spec = route_nav_mission(payload)
+        tracer = getattr(request.app.state, "tracer", None)
+        if spec is not None and tracer is not None:
+            trace_id = tracer.begin("route", spec["title"], bind=False)
+            tracer.mission_begin(trace_id, spec["source"], spec["title"], spec["steps"])
+    return result
 
 
 @router.post("/api/control/{action}")

@@ -59,3 +59,5 @@
 {"flowId": "ebb7c4509073", "flowName": "p11去p12", "source": "backend", "startedTs": 1795142603978, "endedTs": 1795142705962, "status": "cancelled", "failedNodeId": null}
 {"flowId": "ebb7c4509073", "flowName": "p11去p12", "source": "backend", "startedTs": 1795168444546, "endedTs": 1795168601942, "status": "cancelled", "failedNodeId": null}
 {"flowId": "ebb7c4509073", "flowName": "p11去p12", "source": "backend", "startedTs": 1795490244997, "endedTs": 1795490405714, "status": "succeeded", "failedNodeId": null}
+{"flowId": "c7ab2089af02", "flowName": "trace在线检查", "source": "backend", "startedTs": 1795509487909, "endedTs": 1795509490920, "status": "failed", "failedNodeId": "n1"}
+{"flowId": "5200202c7a62", "flowName": "trace在线检查", "source": "backend", "startedTs": 1795509524961, "endedTs": 1795509527969, "status": "failed", "failedNodeId": "n1"}
