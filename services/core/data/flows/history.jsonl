@@ -61,3 +61,9 @@
 {"flowId": "ebb7c4509073", "flowName": "p11去p12", "source": "backend", "startedTs": 1795490244997, "endedTs": 1795490405714, "status": "succeeded", "failedNodeId": null}
 {"flowId": "c7ab2089af02", "flowName": "trace在线检查", "source": "backend", "startedTs": 1795509487909, "endedTs": 1795509490920, "status": "failed", "failedNodeId": "n1"}
 {"flowId": "5200202c7a62", "flowName": "trace在线检查", "source": "backend", "startedTs": 1795509524961, "endedTs": 1795509527969, "status": "failed", "failedNodeId": "n1"}
+{"flowId": "hmi-adhoc", "flowName": "前往p1", "source": "hmi", "startedTs": 1796029513805, "endedTs": 1796029515840, "status": "succeeded", "failedNodeId": null}
+{"flowId": "22d96dbb35f5", "flowName": "屏上演示16624", "source": "hmi", "startedTs": 1796029517008, "endedTs": 1796029517065, "status": "cancelled", "failedNodeId": null}
+{"flowId": "hmi-adhoc", "flowName": "前往p1", "source": "hmi", "startedTs": 1796029753256, "endedTs": 1796029754427, "status": "cancelled", "failedNodeId": null}
+{"flowId": "hmi-adhoc", "flowName": "前往p1", "source": "hmi", "startedTs": 1796029891988, "endedTs": 1796029894025, "status": "succeeded", "failedNodeId": null}
+{"flowId": "093c87e2c84e", "flowName": "屏上演示94360", "source": "hmi", "startedTs": 1796029894653, "endedTs": 1796029894721, "status": "cancelled", "failedNodeId": null}
+{"flowId": "hmi-adhoc", "flowName": "前往p1", "source": "hmi", "startedTs": 1796030016642, "endedTs": 1796030017930, "status": "cancelled", "failedNodeId": null}

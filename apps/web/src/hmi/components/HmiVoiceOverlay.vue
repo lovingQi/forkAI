@@ -1,20 +1,42 @@
 <template>
   <div data-testid="hmi-voice" class="overlay">
-    <button
-      class="hold"
-      type="button"
-      @pointerdown.prevent="start"
-      @pointerup="end"
-      @pointercancel="end"
-    >
-      {{ holding ? '松手结束' : '按住说话' }}
-    </button>
-    <p class="partial">{{ recognizing ? '识别中…' : partial }}</p>
-    <p class="said">{{ session.lastUtterance }}</p>
+    <div class="orb-stage" :class="{ holding, recognizing }">
+      <span class="wave w1" aria-hidden="true"></span>
+      <span class="wave w2" aria-hidden="true"></span>
+      <span class="wave w3" aria-hidden="true"></span>
+      <svg v-if="recognizing" class="spin-arc" viewBox="0 0 260 260" aria-hidden="true">
+        <circle cx="130" cy="130" r="122" fill="none" stroke="rgba(125,211,252,0.22)" stroke-width="4" />
+        <path d="M 130 8 A 122 122 0 0 1 252 130" fill="none" stroke="#38bdf8" stroke-width="5" stroke-linecap="round" />
+      </svg>
+      <button
+        class="hold"
+        type="button"
+        @pointerdown.prevent="start"
+        @pointerup="end"
+        @pointercancel="end"
+      >
+        <HmiIcon name="mic" :size="50" :stroke-width="1.9" />
+        <span>{{ holding ? '松手结束' : '按住说话' }}</span>
+      </button>
+    </div>
+
+    <div class="transcript">
+      <p class="partial">{{ recognizing ? '识别中…' : partial || (holding ? '正在聆听…' : '按下按钮说出指令') }}</p>
+      <p class="said">{{ session.lastUtterance }}</p>
+    </div>
+
     <div class="ops">
-      <button class="hmi-btn primary" type="button" @click="say('确认')">确认</button>
-      <button class="hmi-btn" type="button" @click="say('取消')">取消</button>
-      <button class="hmi-btn" type="button" @click="hmi.voiceOpen = false">关闭</button>
+      <button class="hmi-btn primary" type="button" @click="say('确认')">
+        <HmiIcon name="check" :size="20" />
+        <span>确认</span>
+      </button>
+      <button class="hmi-btn ghost" type="button" @click="say('取消')">
+        <span>取消</span>
+      </button>
+      <button class="hmi-btn ghost" type="button" @click="hmi.voiceOpen = false">
+        <HmiIcon name="close" :size="20" />
+        <span>关闭</span>
+      </button>
     </div>
   </div>
 </template>
@@ -24,6 +46,7 @@ import { ElMessage } from 'element-plus'
 import { useVoicePtt } from '@/composables/useVoicePtt'
 import { useHmiStore } from '@/hmi/stores/hmi'
 import { useSessionStore } from '@/stores/session'
+import HmiIcon from '@/hmi/components/HmiIcon.vue'
 
 const hmi = useHmiStore()
 const session = useSessionStore()
@@ -40,26 +63,149 @@ async function say(text: string) {
 
 <style scoped>
 .overlay {
-  position: absolute;
+  position: fixed;
   inset: 0;
-  z-index: 30;
+  z-index: 50;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 20px;
-  background: rgba(18, 22, 28, 0.72);
-  color: #fff;
+  gap: 28px;
+  padding: 32px;
+  background:
+    radial-gradient(620px 440px at 50% 42%, rgba(30, 64, 175, 0.36), transparent 72%),
+    rgba(6, 10, 19, 0.93);
+  color: #f8fafc;
 }
-.hold {
-  width: 220px;
-  height: 220px;
-  border: 0;
+
+.orb-stage {
+  position: relative;
+  width: 280px;
+  height: 280px;
+  display: grid;
+  place-items: center;
+}
+
+.wave {
+  position: absolute;
+  width: 216px;
+  height: 216px;
   border-radius: 50%;
-  background: var(--hmi-accent, #3b82f6);
-  color: var(--hmi-accent-text, #fff);
-  font-size: 28px;
+  border: 2px solid rgba(56, 189, 248, 0.42);
+  opacity: 0;
+  pointer-events: none;
 }
-.partial, .said { min-height: 28px; margin: 0; font-size: 22px; }
-.ops { display: flex; gap: 16px; }
+
+.orb-stage:not(.holding):not(.recognizing) .w1 {
+  opacity: 0.38;
+  animation: orb-idle 2.8s ease-in-out infinite;
+}
+
+.orb-stage.holding .wave {
+  animation: orb-ripple 1.8s cubic-bezier(0.15, 0.7, 0.3, 1) infinite;
+}
+
+.orb-stage.holding .w2 { animation-delay: 0.6s; }
+.orb-stage.holding .w3 { animation-delay: 1.2s; }
+
+@keyframes orb-idle {
+  0%, 100% { transform: scale(1.03); opacity: 0.25; }
+  50% { transform: scale(1.13); opacity: 0.55; }
+}
+
+@keyframes orb-ripple {
+  0% { transform: scale(1); opacity: 0.72; }
+  100% { transform: scale(1.58); opacity: 0; }
+}
+
+.spin-arc {
+  position: absolute;
+  width: 256px;
+  height: 256px;
+  pointer-events: none;
+  animation: orb-spin 1.1s linear infinite;
+}
+
+@keyframes orb-spin {
+  to { transform: rotate(360deg); }
+}
+
+.hold {
+  position: relative;
+  z-index: 2;
+  width: 216px;
+  height: 216px;
+  border-radius: 50%;
+  border: 2px solid rgba(147, 197, 253, 0.45);
+  background: radial-gradient(circle at 32% 28%, #38bdf8 0%, #2563eb 52%, #1e3a8a 100%);
+  color: #ffffff;
+  font-size: 24px;
+  font-weight: 800;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  cursor: pointer;
+  box-shadow:
+    inset 0 2px 6px rgba(255, 255, 255, 0.35),
+    0 18px 46px rgba(37, 99, 235, 0.48);
+  transition: transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 180ms ease;
+}
+
+.orb-stage.holding .hold {
+  transform: scale(1.06);
+  border-color: #7dd3fc;
+  box-shadow:
+    inset 0 2px 10px rgba(255, 255, 255, 0.45),
+    0 0 0 8px rgba(56, 189, 248, 0.22),
+    0 20px 56px rgba(56, 189, 248, 0.52);
+}
+
+.transcript {
+  width: min(740px, 92%);
+  min-height: 98px;
+  padding: 18px 28px;
+  border-radius: 20px;
+  background: rgba(23, 34, 53, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+}
+
+.partial {
+  margin: 0;
+  min-height: 30px;
+  font-size: 24px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.said {
+  margin: 0;
+  min-height: 24px;
+  font-size: 18px;
+  color: #93c5fd;
+}
+
+.ops {
+  display: flex;
+  gap: 16px;
+}
+
+.ops .hmi-btn {
+  min-width: 144px;
+  padding: 0 28px;
+}
+
+.ops .ghost {
+  background: rgba(30, 41, 59, 0.88);
+  border-color: rgba(148, 163, 184, 0.28);
+  color: #f1f5f9;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
 </style>

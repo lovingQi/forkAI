@@ -1,55 +1,316 @@
-/* 车载屏专用。只在 html[data-hmi-theme] 下生效，不改后台战术终端变量。 */
+/* 车载屏专用：精密工业座舱视觉系统（仅在 html[data-hmi-theme] 下生效，与后台战术终端完全隔离） */
+
 html[data-hmi-theme='light'] {
-  --hmi-bg: #f4f5f7;
-  --hmi-card: #ffffff;
-  --hmi-text: #1c2430;
-  --hmi-muted: #6b7280;
-  --hmi-line: #e4e7ec;
-  --hmi-accent: #3b82f6;
+  color-scheme: light;
+  /* 4 级材质表面 */
+  --hmi-canvas: #e9eff6;
+  --hmi-bg: var(--hmi-canvas);
+  --hmi-surface-1: #f5f8fc;
+  --hmi-surface-2: #ffffff;
+  --hmi-card: var(--hmi-surface-2);
+  --hmi-surface-inset: #e0e8f2;
+  --hmi-surface-hover: #f0f5fc;
+  --hmi-canvas-glow: radial-gradient(920px 460px at 14% -8%, rgba(30, 64, 175, 0.09), transparent 62%),
+    radial-gradient(640px 420px at 88% 108%, rgba(14, 165, 233, 0.07), transparent 60%);
+
+  /* 文字与边框 */
+  --hmi-text: #0f172a;
+  --hmi-text-2: #334155;
+  --hmi-muted: #5b6b82;
+  --hmi-line: rgba(15, 29, 54, 0.1);
+  --hmi-line-strong: rgba(15, 29, 54, 0.18);
+  --hmi-chamfer: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+
+  /* 品牌主色与语义色（玖物深海蓝 + 工业亮蓝） */
+  --hmi-brand: #1e3268;
+  --hmi-brand-dot: #c42426;
+  --hmi-accent: #1d4ed8;
+  --hmi-accent-2: #2563eb;
   --hmi-accent-text: #ffffff;
-  --hmi-danger: #dc2626;
-  --hmi-ok: #16a34a;
+  --hmi-accent-soft: rgba(29, 78, 216, 0.1);
+  --hmi-accent-border: rgba(29, 78, 216, 0.28);
+  --hmi-accent-glow: rgba(37, 99, 235, 0.22);
+
+  --hmi-ok: #059669;
+  --hmi-ok-soft: rgba(5, 150, 105, 0.12);
   --hmi-warn: #d97706;
-  --hmi-eye: #1c2430;
-  --hmi-pupil: #ffffff;
-  --hmi-shadow: 0 8px 24px rgba(28, 36, 48, 0.08);
+  --hmi-warn-soft: rgba(217, 119, 6, 0.13);
+  --hmi-danger: #dc2626;
+  --hmi-danger-soft: rgba(220, 38, 38, 0.12);
+
+  /* 景深与待机眼睛 */
+  --hmi-shadow: 0 6px 20px rgba(15, 29, 54, 0.06), 0 1px 3px rgba(15, 29, 54, 0.05);
+  --hmi-shadow-lg: 0 14px 34px rgba(15, 29, 54, 0.1), 0 2px 6px rgba(15, 29, 54, 0.06);
+  --hmi-eye-bg: #edf2f8;
+  --hmi-eye: #1e3a8a;
+  --hmi-eye-2: #0f172a;
+  --hmi-pupil: #050a18;
+  --hmi-eye-glow: rgba(30, 58, 138, 0.22);
+
+  /* 覆盖 Element Plus 全局暗绿战术变量 */
+  --el-color-primary: #1d4ed8;
+  --el-color-primary-light-3: #3b82f6;
+  --el-color-primary-light-5: #60a5fa;
+  --el-color-primary-light-7: #93c5fd;
+  --el-color-primary-light-8: #bfdbfe;
+  --el-color-primary-light-9: #eff6ff;
+  --el-color-primary-dark-2: #1e40af;
+  --el-color-success: #059669;
+  --el-color-warning: #d97706;
+  --el-color-danger: #dc2626;
+  --el-color-info: #475569;
+  --el-bg-color: #ffffff;
+  --el-bg-color-overlay: #ffffff;
+  --el-bg-color-page: #e9eff6;
+  --el-fill-color-blank: #ffffff;
+  --el-text-color-primary: #0f172a;
+  --el-text-color-regular: #334155;
+  --el-text-color-secondary: #5b6b82;
+  --el-text-color-placeholder: #94a3b8;
+  --el-border-color: rgba(15, 29, 54, 0.14);
+  --el-border-color-light: rgba(15, 29, 54, 0.1);
+  --el-border-color-lighter: rgba(15, 29, 54, 0.06);
+  --el-mask-color: rgba(15, 23, 42, 0.45);
 }
+
 html[data-hmi-theme='dark'] {
-  --hmi-bg: #12161c;
-  --hmi-card: #1c232d;
-  --hmi-text: #f3f4f6;
-  --hmi-muted: #9ca3af;
-  --hmi-line: #2c3542;
-  --hmi-accent: #60a5fa;
-  --hmi-accent-text: #0b1220;
-  --hmi-danger: #f87171;
-  --hmi-ok: #4ade80;
+  color-scheme: dark;
+  /* 4 级深空石墨座舱表面（承接 BootIntro 深海蓝底色） */
+  --hmi-canvas: #090e18;
+  --hmi-bg: var(--hmi-canvas);
+  --hmi-surface-1: #111927;
+  --hmi-surface-2: #172235;
+  --hmi-card: var(--hmi-surface-2);
+  --hmi-surface-inset: #0c1320;
+  --hmi-surface-hover: #1e2c44;
+  --hmi-canvas-glow: radial-gradient(880px 440px at 14% -10%, rgba(37, 99, 235, 0.16), transparent 62%),
+    radial-gradient(660px 420px at 88% 112%, rgba(56, 189, 248, 0.1), transparent 60%);
+
+  /* 文字与边框 */
+  --hmi-text: #f1f5f9;
+  --hmi-text-2: #cbd5e1;
+  --hmi-muted: #8496ae;
+  --hmi-line: rgba(148, 163, 184, 0.14);
+  --hmi-line-strong: rgba(148, 163, 184, 0.26);
+  --hmi-chamfer: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+  /* 品牌主色与微光强调 */
+  --hmi-brand: #60a5fa;
+  --hmi-brand-dot: #ef4444;
+  --hmi-accent: #3b82f6;
+  --hmi-accent-2: #38bdf8;
+  --hmi-accent-text: #f8fafc;
+  --hmi-accent-soft: rgba(56, 189, 248, 0.14);
+  --hmi-accent-border: rgba(56, 189, 248, 0.34);
+  --hmi-accent-glow: rgba(56, 189, 248, 0.28);
+
+  --hmi-ok: #34d399;
+  --hmi-ok-soft: rgba(52, 211, 153, 0.14);
   --hmi-warn: #fbbf24;
-  --hmi-eye: #f3f4f6;
-  --hmi-pupil: #12161c;
-  --hmi-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --hmi-warn-soft: rgba(251, 191, 36, 0.16);
+  --hmi-danger: #f87171;
+  --hmi-danger-soft: rgba(248, 113, 113, 0.16);
+
+  /* 景深与 OLED 待机眼睛 */
+  --hmi-shadow: 0 10px 28px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.32);
+  --hmi-shadow-lg: 0 18px 44px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
+  --hmi-eye-bg: #070b14;
+  --hmi-eye: #e0f2fe;
+  --hmi-eye-2: #7dd3fc;
+  --hmi-pupil: #0b1930;
+  --hmi-eye-glow: rgba(56, 189, 248, 0.42);
+
+  /* 覆盖 Element Plus 全局暗绿战术变量 */
+  --el-color-primary: #3b82f6;
+  --el-color-primary-light-3: #60a5fa;
+  --el-color-primary-light-5: #93c5fd;
+  --el-color-primary-light-7: #1d4ed8;
+  --el-color-primary-light-8: #1e3a8a;
+  --el-color-primary-light-9: #172554;
+  --el-color-primary-dark-2: #2563eb;
+  --el-color-success: #34d399;
+  --el-color-warning: #fbbf24;
+  --el-color-danger: #f87171;
+  --el-color-info: #94a3b8;
+  --el-bg-color: #111927;
+  --el-bg-color-overlay: #172235;
+  --el-bg-color-page: #090e18;
+  --el-fill-color-blank: #0c1320;
+  --el-text-color-primary: #f1f5f9;
+  --el-text-color-regular: #cbd5e1;
+  --el-text-color-secondary: #8496ae;
+  --el-text-color-placeholder: #5a6d87;
+  --el-border-color: rgba(148, 163, 184, 0.22);
+  --el-border-color-light: rgba(148, 163, 184, 0.14);
+  --el-border-color-lighter: rgba(148, 163, 184, 0.08);
+  --el-mask-color: rgba(4, 8, 16, 0.72);
+}
+
+html[data-hmi-theme],
+html[data-hmi-theme] body,
+html[data-hmi-theme] #app {
+  background: var(--hmi-canvas);
+  color: var(--hmi-text);
+  font-family: 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .hmi-shell {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--hmi-bg);
+  background-color: var(--hmi-canvas);
+  background-image: var(--hmi-canvas-glow);
   color: var(--hmi-text);
   font-size: 18px;
 }
-.hmi-body { flex: 1; min-height: 0; position: relative; }
-.hmi-body > * { height: 100%; }
+
+.hmi-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+.hmi-body > * {
+  height: 100%;
+}
+
+.hmi-num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 通用触控按键：带倒角高光、即时按压形变反馈 */
 .hmi-btn {
   min-height: 64px;
   min-width: 64px;
-  border: 0;
+  padding: 0 22px;
+  border: 1px solid var(--hmi-line);
   border-radius: 16px;
-  background: var(--hmi-card);
+  background: var(--hmi-surface-2);
   color: var(--hmi-text);
   font-size: 18px;
-  box-shadow: var(--hmi-shadow);
+  font-weight: 600;
+  box-shadow: var(--hmi-chamfer), var(--hmi-shadow);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  transition:
+    transform 90ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background-color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 140ms ease;
 }
-.hmi-btn.primary { background: var(--hmi-accent); color: var(--hmi-accent-text); }
-.hmi-btn.danger { background: var(--hmi-danger); color: #fff; }
-.hmi-btn:disabled { opacity: 0.45; }
+
+.hmi-btn:active:not(:disabled) {
+  transform: scale(0.97);
+  border-color: var(--hmi-accent-border);
+}
+
+.hmi-btn.primary {
+  background: linear-gradient(135deg, var(--hmi-accent) 0%, var(--hmi-accent-2) 100%);
+  border-color: transparent;
+  color: var(--hmi-accent-text);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 8px 20px var(--hmi-accent-glow);
+}
+
+.hmi-btn.danger {
+  background: linear-gradient(135deg, #dc2626 0%, #ef4444 100%);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 8px 20px rgba(220, 38, 38, 0.28);
+}
+
+.hmi-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+/* 兜底原生表单控件（保证深浅两套主题一致） */
+.hmi-shell input:not([type='range']),
+.hmi-shell select,
+.hmi-shell textarea {
+  background: var(--hmi-surface-inset);
+  color: var(--hmi-text);
+  border: 1px solid var(--hmi-line);
+  font-family: inherit;
+  user-select: text;
+}
+
+.hmi-shell input:not([type='range']):focus,
+.hmi-shell select:focus,
+.hmi-shell textarea:focus {
+  outline: none;
+  border-color: var(--hmi-accent);
+  box-shadow: 0 0 0 3px var(--hmi-accent-soft);
+}
+
+/* 车载屏 Element Plus 弹窗与提示条触控美化 */
+html[data-hmi-theme] .el-message-box {
+  width: min(500px, 90vw);
+  max-width: 90vw;
+  padding: 24px 26px 22px;
+  border-radius: 24px;
+  background: var(--hmi-surface-2);
+  border: 1px solid var(--hmi-line-strong);
+  box-shadow: var(--hmi-chamfer), var(--hmi-shadow-lg);
+}
+
+html[data-hmi-theme] .el-message-box__title {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--hmi-text);
+}
+
+html[data-hmi-theme] .el-message-box__content {
+  padding: 16px 0 22px;
+  font-size: 19px;
+  line-height: 1.55;
+  color: var(--hmi-text-2);
+}
+
+html[data-hmi-theme] .el-message-box__btns {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+html[data-hmi-theme] .el-message-box__btns .el-button {
+  min-height: 54px;
+  min-width: 112px;
+  padding: 0 24px;
+  border-radius: 14px;
+  font-size: 18px;
+  font-weight: 600;
+  border-color: var(--hmi-line-strong);
+  background: var(--hmi-surface-1);
+  color: var(--hmi-text);
+}
+
+html[data-hmi-theme] .el-message-box__btns .el-button--primary {
+  background: linear-gradient(135deg, var(--hmi-accent) 0%, var(--hmi-accent-2) 100%);
+  border-color: transparent;
+  color: var(--hmi-accent-text);
+}
+
+html[data-hmi-theme] .el-message {
+  padding: 14px 22px;
+  border-radius: 16px;
+  border: 1px solid var(--hmi-line-strong);
+  background: var(--hmi-surface-2);
+  box-shadow: var(--hmi-shadow-lg);
+}
+
+html[data-hmi-theme] .el-message__content {
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--hmi-text);
+}

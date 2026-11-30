@@ -1,15 +1,57 @@
 <template>
   <header data-testid="hmi-status-bar" class="bar">
-    <button v-if="showBack" class="back" type="button" @click="router.back()">← {{ title }}</button>
-    <span v-else class="title">{{ title }}</span>
+    <div class="left">
+      <button v-if="showBack" class="back-btn" type="button" @click="router.back()">
+        <HmiIcon name="back" :size="20" />
+        <span class="back-label">{{ title }}</span>
+      </button>
+      <div v-else class="brand">
+        <span class="brand-emblem" aria-hidden="true">
+          <span class="emblem-core"></span>
+          <span class="emblem-dot"></span>
+        </span>
+        <div class="brand-text">
+          <span class="brand-name">EASYFORK</span>
+          <span class="brand-veh hmi-num">{{ vehicleLabel }}</span>
+        </div>
+      </div>
+    </div>
+
     <div class="meta">
-      <span>{{ robot.name || session.vehicleId || '未连接' }}</span>
-      <span>{{ robot.connected ? '车端在线' : '车端离线' }}</span>
-      <span>{{ robot.alarm === 'lost' ? '定位丢失' : `定位 ${robot.score ?? '-'}` }}</span>
-      <span>{{ robot.charging ? '充电' : '电量' }} {{ robot.battery ?? '-' }}%</span>
-      <span>{{ holder }}</span>
-      <button class="mic" type="button" @click="hmi.voiceOpen = true">麦克风</button>
-      <span class="clock">{{ clock }}</span>
+      <span class="pill" :class="robot.connected ? 'ok' : 'danger'">
+        <span class="status-dot" :class="{ pulse: robot.connected }"></span>
+        <span>{{ robot.connected ? '车端在线' : '车端离线' }}</span>
+      </span>
+
+      <span class="pill hmi-num" :class="locTone">
+        <HmiIcon name="radar" :size="16" />
+        <span>{{ locText }}</span>
+      </span>
+
+      <span class="pill hmi-num" :class="batteryTone">
+        <svg class="bat-svg" viewBox="0 0 26 14" aria-hidden="true">
+          <rect x="1" y="1.5" width="20" height="11" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+          <rect x="22" y="4.5" width="2.5" height="5" rx="1" fill="currentColor" opacity="0.7" />
+          <rect x="3.2" y="3.7" :width="batteryFill" height="6.6" rx="1.2" fill="currentColor" />
+        </svg>
+        <HmiIcon v-if="robot.charging" name="bolt" :size="14" class="charge-bolt" />
+        <span>{{ batteryText }}</span>
+      </span>
+
+      <span class="pill" :class="holderTone">
+        <HmiIcon name="control" :size="16" />
+        <span>{{ holder }}</span>
+      </span>
+
+      <button class="mic-btn" type="button" @click="hmi.voiceOpen = true">
+        <HmiIcon name="mic" :size="20" />
+        <span>麦克风</span>
+      </button>
+
+      <div class="clock-box hmi-num">
+        <span class="clock-time">{{ clockTime }}</span>
+        <span class="clock-date">{{ clockDate }}</span>
+      </div>
     </div>
   </header>
 </template>
@@ -20,6 +62,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useRobotStore } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
 import { useHmiStore } from '@/hmi/stores/hmi'
+import HmiIcon from '@/hmi/components/HmiIcon.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -31,16 +74,49 @@ let timer = 0
 
 const title = computed(() => String(route.meta.title || '首页'))
 const showBack = computed(() => route.name !== 'hmi-home')
+const vehicleLabel = computed(() => robot.name || session.vehicleId || '未连接')
+
+const locText = computed(() => {
+  if (robot.alarm === 'lost') return '定位丢失'
+  if (robot.score == null) return '定位 -'
+  return `定位 ${Number(robot.score).toFixed(2)}`
+})
+const locTone = computed(() => {
+  if (robot.alarm === 'lost') return 'danger'
+  if (robot.connected && robot.score > 0 && robot.score < 0.6) return 'warn'
+  return 'neutral'
+})
+
+const batteryPct = computed(() => {
+  if (robot.battery == null) return null
+  return Math.max(0, Math.min(100, Math.round(Number(robot.battery))))
+})
+const batteryFill = computed(() => ((batteryPct.value ?? 0) / 100) * 15.6)
+const batteryText = computed(() => (batteryPct.value == null ? '- %' : `${batteryPct.value}%`))
+const batteryTone = computed(() => {
+  if (robot.charging) return 'ok'
+  if (batteryPct.value != null && batteryPct.value < 20) return 'danger'
+  if (batteryPct.value != null && batteryPct.value < 35) return 'warn'
+  return 'neutral'
+})
+
 const holder = computed(() => {
   if (session.iAmHolder) return '本屏控制'
   if (session.siteHolderId) return '手机控制'
   return '无人控制'
 })
-const clock = computed(() => {
+const holderTone = computed(() => {
+  if (session.iAmHolder) return 'accent'
+  if (session.siteHolderId) return 'warn'
+  return 'neutral'
+})
+
+const p = (n: number) => String(n).padStart(2, '0')
+const clockTime = computed(() => `${p(now.value.getHours())}:${p(now.value.getMinutes())}`)
+const clockDate = computed(() => {
   const d = now.value
   const days = '日一二三四五六'
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getMonth() + 1}月${d.getDate()}日周${days[d.getDay()]} ${p(d.getHours())}:${p(d.getMinutes())}`
+  return `${d.getMonth() + 1}月${d.getDate()}日 周${days[d.getDay()]}`
 })
 
 onMounted(() => {
@@ -51,17 +127,229 @@ onBeforeUnmount(() => window.clearInterval(timer))
 
 <style scoped>
 .bar {
-  min-height: 64px;
+  height: 76px;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 16px;
-  background: var(--hmi-card);
+  padding: 6px 18px;
+  background: var(--hmi-surface-1);
   border-bottom: 1px solid var(--hmi-line);
+  box-shadow: var(--hmi-chamfer);
+  z-index: 10;
 }
-.back, .mic, .title { font-size: 18px; background: none; border: 0; color: var(--hmi-text); }
-.back, .mic { min-height: 64px; }
-.meta { display: flex; gap: 14px; align-items: center; color: var(--hmi-muted); font-size: 16px; }
-.clock { color: var(--hmi-text); }
+
+.left {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.brand-emblem {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #1e3268 0%, #1d4ed8 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 4px 12px var(--hmi-accent-glow);
+  display: grid;
+  place-items: center;
+}
+
+.emblem-core {
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  border: 2.5px solid #ffffff;
+  transform: rotate(12deg);
+}
+
+.emblem-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--hmi-brand-dot);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
+}
+
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+}
+
+.brand-name {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: var(--hmi-brand);
+}
+
+.brand-veh {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--hmi-text);
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.back-btn {
+  min-height: 64px;
+  min-width: 64px;
+  padding: 0 20px 0 16px;
+  border-radius: 14px;
+  border: 1px solid var(--hmi-line);
+  background: var(--hmi-surface-2);
+  color: var(--hmi-text);
+  font-size: 20px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  box-shadow: var(--hmi-chamfer);
+  transition: transform 90ms ease, border-color 140ms ease;
+}
+
+.back-btn:active {
+  transform: scale(0.96);
+  border-color: var(--hmi-accent-border);
+}
+
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pill {
+  height: 40px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid var(--hmi-line);
+  background: var(--hmi-surface-2);
+  color: var(--hmi-text-2);
+  font-size: 15px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.pill.ok {
+  background: var(--hmi-ok-soft);
+  border-color: transparent;
+  color: var(--hmi-ok);
+}
+
+.pill.warn {
+  background: var(--hmi-warn-soft);
+  border-color: transparent;
+  color: var(--hmi-warn);
+}
+
+.pill.danger {
+  background: var(--hmi-danger-soft);
+  border-color: transparent;
+  color: var(--hmi-danger);
+}
+
+.pill.accent {
+  background: var(--hmi-accent-soft);
+  border-color: var(--hmi-accent-border);
+  color: var(--hmi-accent);
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.status-dot.pulse {
+  box-shadow: 0 0 0 3px currentColor;
+  opacity: 0.9;
+  animation: dot-breathe 2.4s ease-in-out infinite;
+}
+
+@keyframes dot-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 currentColor; }
+  50% { box-shadow: 0 0 0 4px transparent; }
+}
+
+.bat-svg {
+  width: 24px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.charge-bolt {
+  margin-left: -3px;
+}
+
+.mic-btn {
+  min-height: 64px;
+  min-width: 64px;
+  padding: 0 18px;
+  border-radius: 16px;
+  border: 1px solid var(--hmi-accent-border);
+  background: var(--hmi-accent-soft);
+  color: var(--hmi-accent);
+  font-size: 17px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: var(--hmi-chamfer);
+  transition: transform 90ms ease, background-color 140ms ease;
+}
+
+.mic-btn:active {
+  transform: scale(0.95);
+  background: var(--hmi-accent);
+  color: var(--hmi-accent-text);
+}
+
+.clock-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  padding-left: 6px;
+  border-left: 1px solid var(--hmi-line);
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.clock-time {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--hmi-text);
+  letter-spacing: 0.02em;
+}
+
+.clock-date {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--hmi-muted);
+}
 </style>

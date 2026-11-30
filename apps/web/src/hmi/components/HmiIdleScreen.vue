@@ -56,7 +56,7 @@ function onMove(ev: PointerEvent) {
   }
   if (dragged) {
     const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect()
-    engine.lookAt((ev.clientX - rect.left) / rect.width * 2 - 1, (ev.clientY - rect.top) / rect.height * 2 - 1)
+    engine.lookAt(((ev.clientX - rect.left) / rect.width) * 2 - 1, ((ev.clientY - rect.top) / rect.height) * 2 - 1)
   }
 }
 
@@ -89,13 +89,14 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .idle {
-  position: absolute;
+  position: fixed;
   inset: 0;
-  z-index: 20;
+  z-index: 45;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--hmi-bg);
+  background-color: var(--hmi-eye-bg, var(--hmi-canvas));
+  background-image: radial-gradient(680px 380px at 50% 50%, var(--hmi-accent-soft), transparent 72%);
   touch-action: none;
 }
 </style>
