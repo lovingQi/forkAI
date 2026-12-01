@@ -76,6 +76,10 @@
       <path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3Z" />
       <path d="m9 12 2 2 4-4.5" />
     </template>
+    <template v-else-if="name === 'shield-off'">
+      <path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3Z" />
+      <path d="m9.5 9.5 5 5M14.5 9.5l-5 5" />
+    </template>
     <template v-else-if="name === 'alert'">
       <path d="M10.3 3.9 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
       <path d="M12 9.5v4.5M12 17h.01" />
@@ -93,6 +97,104 @@
     </template>
     <template v-else-if="name === 'close'">
       <path d="M6 6l12 12M18 6 6 18" />
+    </template>
+    <template v-else-if="name === 'pin'">
+      <path d="M12 21s-6.5-5.8-6.5-11a6.5 6.5 0 1 1 13 0c0 5.2-6.5 11-6.5 11Z" />
+      <circle cx="12" cy="10" r="2.3" />
+    </template>
+    <template v-else-if="name === 'pallet'">
+      <rect x="4" y="5" width="16" height="9" rx="1.5" />
+      <path d="M3 17.5h18M5.5 14v3.5M12 14v3.5M18.5 14v3.5M3 20h18" />
+    </template>
+    <template v-else-if="name === 'rotate'">
+      <path d="M20 12a8 8 0 1 1-2.3-5.6L20 8.5" />
+      <path d="M20 4v4.5h-4.5" />
+    </template>
+    <template v-else-if="name === 'play'">
+      <polygon points="7 4.5 19.5 12 7 19.5 7 4.5" />
+    </template>
+    <template v-else-if="name === 'edit'">
+      <path d="M15.2 4.8a2.1 2.1 0 0 1 3 3L8.5 17.5l-4 1 1-4 9.7-9.7Z" />
+    </template>
+    <template v-else-if="name === 'trash'">
+      <path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5" />
+    </template>
+    <template v-else-if="name === 'plus'">
+      <path d="M12 5v14M5 12h14" />
+    </template>
+    <template v-else-if="name === 'minus'">
+      <path d="M5 12h14" />
+    </template>
+    <template v-else-if="name === 'up'">
+      <path d="m6 15 6-6 6 6" />
+    </template>
+    <template v-else-if="name === 'down'">
+      <path d="m6 9 6 6 6-6" />
+    </template>
+    <template v-else-if="name === 'lock'">
+      <rect x="5" y="11" width="14" height="10" rx="2.5" />
+      <path d="M8 11V7.5a4 4 0 0 1 8 0V11" />
+    </template>
+    <template v-else-if="name === 'unlock'">
+      <rect x="5" y="11" width="14" height="10" rx="2.5" />
+      <path d="M8 11V7.5a4 4 0 0 1 7.6-1.7" />
+    </template>
+    <template v-else-if="name === 'backspace'">
+      <path d="M9.5 6H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9.5L4 12l5.5-6Z" />
+      <path d="m12.5 9.5 4 5M16.5 9.5l-4 5" />
+    </template>
+    <template v-else-if="name === 'info'">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 10.5v5.5M12 7.5h.01" />
+    </template>
+    <template v-else-if="name === 'sun'">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6" />
+    </template>
+    <template v-else-if="name === 'moon'">
+      <path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a6.7 6.7 0 0 0 10.5 10.5Z" />
+    </template>
+    <template v-else-if="name === 'volume'">
+      <path d="M4 9.5h4l5-4v13l-5-4H4v-5Z" />
+      <path d="M16.5 8.8a4.5 4.5 0 0 1 0 6.4M19.2 6.2a8 8 0 0 1 0 11.6" />
+    </template>
+    <template v-else-if="name === 'chat'">
+      <path d="M4.5 6.5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-6l-4.5 3.5V16.5h-.5a2 2 0 0 1-2-2v-8Z" />
+      <path d="M8.5 9.5h7M8.5 12.8h4.5" />
+    </template>
+    <template v-else-if="name === 'qr'">
+      <rect x="4" y="4" width="6" height="6" rx="1" />
+      <rect x="14" y="4" width="6" height="6" rx="1" />
+      <rect x="4" y="14" width="6" height="6" rx="1" />
+      <path d="M14 14h2.5v2.5H14zM18.5 14H20v2M14 18.5h2M18 18h2v2h-2z" />
+    </template>
+    <template v-else-if="name === 'wifi'">
+      <path d="M3.5 9.2a12.5 12.5 0 0 1 17 0M6.8 12.8a8 8 0 0 1 10.4 0M10.2 16.4a3 3 0 0 1 3.6 0M12 19.5h.01" />
+    </template>
+    <template v-else-if="name === 'signal'">
+      <path d="M4 18v-3M9 18v-6M14 18V9M19 18V5" />
+    </template>
+    <template v-else-if="name === 'diag'">
+      <path d="M3 12h4l2.5-6 4 12 2.5-6H21" />
+    </template>
+    <template v-else-if="name === 'tag'">
+      <path d="M12.5 3.5H6a2.5 2.5 0 0 0-2.5 2.5v6.5l8.8 8.8a2 2 0 0 0 2.8 0l5.2-5.2a2 2 0 0 0 0-2.8l-7.8-9.8Z" />
+      <circle cx="8" cy="8" r="1.2" />
+    </template>
+    <template v-else-if="name === 'refresh'">
+      <path d="M20 6v5h-5M4 18v-5h5" />
+      <path d="M5.2 9.5A7.5 7.5 0 0 1 18.2 7L20 11M18.8 14.5A7.5 7.5 0 0 1 5.8 17L4 13" />
+    </template>
+    <template v-else-if="name === 'save'">
+      <path d="M5 4h11l3 3v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4Z" />
+      <path d="M8 4v5h7V4M8 20v-6h8v6" />
+    </template>
+    <template v-else-if="name === 'stop'">
+      <rect x="6" y="6" width="12" height="12" rx="2.5" />
+    </template>
+    <template v-else-if="name === 'clock'">
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5V12l3 2" />
     </template>
   </svg>
 </template>
@@ -114,11 +216,39 @@ export type HmiIconName =
   | 'fork'
   | 'map'
   | 'shield-ok'
+  | 'shield-off'
   | 'alert'
   | 'estop'
   | 'control'
   | 'check'
   | 'close'
+  | 'pin'
+  | 'pallet'
+  | 'rotate'
+  | 'play'
+  | 'edit'
+  | 'trash'
+  | 'plus'
+  | 'minus'
+  | 'up'
+  | 'down'
+  | 'lock'
+  | 'unlock'
+  | 'backspace'
+  | 'info'
+  | 'sun'
+  | 'moon'
+  | 'volume'
+  | 'chat'
+  | 'qr'
+  | 'wifi'
+  | 'signal'
+  | 'diag'
+  | 'tag'
+  | 'refresh'
+  | 'save'
+  | 'stop'
+  | 'clock'
 
 withDefaults(
   defineProps<{

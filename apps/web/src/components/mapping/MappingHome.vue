@@ -1,5 +1,5 @@
 <template>
-  <div class="home">
+  <div class="home forkai-mapping-home">
     <div class="tabs">
       <button type="button" :class="{ on: dimension === '2d' }" @click="dimension = '2d'">2D</button>
       <button type="button" :class="{ on: dimension === '3d' }" @click="dimension = '3d'">3D</button>
@@ -68,4 +68,73 @@ ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: col
 li { display: flex; gap: 8px; align-items: center; }
 li span:first-child { flex: 1; }
 h2 { font-size: 16px; margin: 24px 0 8px; }
+
+/* 车载屏座舱主题适配 */
+</style>
+
+<style>
+html[data-hmi-theme] .forkai-mapping-home {
+  padding: 20px;
+  background: var(--hmi-canvas);
+  color: var(--hmi-text);
+}
+html[data-hmi-theme] .forkai-mapping-home .tabs {
+  gap: 10px;
+  margin-bottom: 18px;
+}
+html[data-hmi-theme] .forkai-mapping-home .tabs button,
+html[data-hmi-theme] .forkai-mapping-home .card,
+html[data-hmi-theme] .forkai-mapping-home li button {
+  border: 1px solid var(--hmi-line);
+  border-radius: 16px;
+  background: var(--hmi-surface-2);
+  color: var(--hmi-text);
+  box-shadow: var(--hmi-chamfer), var(--hmi-shadow);
+  cursor: pointer;
+}
+html[data-hmi-theme] .forkai-mapping-home .tabs button {
+  width: 96px;
+  height: 56px;
+  font-size: 18px;
+  font-weight: 700;
+}
+html[data-hmi-theme] .forkai-mapping-home .tabs button.on {
+  background: linear-gradient(135deg, var(--hmi-accent) 0%, var(--hmi-accent-2) 100%);
+  border-color: transparent;
+  color: var(--hmi-accent-text);
+}
+html[data-hmi-theme] .forkai-mapping-home .card {
+  min-height: 112px;
+  padding: 20px;
+  font-size: 20px;
+}
+html[data-hmi-theme] .forkai-mapping-home .card span,
+html[data-hmi-theme] .forkai-mapping-home .meta,
+html[data-hmi-theme] .forkai-mapping-home .empty {
+  color: var(--hmi-muted);
+  font-size: 15px;
+}
+html[data-hmi-theme] .forkai-mapping-home h2 {
+  font-size: 20px;
+  font-weight: 800;
+  margin: 26px 0 12px;
+}
+html[data-hmi-theme] .forkai-mapping-home li {
+  padding: 14px 18px;
+  border-radius: 18px;
+  background: var(--hmi-surface-2);
+  border: 1px solid var(--hmi-line);
+  box-shadow: var(--hmi-chamfer);
+  gap: 12px;
+}
+html[data-hmi-theme] .forkai-mapping-home li span:first-child {
+  font-size: 19px;
+  font-weight: 700;
+}
+html[data-hmi-theme] .forkai-mapping-home li button {
+  min-height: 52px;
+  padding: 0 18px;
+  font-size: 16px;
+  font-weight: 700;
+}
 </style>

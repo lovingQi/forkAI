@@ -1,38 +1,141 @@
 <template>
-  <div class="page">
-    <label>名称<input v-model="name" maxlength="32" /></label>
-    <article v-for="(step, index) in steps" :key="index" class="step">
-      <HmiPointPicker v-model="step.point" />
-      <select v-model="step.action">
-        <option value="none">到点后不动作</option>
-        <option value="get_pallet">取栈板</option>
-        <option value="fork">货叉升降</option>
-      </select>
-      <input v-if="step.action === 'fork'" v-model.number="step.forkPos" type="number" placeholder="叉高毫米" />
-      <select v-model.number="step.dwell">
-        <option :value="0">不停留</option>
-        <option :value="10">停留 10 秒</option>
-        <option :value="30">停留 30 秒</option>
-        <option :value="60">停留 60 秒</option>
-        <option :value="-1">一直等待</option>
-      </select>
-      <div class="ops">
-        <button type="button" class="hmi-btn" @click="move(index, -1)">上移</button>
-        <button type="button" class="hmi-btn" @click="move(index, 1)">下移</button>
-        <button type="button" class="hmi-btn danger" @click="steps.splice(index, 1)">删除</button>
+  <div class="editor">
+    <section class="timeline-col">
+      <div class="col-head">
+        <h2>执行步骤序列</h2>
+        <span class="badge hmi-num">{{ steps.length }} / 30 步</span>
       </div>
-    </article>
-    <button type="button" class="hmi-btn" @click="steps.push({ point: '', action: 'none', forkPos: 120, dwell: 0 })">加一步</button>
-    <label>循环次数<input v-model.number="loops" type="number" min="1" max="20" /></label>
-    <label>
-      结束后
-      <select v-model="endAction">
-        <option value="none">停在原地</option>
-        <option value="standby">返回待机点</option>
-        <option value="charge">返回充电桩</option>
-      </select>
-    </label>
-    <button type="button" class="hmi-btn primary" @click="save">保存</button>
+
+      <div class="steps-scroll">
+        <article v-for="(step, index) in steps" :key="index" class="step hmi-card">
+          <div class="step-head">
+            <div class="step-title">
+              <span class="step-num hmi-num">{{ String(index + 1).padStart(2, '0') }}</span>
+              <strong>{{ step.point ? `前往 ${step.point}` : '请选择目标点位' }}</strong>
+            </div>
+            <div class="ops">
+              <button type="button" class="hmi-btn sm" :disabled="index === 0" @click="move(index, -1)">
+                <HmiIcon name="up" :size="18" />
+                <span>上移</span>
+              </button>
+              <button type="button" class="hmi-btn sm" :disabled="index === steps.length - 1" @click="move(index, 1)">
+                <HmiIcon name="down" :size="18" />
+                <span>下移</span>
+              </button>
+              <button type="button" class="hmi-btn sm soft-danger" @click="steps.splice(index, 1)">
+                <HmiIcon name="trash" :size="18" />
+                <span>删除</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <span class="field-label">目标点位</span>
+            <HmiPointPicker v-model="step.point" />
+          </div>
+
+          <div class="field-group">
+            <span class="field-label">到点动作</span>
+            <div class="seg-3">
+              <button
+                v-for="act in actionOptions"
+                :key="act.id"
+                type="button"
+                class="hmi-btn seg-sm"
+                :class="{ on: step.action === act.id }"
+                @click="step.action = act.id"
+              >
+                <HmiIcon :name="act.icon" :size="18" />
+                <span>{{ act.label }}</span>
+              </button>
+            </div>
+            <div v-if="step.action === 'fork'" class="fork-row">
+              <span>目标叉高（毫米）</span>
+              <input v-model.number="step.forkPos" type="number" class="fork-input hmi-num" placeholder="叉高毫米" />
+            </div>
+          </div>
+
+          <div class="field-group">
+            <span class="field-label">到位停留</span>
+            <div class="seg-5">
+              <button
+                v-for="dw in dwellOptions"
+                :key="dw.value"
+                type="button"
+                class="hmi-btn seg-sm hmi-num"
+                :class="{ on: step.dwell === dw.value }"
+                @click="step.dwell = dw.value"
+              >
+                {{ dw.label }}
+              </button>
+            </div>
+          </div>
+        </article>
+
+        <button
+          type="button"
+          class="add-step-btn"
+          @click="steps.push({ point: '', action: 'none', forkPos: 120, dwell: 0 })"
+        >
+          <HmiIcon name="plus" :size="24" />
+          <span>加一步</span>
+        </button>
+      </div>
+    </section>
+
+    <aside class="prop-rail hmi-panel">
+      <div class="rail-scroll">
+        <div class="prop-block">
+          <label class="prop-label" for="hmi-task-name">任务名称</label>
+          <input
+            id="hmi-task-name"
+            v-model="name"
+            type="text"
+            maxlength="32"
+            placeholder="输入 1～32 字任务名"
+            class="name-input"
+          />
+        </div>
+
+        <div class="prop-block">
+          <span class="prop-label">循环次数</span>
+          <div class="loop-stepper">
+            <button type="button" class="hmi-btn step-sq" :disabled="loops <= 1" @click="loops = Math.max(1, loops - 1)">
+              <HmiIcon name="minus" :size="22" />
+            </button>
+            <div class="loop-val hmi-num">
+              <strong>{{ loops }}</strong>
+              <span>次</span>
+            </div>
+            <button type="button" class="hmi-btn step-sq" :disabled="loops >= 20" @click="loops = Math.min(20, loops + 1)">
+              <HmiIcon name="plus" :size="22" />
+            </button>
+          </div>
+        </div>
+
+        <div class="prop-block">
+          <span class="prop-label">结束后动作</span>
+          <div class="end-col">
+            <button
+              v-for="opt in endOptions"
+              :key="opt.id"
+              type="button"
+              class="hmi-btn end-btn"
+              :class="{ on: endAction === opt.id }"
+              @click="endAction = opt.id"
+            >
+              <HmiIcon :name="opt.icon" :size="20" />
+              <span>{{ opt.label }}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <button type="button" class="hmi-btn primary save-btn" @click="save">
+        <HmiIcon name="save" :size="22" />
+        <span>保存</span>
+      </button>
+    </aside>
   </div>
 </template>
 
@@ -42,6 +145,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { createFlow, getFlow, updateFlow } from '@/api/flows'
 import HmiPointPicker from '@/hmi/components/HmiPointPicker.vue'
+import HmiIcon, { type HmiIconName } from '@/hmi/components/HmiIcon.vue'
 import { compileTask, type HmiStep } from '@/hmi/taskCompiler'
 import { useConsoleStore } from '@/stores/console'
 import { useHmiStore } from '@/hmi/stores/hmi'
@@ -59,6 +163,26 @@ const loops = ref(1)
 const endAction = ref<'none' | 'charge' | 'standby'>('none')
 const createdTs = ref(Date.now())
 const flowId = ref('')
+
+const actionOptions: Array<{ id: HmiStep['action']; label: string; icon: HmiIconName }> = [
+  { id: 'none', label: '到点不动作', icon: 'stop' },
+  { id: 'get_pallet', label: '取栈板', icon: 'pallet' },
+  { id: 'fork', label: '货叉升降', icon: 'fork' }
+]
+
+const dwellOptions = [
+  { value: 0, label: '不停留' },
+  { value: 10, label: '10 秒' },
+  { value: 30, label: '30 秒' },
+  { value: 60, label: '60 秒' },
+  { value: -1, label: '一直等待' }
+]
+
+const endOptions: Array<{ id: 'none' | 'standby' | 'charge'; label: string; icon: HmiIconName }> = [
+  { id: 'none', label: '停在原地', icon: 'stop' },
+  { id: 'standby', label: '返回待机点', icon: 'standby' },
+  { id: 'charge', label: '返回充电桩', icon: 'charge' }
+]
 
 function move(index: number, delta: number) {
   const next = index + delta
@@ -78,7 +202,11 @@ async function save() {
     step.forkPos = Math.min(limits.max, Math.max(limits.min, step.forkPos))
     const current = Number(robot.forkInfo?.fork_height ?? step.forkPos)
     if (Math.abs(step.forkPos - current) > limits.confirmThreshold) {
-      await ElMessageBox.confirm(`叉高将调到 ${step.forkPos} 毫米`, '确认货叉', box)
+      try {
+        await ElMessageBox.confirm(`叉高将调到 ${step.forkPos} 毫米`, '确认货叉', box)
+      } catch {
+        return
+      }
     }
   }
   const built = compileTask({
@@ -118,9 +246,267 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.page { padding: 16px; display: flex; flex-direction: column; gap: 12px; overflow: auto; }
-.step { background: var(--hmi-card); border-radius: 16px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
-.ops { display: flex; gap: 8px; }
-label { display: flex; flex-direction: column; gap: 8px; }
-input, select { min-height: 64px; font-size: 18px; border-radius: 12px; border: 1px solid var(--hmi-line); padding: 0 12px; }
+.editor {
+  height: 100%;
+  display: grid;
+  grid-template-columns: 1fr 356px;
+  gap: 18px;
+  padding: 18px;
+  box-sizing: border-box;
+  min-height: 0;
+}
+
+.timeline-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px;
+}
+
+.col-head h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.badge {
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--hmi-accent-soft);
+  color: var(--hmi-accent);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.steps-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-right: 4px;
+}
+
+.step {
+  flex-shrink: 0;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--hmi-line);
+}
+
+.step-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.step-num {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--hmi-accent-soft);
+  border: 1px solid var(--hmi-accent-border);
+  color: var(--hmi-accent);
+  font-size: 17px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.step-title strong {
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.ops {
+  display: flex;
+  gap: 8px;
+}
+
+.sm {
+  min-height: 52px;
+  padding: 0 14px;
+  font-size: 16px;
+  border-radius: 14px;
+}
+
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.field-label {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--hmi-muted);
+}
+
+.seg-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.seg-5 {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.seg-sm {
+  min-height: 58px;
+  padding: 0 10px;
+  font-size: 16px;
+  border-radius: 14px;
+}
+
+.fork-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--hmi-surface-1);
+  border: 1px solid var(--hmi-line);
+}
+
+.fork-input {
+  width: 160px;
+  min-height: 52px;
+  border-radius: 12px;
+  font-size: 20px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.add-step-btn {
+  flex-shrink: 0;
+  min-height: 76px;
+  border-radius: 20px;
+  border: 2px dashed var(--hmi-accent-border);
+  background: var(--hmi-accent-soft);
+  color: var(--hmi-accent);
+  font-size: 20px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  cursor: pointer;
+  transition: transform 90ms ease;
+}
+
+.add-step-btn:active {
+  transform: scale(0.98);
+}
+
+.prop-rail {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 0;
+}
+
+.rail-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.prop-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.prop-label {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--hmi-muted);
+}
+
+.name-input {
+  min-height: 64px;
+  border-radius: 16px;
+  padding: 0 16px;
+  font-size: 19px;
+  font-weight: 600;
+}
+
+.loop-stepper {
+  display: grid;
+  grid-template-columns: 64px 1fr 64px;
+  gap: 10px;
+  align-items: center;
+}
+
+.step-sq {
+  padding: 0;
+}
+
+.loop-val {
+  min-height: 64px;
+  border-radius: 16px;
+  background: var(--hmi-surface-2);
+  border: 1px solid var(--hmi-line);
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 6px;
+}
+
+.loop-val strong {
+  font-size: 30px;
+  font-weight: 800;
+}
+
+.loop-val span {
+  font-size: 16px;
+  color: var(--hmi-muted);
+}
+
+.end-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.end-btn {
+  justify-content: flex-start;
+  padding: 0 18px;
+}
+
+.save-btn {
+  width: 100%;
+  min-height: 68px;
+  font-size: 21px;
+  flex-shrink: 0;
+}
 </style>

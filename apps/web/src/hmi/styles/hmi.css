@@ -253,6 +253,87 @@ html[data-hmi-theme] #app {
   box-shadow: 0 0 0 3px var(--hmi-accent-soft);
 }
 
+/* 车载屏粗轨触控滑块 */
+.hmi-shell input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--hmi-surface-inset);
+  border: 1px solid var(--hmi-line);
+  outline: none;
+  cursor: pointer;
+}
+
+.hmi-shell input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: linear-gradient(145deg, var(--hmi-accent-2) 0%, var(--hmi-accent) 100%);
+  border: 3px solid var(--hmi-surface-2);
+  box-shadow: 0 4px 12px var(--hmi-accent-glow);
+  cursor: pointer;
+  transition: transform 90ms ease;
+}
+
+.hmi-shell input[type='range']:active::-webkit-slider-thumb {
+  transform: scale(1.12);
+}
+
+.hmi-shell input[type='range']::-moz-range-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: linear-gradient(145deg, var(--hmi-accent-2) 0%, var(--hmi-accent) 100%);
+  border: 3px solid var(--hmi-surface-2);
+  box-shadow: 0 4px 12px var(--hmi-accent-glow);
+  cursor: pointer;
+}
+
+/* 通用子页卡片与分段控件辅助类 */
+.hmi-panel {
+  background: var(--hmi-surface-1);
+  border: 1px solid var(--hmi-line);
+  border-radius: 22px;
+  box-shadow: var(--hmi-chamfer), var(--hmi-shadow);
+}
+
+.hmi-card {
+  background: var(--hmi-surface-2);
+  border: 1px solid var(--hmi-line);
+  border-radius: 20px;
+  box-shadow: var(--hmi-chamfer), var(--hmi-shadow);
+}
+
+.hmi-mono {
+  font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, 'SFMono-Regular', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.hmi-btn.soft-danger {
+  background: var(--hmi-danger-soft);
+  border-color: transparent;
+  color: var(--hmi-danger);
+  box-shadow: none;
+}
+
+.hmi-btn.soft-danger:active:not(:disabled) {
+  background: var(--hmi-danger);
+  color: #ffffff;
+}
+
+.hmi-btn.on {
+  background: linear-gradient(135deg, var(--hmi-accent) 0%, var(--hmi-accent-2) 100%);
+  border-color: transparent;
+  color: var(--hmi-accent-text);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 6px 16px var(--hmi-accent-glow);
+}
+
 /* 车载屏 Element Plus 弹窗与提示条触控美化 */
 html[data-hmi-theme] .el-message-box {
   width: min(500px, 90vw);

@@ -1,10 +1,10 @@
 <template>
-  <section class="fork">
+  <section class="fork forkai-fork-panel">
     <h3>货叉</h3>
     <div class="axis">
       <header>
         <span>升降</span>
-        <strong>{{ height }} mm</strong>
+        <strong class="val">{{ height }} mm</strong>
       </header>
       <div class="ops">
         <el-button :disabled="disabled" @click="step('lift', liftStep)">升 {{ liftStep }}</el-button>
@@ -16,7 +16,7 @@
     <div v-if="extendShown" class="axis">
       <header>
         <span>伸缩</span>
-        <strong>{{ reach }} mm</strong>
+        <strong class="val">{{ reach }} mm</strong>
       </header>
       <div class="ops">
         <el-button :disabled="disabled" @click="step('extend', extStep)">伸 {{ extStep }}</el-button>
@@ -104,10 +104,65 @@ function go(axis: 'lift' | 'extend', pos: number) {
   justify-content: space-between;
   margin-bottom: 6px;
 }
+.val {
+  font-variant-numeric: tabular-nums;
+}
 .ops {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
+}
+</style>
+
+<style>
+html[data-hmi-theme] .forkai-fork-panel {
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: var(--hmi-surface-2);
+  border: 1px solid var(--hmi-line);
+  box-shadow: var(--hmi-chamfer);
+}
+html[data-hmi-theme] .forkai-fork-panel h3 {
+  margin: 0 0 10px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--hmi-muted);
+}
+html[data-hmi-theme] .forkai-fork-panel .axis:last-child {
+  margin-bottom: 0;
+}
+html[data-hmi-theme] .forkai-fork-panel .axis header {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--hmi-text);
+  margin-bottom: 10px;
+}
+html[data-hmi-theme] .forkai-fork-panel .axis header .val {
+  color: var(--hmi-accent);
+  font-size: 18px;
+}
+html[data-hmi-theme] .forkai-fork-panel .ops {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+html[data-hmi-theme] .forkai-fork-panel .ops .el-button {
+  margin: 0;
+  min-height: 48px;
+  border-radius: 12px;
+  font-size: 16px;
+  font-weight: 700;
+  background: var(--hmi-surface-1);
+  border-color: var(--hmi-line-strong);
+  color: var(--hmi-text);
+}
+html[data-hmi-theme] .forkai-fork-panel .ops .el-input-number {
+  width: 100%;
+  height: 48px;
+}
+html[data-hmi-theme] .forkai-fork-panel .ops .el-input-number .el-input__wrapper {
+  border-radius: 12px;
+  background: var(--hmi-surface-inset);
 }
 </style>

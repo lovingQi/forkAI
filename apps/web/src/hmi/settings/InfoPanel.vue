@@ -1,25 +1,54 @@
 <template>
-  <dl>
-    <dt>车辆编号</dt><dd>{{ info.vehicleId || '-' }}</dd>
-    <dt>车名</dt><dd>{{ info.robot?.name || '-' }}</dd>
-    <dt>车型</dt><dd>{{ info.robot?.robotType || '-' }}</dd>
-    <dt>地址</dt><dd>{{ info.robot?.ip || '-' }}</dd>
-    <dt>当前地图</dt><dd>{{ info.robot?.mapName || '-' }}</dd>
-  </dl>
+  <div class="grid">
+    <div v-for="row in rows" :key="row.label" class="item hmi-card">
+      <span class="label">{{ row.label }}</span>
+      <strong class="val" :class="{ 'hmi-mono': row.mono }">{{ row.value }}</strong>
+    </div>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { getHmiInfo } from '@/hmi/api/hmi'
 
 const info = ref<Record<string, any>>({})
+const rows = computed(() => [
+  { label: '车辆编号', value: info.value.vehicleId || '-', mono: true },
+  { label: '车名', value: info.value.robot?.name || '-', mono: false },
+  { label: '车型', value: info.value.robot?.robotType || '-', mono: true },
+  { label: '车端地址', value: info.value.robot?.ip || '-', mono: true },
+  { label: '当前地图', value: info.value.robot?.mapName || '-', mono: false }
+])
+
 onMounted(async () => {
   info.value = await getHmiInfo()
 })
 </script>
 
 <style scoped>
-dl { display: grid; grid-template-columns: 140px 1fr; gap: 12px 16px; margin: 0; }
-dt { color: var(--hmi-muted); }
-dd { margin: 0; }
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.item {
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.label {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--hmi-muted);
+}
+
+.val {
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--hmi-text);
+  word-break: break-all;
+}
 </style>
