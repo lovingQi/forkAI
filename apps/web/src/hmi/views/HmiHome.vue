@@ -3,27 +3,38 @@
     <section class="stage" :class="`tone-${stageTone}`">
       <div class="stage-visual">
         <div class="stage-head">
-          <span class="state-chip" :class="stageTone">
+          <span data-testid="hmi-home-state" class="state-chip" :class="stageTone">
             <span class="state-dot"></span>
             <span>{{ stateLabel }}</span>
           </span>
-          <span class="model-tag hmi-num">{{ modelLabel }}</span>
+          <div class="head-tags">
+            <span v-if="isOnline && !avoidEnabled" class="sensor-chip warn">避障关</span>
+            <span class="model-tag hmi-num">{{ modelLabel }}</span>
+          </div>
         </div>
 
-        <div class="hero-wrap">
-          <svg class="platform-halo" viewBox="0 0 360 110" aria-hidden="true">
-            <defs>
-              <radialGradient id="hmi-halo-fill" cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stop-color="currentColor" stop-opacity="0.24" />
-                <stop offset="68%" stop-color="currentColor" stop-opacity="0.06" />
-                <stop offset="100%" stop-color="currentColor" stop-opacity="0" />
-              </radialGradient>
-            </defs>
-            <ellipse cx="180" cy="60" rx="164" ry="42" fill="url(#hmi-halo-fill)" />
-            <ellipse cx="180" cy="60" rx="146" ry="34" fill="none" stroke="currentColor" stroke-opacity="0.28" stroke-width="1.4" />
-            <ellipse cx="180" cy="60" rx="112" ry="23" fill="none" stroke="currentColor" stroke-opacity="0.16" stroke-width="1" stroke-dasharray="5 6" />
-          </svg>
-          <img :src="heroSrc" alt="车辆示意图" class="hero-img" />
+        <HmiVehicleStage
+          :theme="hmi.settings.theme"
+          :tone="stageTone"
+          :obstacle-dir="obstacleDir"
+          :perimeter-tone="perimeterTone"
+          :loc-ring-tone="locRingTone"
+          :charging="robot.charging"
+          :online="isOnline"
+        />
+
+        <!-- Crown Gena 风格 Dynamic Coaching 动态处置引导条 -->
+        <div
+          v-if="coaching"
+          data-testid="hmi-home-coaching"
+          class="coaching-bar"
+          :class="coaching.tone"
+          role="alert"
+          aria-live="polite"
+        >
+          <HmiIcon :name="coaching.icon" :size="18" />
+          <span class="coaching-text">{{ coaching.text }}</span>
+          <button v-if="coaching.action === 'charge'" type="button" class="coaching-btn" @click="goCharge">去充电</button>
         </div>
       </div>
 
@@ -31,7 +42,7 @@
         <div class="metric">
           <div class="metric-head">
             <span class="metric-label">电量</span>
-            <span v-if="robot.charging" class="mini-badge ok">充电中</span>
+            <span v-if="isOnline && robot.charging" class="mini-badge ok">充电中</span>
           </div>
           <div class="metric-val hmi-num" :class="batteryTone">
             <strong>{{ batteryDisplay }}</strong>
@@ -42,18 +53,16 @@
           </div>
         </div>
 
-        <div class="metric">
-          <div class="metric-head">
+        <div class="metric fork-metric">
+          <div class="fork-text">
             <span class="metric-label">叉高</span>
-            <HmiIcon name="fork" :size="16" class="metric-icon" />
+            <div class="metric-val hmi-num">
+              <strong>{{ forkHeightNum }}</strong>
+              <span class="unit">mm</span>
+            </div>
+            <span class="range-hint hmi-num">{{ forkMin }}–{{ forkMax }} mm</span>
           </div>
-          <div class="metric-val hmi-num">
-            <strong>{{ forkHeightNum }}</strong>
-            <span class="unit">mm</span>
-          </div>
-          <div class="bar-track" aria-hidden="true">
-            <div class="bar-fill accent" :style="{ width: `${forkPct}%` }"></div>
-          </div>
+          <HmiForkGauge :height="forkHeightRaw" :min="forkMin" :max="forkMax" mode="compact" />
         </div>
 
         <div class="metric">
@@ -64,12 +73,16 @@
           <div class="metric-text" :title="robot.mapName || '-'">{{ robot.mapName || '-' }}</div>
         </div>
 
-        <div class="metric" :class="{ alerted: hasAlarm }">
+        <div data-testid="hmi-home-alarm" class="metric" :class="{ alerted: anyAlarm }">
           <div class="metric-head">
             <span class="metric-label">系统告警</span>
-            <HmiIcon :name="hasAlarm ? 'alert' : 'shield-ok'" :size="16" :class="hasAlarm ? 'tone-danger' : 'tone-ok'" />
+            <HmiIcon
+              :name="!isOnline ? 'alert' : anyAlarm ? 'alert' : 'shield-ok'"
+              :size="16"
+              :class="!isOnline ? 'metric-icon' : anyAlarm ? 'tone-danger' : 'tone-ok'"
+            />
           </div>
-          <div class="metric-text" :class="hasAlarm ? 'tone-danger' : 'tone-ok'">{{ alarm }}</div>
+          <div class="metric-text" :class="!isOnline ? 'tone-muted' : anyAlarm ? 'tone-danger' : 'tone-ok'">{{ alarm }}</div>
         </div>
       </div>
     </section>
@@ -131,10 +144,11 @@ import { useHmiStore } from '@/hmi/stores/hmi'
 import { buildQuick } from '@/hmi/quickTemplates'
 import { useConsoleStore } from '@/stores/console'
 import { useRobotStore } from '@/stores/robot'
+import { OBSTACLE_META, resolveObstacleDir, type ObstacleDir } from '@/utils/truckState'
 import HmiEntryTile from '@/hmi/components/HmiEntryTile.vue'
-import HmiIcon from '@/hmi/components/HmiIcon.vue'
-import heroLightUrl from '@/assets/vehicle/hero-light.png'
-import heroDarkUrl from '@/assets/vehicle/hero-dark.png'
+import HmiForkGauge from '@/hmi/components/HmiForkGauge.vue'
+import HmiIcon, { type HmiIconName } from '@/hmi/components/HmiIcon.vue'
+import HmiVehicleStage from '@/hmi/components/HmiVehicleStage.vue'
 
 const hmi = useHmiStore()
 const consoleStore = useConsoleStore()
@@ -142,22 +156,59 @@ const robot = useRobotStore()
 const router = useRouter()
 const box = { confirmButtonText: '确定', cancelButtonText: '取消' }
 
-const heroSrc = computed(() => (hmi.settings.theme === 'dark' ? heroDarkUrl : heroLightUrl))
 const modelLabel = computed(() => (robot.robotType ? robot.robotType.toUpperCase() : 'R1500'))
 
-const hasAlarm = computed(() => Boolean(robot.alarm && robot.alarm !== 'normal'))
-const alarm = computed(() => (hasAlarm.value ? robot.alarm : '正常'))
+// 单一严格告警优先级：离线 > 急停 > 定位丢失 > 避障受阻 > 其它告警 > 避障关 > 低电量 > 定位分低
+const isOnline = computed(() => robot.connected)
+const isEstop = computed(() => isOnline.value && robot.alarm === 'estop')
+const isLost = computed(() => isOnline.value && !isEstop.value && robot.alarm === 'lost')
+const avoidEnabled = computed(() => consoleStore.status?.avoidEnabled !== false && robot.safe !== false)
+
+const obstacleDir = computed<ObstacleDir | null>(() => {
+  if (!isOnline.value || isEstop.value || isLost.value) return null
+  return resolveObstacleDir(robot.alarm, robot.truckState)
+})
+const obstacleAlert = computed(() => obstacleDir.value !== null)
+const hasOtherAlarm = computed(() => isOnline.value && Boolean(robot.alarm && robot.alarm !== 'normal') && !isEstop.value && !isLost.value && !obstacleAlert.value)
+const anyAlarm = computed(() => isOnline.value && (isEstop.value || isLost.value || obstacleAlert.value || hasOtherAlarm.value))
+
+const perimeterTone = computed<'danger' | 'warn' | null>(() => {
+  if (!isOnline.value) return null
+  if (isEstop.value || obstacleDir.value === 'generic') return 'danger'
+  if (!avoidEnabled.value && !obstacleAlert.value && !isLost.value) return 'warn'
+  return null
+})
+
+const alarm = computed(() => {
+  if (!isOnline.value) return '离线'
+  if (isEstop.value) return '急停'
+  if (isLost.value) return '定位丢失'
+  if (obstacleDir.value) return OBSTACLE_META[obstacleDir.value].label
+  if (hasOtherAlarm.value) return robot.alarm
+  return '正常'
+})
+
+const locRingTone = computed<'ok' | 'warn' | 'danger'>(() => {
+  if (!isOnline.value) return 'ok'
+  if (isLost.value) return 'danger'
+  if (robot.score > 0 && robot.score < 0.6) return 'warn'
+  return 'ok'
+})
 
 const stageTone = computed(() => {
-  if (!robot.connected) return 'muted'
-  if (hasAlarm.value) return 'danger'
+  if (!isOnline.value) return 'muted'
+  if (anyAlarm.value) return 'danger'
   if (robot.charging) return 'ok'
+  if (!avoidEnabled.value || locRingTone.value === 'warn') return 'warn'
   return 'accent'
 })
 
 const stateLabel = computed(() => {
-  if (!robot.connected) return '车端离线'
-  if (hasAlarm.value) return `告警 · ${robot.alarm}`
+  if (!isOnline.value) return '车端离线'
+  if (isEstop.value) return '急停触发'
+  if (isLost.value) return '定位丢失'
+  if (obstacleDir.value) return OBSTACLE_META[obstacleDir.value].label
+  if (hasOtherAlarm.value) return `告警 · ${robot.alarm}`
   if (robot.charging) return '充电中'
   const raw = (robot.status || '').trim()
   if (!raw || /^(idle)(,\s*idle)*$/i.test(raw)) return '待命就绪'
@@ -179,16 +230,41 @@ const batteryTone = computed(() => {
   return 'ok'
 })
 
+const coaching = computed<{ tone: 'danger' | 'warn'; icon: HmiIconName; text: string; action?: 'charge' } | null>(() => {
+  if (!isOnline.value) {
+    return { tone: 'danger', icon: 'alert', text: '车端通信断开，请检查电源与网络' }
+  }
+  if (isEstop.value) {
+    return { tone: 'danger', icon: 'alert', text: '急停已触发，请确认现场安全后再解除' }
+  }
+  if (isLost.value) {
+    return { tone: 'danger', icon: 'radar', text: '定位已丢失，请在后台地图重定位' }
+  }
+  if (obstacleDir.value) {
+    return { tone: 'danger', icon: 'alert', text: OBSTACLE_META[obstacleDir.value].guide }
+  }
+  if (hasOtherAlarm.value) {
+    return { tone: 'danger', icon: 'alert', text: `告警 ${robot.alarm}，请检查车体状态` }
+  }
+  if (!avoidEnabled.value) {
+    return { tone: 'warn', icon: 'shield-off', text: '避障已关闭，请留意周边安全' }
+  }
+  if (robot.battery != null && batteryPct.value < 20 && !robot.charging) {
+    return { tone: 'warn', icon: 'charge', text: '电量偏低，建议及时返航充电', action: 'charge' }
+  }
+  if (locRingTone.value === 'warn') {
+    return { tone: 'warn', icon: 'radar', text: '定位分偏低，请检查雷达是否遮挡' }
+  }
+  return null
+})
+
+const forkMin = computed(() => consoleStore.status?.limits?.forkLift?.min ?? 75)
+const forkMax = computed(() => consoleStore.status?.limits?.forkLift?.max ?? 210)
 const forkHeightRaw = computed(() => {
   const h = robot.forkInfo?.fork_height
   return h == null ? null : Math.round(Number(h))
 })
 const forkHeightNum = computed(() => (forkHeightRaw.value == null ? '-' : String(forkHeightRaw.value)))
-const forkPct = computed(() => {
-  if (forkHeightRaw.value == null) return 0
-  const max = consoleStore.status?.limits?.forkLift?.max || 210
-  return Math.max(4, Math.min(100, Math.round((forkHeightRaw.value / Math.max(max, 1)) * 100)))
-})
 
 function go(path: string) {
   router.push(path)
@@ -265,9 +341,10 @@ async function goStandby() {
   border-radius: 20px;
   background: var(--hmi-surface-2);
   border: 1px solid var(--hmi-line);
-  padding: 14px 16px 10px;
+  padding: 14px 16px 12px;
   display: flex;
   flex-direction: column;
+  gap: 6px;
   overflow: hidden;
 }
 
@@ -279,6 +356,14 @@ async function goStandby() {
   pointer-events: none;
 }
 
+.stage.tone-danger .stage-visual::before {
+  background: radial-gradient(280px 220px at 50% 44%, var(--hmi-danger-soft), transparent 72%);
+}
+
+.stage.tone-warn .stage-visual::before {
+  background: radial-gradient(280px 220px at 50% 44%, var(--hmi-warn-soft), transparent 72%);
+}
+
 .stage-head {
   position: relative;
   z-index: 2;
@@ -286,6 +371,27 @@ async function goStandby() {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.head-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sensor-chip {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+}
+
+.sensor-chip.warn {
+  background: var(--hmi-warn-soft);
+  color: var(--hmi-warn);
 }
 
 .state-chip {
@@ -301,20 +407,10 @@ async function goStandby() {
   color: var(--hmi-accent);
 }
 
-.state-chip.ok {
-  background: var(--hmi-ok-soft);
-  color: var(--hmi-ok);
-}
-
-.state-chip.danger {
-  background: var(--hmi-danger-soft);
-  color: var(--hmi-danger);
-}
-
-.state-chip.muted {
-  background: var(--hmi-surface-inset);
-  color: var(--hmi-muted);
-}
+.state-chip.ok { background: var(--hmi-ok-soft); color: var(--hmi-ok); }
+.state-chip.warn { background: var(--hmi-warn-soft); color: var(--hmi-warn); }
+.state-chip.danger { background: var(--hmi-danger-soft); color: var(--hmi-danger); }
+.state-chip.muted { background: var(--hmi-surface-inset); color: var(--hmi-muted); }
 
 .state-dot {
   width: 8px;
@@ -334,53 +430,48 @@ async function goStandby() {
   border: 1px solid var(--hmi-line);
 }
 
-.hero-wrap {
+/* Dynamic Coaching 动态引导胶囊 */
+.coaching-bar {
   position: relative;
-  flex: 1;
-  min-height: 0;
+  z-index: 2;
+  padding: 9px 12px;
+  border-radius: 13px;
+  font-size: 14px;
+  font-weight: 700;
   display: flex;
   align-items: center;
-  justify-content: center;
-  padding: 4px 0 8px;
+  gap: 8px;
 }
 
-.platform-halo {
-  position: absolute;
-  bottom: 4px;
-  left: 50%;
-  width: 98%;
-  max-width: 368px;
-  transform: translateX(-50%);
-  color: var(--hmi-accent);
-  pointer-events: none;
+.coaching-bar.warn {
+  background: var(--hmi-warn-soft);
+  border: 1px solid var(--hmi-warn);
+  color: var(--hmi-warn);
 }
 
-.stage.tone-ok .platform-halo {
-  color: var(--hmi-ok);
-}
-
-.stage.tone-danger .platform-halo {
+.coaching-bar.danger {
+  background: var(--hmi-danger-soft);
+  border: 1px solid var(--hmi-danger);
   color: var(--hmi-danger);
-  animation: halo-pulse 1.8s ease-in-out infinite;
 }
 
-.stage.tone-muted .platform-halo {
-  color: var(--hmi-muted);
-  opacity: 0.45;
+.coaching-text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.3;
 }
 
-@keyframes halo-pulse {
-  0%, 100% { opacity: 0.7; }
-  50% { opacity: 1; }
-}
-
-.hero-img {
-  position: relative;
-  z-index: 1;
-  max-width: 90%;
-  max-height: 100%;
-  object-fit: contain;
-  display: block;
+.coaching-btn {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--hmi-warn);
+  color: #18181b;
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+  flex-shrink: 0;
 }
 
 /* 2x2 精密遥测数据格 */
@@ -400,6 +491,27 @@ async function goStandby() {
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+}
+
+.metric.fork-metric {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 10px 10px 10px 15px;
+}
+
+.fork-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.range-hint {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--hmi-muted);
 }
 
 .metric.alerted {
@@ -449,13 +561,8 @@ async function goStandby() {
   color: var(--hmi-text);
 }
 
-.metric-val.danger strong {
-  color: var(--hmi-danger);
-}
-
-.metric-val.warn strong {
-  color: var(--hmi-warn);
-}
+.metric-val.danger strong { color: var(--hmi-danger); }
+.metric-val.warn strong { color: var(--hmi-warn); }
 
 .unit {
   font-size: 14px;
@@ -494,8 +601,9 @@ async function goStandby() {
 
 .tone-ok { color: var(--hmi-ok); }
 .tone-danger { color: var(--hmi-danger); }
+.tone-muted { color: var(--hmi-muted); }
 
-/* 右侧主入口大卡（去掉多余外层套娃框） */
+/* 右侧主入口大卡 */
 .entries {
   display: grid;
   grid-template-columns: 1.12fr 1fr 1fr;

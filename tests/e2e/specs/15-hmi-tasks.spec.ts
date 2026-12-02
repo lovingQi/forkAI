@@ -30,6 +30,33 @@ test('用例15：快速下发与自定义任务', async ({ page, request }) => {
   await page.locator('.card', { hasText: taskName }).getByRole('button', { name: '执行' }).click()
   await page.getByRole('button', { name: '确定' }).click()
   await expect(page.getByTestId('hmi-running')).toBeVisible()
+
+  // 任务执行中触发四向避障：原地切为双栏警示态，障碍解除后切回简洁大字
+  try {
+    await request.post('http://127.0.0.1:8080/api/debug/state', {
+      data: { alarm: 'normal', truck_state: 'front', omitTruckState: false }
+    })
+    await expect(page.getByTestId('hmi-running-alert')).toBeVisible({ timeout: 8_000 })
+    await expect(page.getByTestId('hmi-running-alert')).toContainText('前向避障')
+    await expect(page.getByTestId('hmi-running-alert')).toContainText('车头前方有障碍物')
+
+    await request.post('http://127.0.0.1:8080/api/debug/state', {
+      data: { alarm: 'normal', truck_state: 'back', omitTruckState: false }
+    })
+    await expect(page.getByTestId('hmi-running-alert')).toContainText('后向避障')
+    await expect(page.getByTestId('hmi-running-alert')).toContainText('货叉后方有障碍物')
+
+    await request.post('http://127.0.0.1:8080/api/debug/state', {
+      data: { alarm: 'normal', truck_state: 'none', omitTruckState: false }
+    })
+    await expect(page.getByTestId('hmi-running-alert')).toBeHidden({ timeout: 8_000 })
+    await expect(page.getByTestId('hmi-running')).toBeVisible()
+  } finally {
+    await request.post('http://127.0.0.1:8080/api/debug/state', {
+      data: { alarm: 'normal', truck_state: 'none', omitTruckState: false }
+    })
+  }
+
   const token = await page.evaluate(() => sessionStorage.getItem('forkai_pair_token'))
   const cancelled = await request.post('/api/flow-engine/cancel', {
     headers: { Authorization: `Bearer ${token}` }

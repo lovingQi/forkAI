@@ -65,7 +65,7 @@
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| POST | /api/debug/state | `{battery?,alarm?,charing?}` 直改内存状态（低电量/急停等联调用，非生产端点） |
+| POST | /api/debug/state | `{battery?,alarm?,truck_state?,omitTruckState?,charing?}` 直改内存状态（低电量/四向避障/急停等联调用，非生产端点） |
 
 ## 2. WebSocket
 

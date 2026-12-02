@@ -1,0 +1,437 @@
+<template>
+  <div class="minimap" aria-hidden="true">
+    <div class="map-head">
+      <span class="map-title">
+        <HmiIcon name="map" :size="15" />
+        <span>{{ robot.mapName || '仓库点位缩略图' }}</span>
+      </span>
+      <div class="legend">
+        <span class="leg"><i class="dot veh"></i>本车</span>
+        <span class="leg"><i class="dot sel"></i>已选</span>
+        <span class="tip">点节点可直接选中</span>
+      </div>
+    </div>
+
+    <div class="viewport">
+      <canvas ref="obsCanvas" class="obs-layer" :width="VW * 2" :height="VH * 2"></canvas>
+      <svg class="vec-layer" :viewBox="`0 0 ${VW} ${VH}`" preserveAspectRatio="xMidYMid meet">
+        <defs>
+          <pattern id="mini-grid" width="32" height="32" patternUnits="userSpaceOnUse">
+            <path d="M 32 0 L 0 0 0 32" fill="none" class="grid-line" stroke-width="0.7" />
+          </pattern>
+        </defs>
+        <rect :width="VW" :height="VH" fill="url(#mini-grid)" />
+
+        <!-- 路网拓扑连线（直线与贝塞尔曲线） -->
+        <g class="edges">
+          <path v-for="(d, idx) in edgePaths" :key="idx" :d="d" class="edge-line" />
+        </g>
+
+        <!-- 当前车体到已选点位的虚线引导 -->
+        <line
+          v-if="vehPos && selectedPos"
+          :x1="vehPos.x"
+          :y1="vehPos.y"
+          :x2="selectedPos.x"
+          :y2="selectedPos.y"
+          class="aim-line"
+        />
+
+        <!-- 实时车体位置与朝向 -->
+        <g v-if="vehPos" :transform="`translate(${vehPos.x.toFixed(1)}, ${vehPos.y.toFixed(1)})`" class="veh-group">
+          <circle r="15" class="veh-halo" />
+          <g :transform="`rotate(${(-vehYaw).toFixed(1)})`">
+            <polygon points="11,0 -7,-6.5 -4,0 -7,6.5" class="veh-arrow" />
+          </g>
+        </g>
+
+        <!-- 可点击地图点位节点 -->
+        <g
+          v-for="node in screenNodes"
+          :key="node.name"
+          :transform="`translate(${node.x.toFixed(1)}, ${node.y.toFixed(1)})`"
+          class="pt-node"
+          :class="{ on: node.name === selected }"
+          @click="emit('select', node.name)"
+        >
+          <circle r="24" fill="transparent" />
+          <circle v-if="node.name === selected" r="14" class="node-halo" />
+          <circle :r="node.name === selected ? 7.5 : 5.8" class="node-dot" />
+          <g transform="translate(0, -16)">
+            <rect :x="-node.labelW / 2" y="-12" :width="node.labelW" height="20" rx="6" class="node-tag-bg" />
+            <text y="2" class="node-tag-txt">{{ node.name }}</text>
+          </g>
+        </g>
+      </svg>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRobotStore } from '@/stores/robot'
+import { useHmiStore } from '@/hmi/stores/hmi'
+import HmiIcon from '@/hmi/components/HmiIcon.vue'
+
+const props = defineProps<{ selected: string }>()
+const emit = defineEmits<{ select: [string] }>()
+
+const robot = useRobotStore()
+const hmi = useHmiStore()
+const obsCanvas = ref<HTMLCanvasElement | null>(null)
+
+const VW = 640
+const VH = 172
+
+interface WorldPt {
+  x: number
+  y: number
+}
+
+interface RawNode {
+  name: string
+  x: number
+  y: number
+}
+
+function parsePose(s?: string): WorldPt {
+  if (!s) return { x: 0, y: 0 }
+  const parts = String(s).trim().split(/\s+/).map(Number)
+  return { x: Number.isFinite(parts[0]) ? parts[0] : 0, y: Number.isFinite(parts[1]) ? parts[1] : 0 }
+}
+
+const rawNodes = computed<RawNode[]>(() => {
+  const list = robot.map?.data?.Objs?.PathPoint
+  if (!Array.isArray(list)) return []
+  const seen = new Set<string>()
+  const out: RawNode[] = []
+  for (const pp of list) {
+    const name = String(pp?.name || '')
+    if (!name || seen.has(name)) continue
+    seen.add(name)
+    const pt = parsePose(pp.pose)
+    out.push({ name, x: pt.x, y: pt.y })
+  }
+  return out
+})
+
+const nodeMap = computed(() => {
+  const map: Record<string, WorldPt> = {}
+  for (const n of rawNodes.value) map[n.name] = { x: n.x, y: n.y }
+  return map
+})
+
+const rawEdges = computed(() => {
+  const list = robot.map?.data?.Objs?.PathPoint
+  if (!Array.isArray(list)) return []
+  const pts = nodeMap.value
+  const edges: Array<{ a: WorldPt; b: WorldPt; c1?: WorldPt; c2?: WorldPt }> = []
+  const seen = new Set<string>()
+  for (const pp of list) {
+    const from = String(pp?.name || '')
+    const a = pts[from]
+    if (!a) continue
+    if (Array.isArray(pp.connections) && pp.connections.length) {
+      for (const con of pp.connections) {
+        const to = String(con?.name || '')
+        const b = pts[to]
+        if (!b) continue
+        const type = Number(con.type) || 0
+        const key = type === 1 ? `${from}->${to}:1` : [from, to].sort().join('--')
+        if (seen.has(key)) continue
+        seen.add(key)
+        if (type === 1) {
+          const x1 = Number(con.x1) || 0
+          const y1 = Number(con.y1) || 0
+          const x2 = Number(con.x2) || 0
+          const y2 = Number(con.y2) || 0
+          if (x1 || y1 || x2 || y2) {
+            edges.push({ a, b, c1: { x: a.x + x1, y: a.y + y1 }, c2: { x: a.x + x2, y: a.y + y2 } })
+            continue
+          }
+        }
+        edges.push({ a, b })
+      }
+    } else if (pp.vertex) {
+      for (const nb of String(pp.vertex).trim().split(/\s+/)) {
+        const b = pts[nb]
+        if (!b) continue
+        const key = [from, nb].sort().join('--')
+        if (seen.has(key)) continue
+        seen.add(key)
+        edges.push({ a, b })
+      }
+    }
+  }
+  return edges
+})
+
+const viewport = computed(() => {
+  const nodes = rawNodes.value
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  const include = (x: number, y: number) => {
+    if (x < minX) minX = x
+    if (x > maxX) maxX = x
+    if (y < minY) minY = y
+    if (y > maxY) maxY = y
+  }
+  for (const n of nodes) include(n.x, n.y)
+
+  const [rx, ry] = robot.pose
+  const hasPose = robot.connected && Number.isFinite(rx) && Number.isFinite(ry)
+  if (hasPose && nodes.length) {
+    const cx = (minX + maxX) / 2
+    const cy = (minY + maxY) / 2
+    const diag = Math.max(4000, Math.hypot(maxX - minX, maxY - minY))
+    if (Math.hypot(rx - cx, ry - cy) < diag * 2.2) include(rx, ry)
+  } else if (hasPose) {
+    include(rx, ry)
+  }
+
+  if (!Number.isFinite(minX)) {
+    return { cx: 0, cy: 0, scale: 0.04 }
+  }
+  const spanX = Math.max(2400, maxX - minX)
+  const spanY = Math.max(1200, maxY - minY)
+  const padW = VW - 96
+  const padH = VH - 66
+  const scale = Math.min(padW / spanX, padH / spanY)
+  return {
+    cx: (minX + maxX) / 2,
+    cy: (minY + maxY) / 2,
+    scale
+  }
+})
+
+function toScreen(pt: WorldPt): WorldPt {
+  const { cx, cy, scale } = viewport.value
+  return {
+    x: VW / 2 + (pt.x - cx) * scale,
+    y: VH / 2 - (pt.y - cy) * scale + 6
+  }
+}
+
+const screenNodes = computed(() =>
+  rawNodes.value.map((n) => {
+    const p = toScreen(n)
+    const labelW = Math.max(30, n.name.length * 10 + 16)
+    return { name: n.name, x: p.x, y: p.y, labelW }
+  })
+)
+
+const edgePaths = computed(() =>
+  rawEdges.value.map((e) => {
+    const a = toScreen(e.a)
+    const b = toScreen(e.b)
+    if (e.c1 && e.c2) {
+      const c1 = toScreen(e.c1)
+      const c2 = toScreen(e.c2)
+      return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} C ${c1.x.toFixed(1)} ${c1.y.toFixed(1)}, ${c2.x.toFixed(1)} ${c2.y.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`
+    }
+    return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} L ${b.x.toFixed(1)} ${b.y.toFixed(1)}`
+  })
+)
+
+const vehYaw = computed(() => (Number.isFinite(robot.pose[2]) ? robot.pose[2] : 0))
+const vehPos = computed(() => {
+  if (!robot.connected) return null
+  const [x, y] = robot.pose
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null
+  const p = toScreen({ x, y })
+  if (p.x < -20 || p.x > VW + 20 || p.y < -20 || p.y > VH + 20) return null
+  return p
+})
+
+const selectedPos = computed(() => {
+  if (!props.selected) return null
+  const hit = screenNodes.value.find((n) => n.name === props.selected)
+  return hit ? { x: hit.x, y: hit.y } : null
+})
+
+function drawObstacles() {
+  const cv = obsCanvas.value
+  if (!cv) return
+  const ctx = cv.getContext('2d')
+  if (!ctx) return
+  ctx.clearRect(0, 0, cv.width, cv.height)
+  const obs = robot.map?.data?.ObsPoints
+  if (!Array.isArray(obs) || !obs.length) return
+
+  const dark = hmi.settings.theme === 'dark'
+  ctx.fillStyle = dark ? 'rgba(148, 163, 184, 0.36)' : 'rgba(71, 85, 105, 0.30)'
+  const { cx, cy, scale } = viewport.value
+  const sx = cv.width / VW
+  const sy = cv.height / VH
+
+  // 降采样上限防止超大地图绘制耗时
+  const stride = obs.length > 2400 ? Math.ceil(obs.length / 2400) : 1
+  for (let r = 0; r < obs.length; r += stride) {
+    const row = obs[r]
+    if (!Array.isArray(row) || row.length < 2) continue
+    const wx = row[0]
+    const px = (VW / 2 + (wx - cx) * scale) * sx
+    if (px < -4 || px > cv.width + 4) continue
+    for (let i = 1; i < row.length; i++) {
+      const py = (VH / 2 - (row[i] - cy) * scale + 6) * sy
+      if (py >= -4 && py <= cv.height + 4) {
+        ctx.fillRect(px, py, 2.2, 2.2)
+      }
+    }
+  }
+}
+
+onMounted(drawObstacles)
+watch([() => robot.map?.data, viewport, () => hmi.settings.theme], drawObstacles)
+</script>
+
+<style scoped>
+.minimap {
+  border-radius: 16px;
+  border: 1px solid var(--hmi-line);
+  background: var(--hmi-surface-inset);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.map-head {
+  padding: 8px 14px;
+  background: var(--hmi-surface-2);
+  border-bottom: 1px solid var(--hmi-line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.map-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  color: var(--hmi-text-2);
+}
+
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--hmi-muted);
+}
+
+.leg {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.dot.veh { background: var(--hmi-ok); }
+.dot.sel { background: var(--hmi-accent); }
+
+.tip {
+  opacity: 0.85;
+}
+
+.viewport {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 640 / 172;
+  max-height: 162px;
+}
+
+.obs-layer,
+.vec-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.grid-line {
+  stroke: var(--hmi-line);
+}
+
+.edge-line {
+  fill: none;
+  stroke: var(--hmi-accent);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  opacity: 0.42;
+}
+
+.aim-line {
+  stroke: var(--hmi-accent-2, var(--hmi-accent));
+  stroke-width: 2;
+  stroke-dasharray: 5 5;
+  opacity: 0.82;
+}
+
+.veh-halo {
+  fill: var(--hmi-ok);
+  opacity: 0.22;
+}
+
+.veh-arrow {
+  fill: var(--hmi-ok);
+  stroke: var(--hmi-surface-2);
+  stroke-width: 1.4;
+}
+
+.pt-node {
+  cursor: pointer;
+}
+
+.node-halo {
+  fill: var(--hmi-accent);
+  opacity: 0.24;
+}
+
+.node-dot {
+  fill: var(--hmi-surface-2);
+  stroke: var(--hmi-accent);
+  stroke-width: 2.6;
+  transition: r 120ms ease;
+}
+
+.pt-node.on .node-dot {
+  fill: var(--hmi-accent);
+  stroke: #ffffff;
+  stroke-width: 2.2;
+}
+
+.node-tag-bg {
+  fill: var(--hmi-surface-2);
+  stroke: var(--hmi-line-strong);
+  stroke-width: 1;
+}
+
+.node-tag-txt {
+  font-size: 12px;
+  font-weight: 800;
+  text-anchor: middle;
+  fill: var(--hmi-text);
+  font-family: 'JetBrains Mono', Consolas, monospace;
+}
+
+.pt-node.on .node-tag-bg {
+  fill: var(--hmi-accent);
+  stroke: transparent;
+}
+
+.pt-node.on .node-tag-txt {
+  fill: var(--hmi-accent-text);
+}
+</style>

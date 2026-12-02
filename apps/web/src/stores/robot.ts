@@ -2,6 +2,9 @@ import { defineStore } from 'pinia'
 import { RobotWs } from '@/api/ws'
 import { getState, getMap, getParamsInfo } from '@/api/http'
 import { config } from '@/config'
+import { VALID_TRUCK_STATES, type TruckState } from '@/utils/truckState'
+
+export type { TruckState }
 
 export interface Point {
   x: number
@@ -54,6 +57,7 @@ export const useRobotStore = defineStore('robot', {
     safe: true,
     motor: false,
     alarm: 'normal',
+    truckState: '' as TruckState,
     currentRoutes: {} as Record<string, any>,
     routesKnown: false,
     forkInfo: {} as Record<string, any>,
@@ -67,7 +71,8 @@ export const useRobotStore = defineStore('robot', {
     robotSize: { width: 0, length: 0, length_front: 0, length_rear: 0 } as RobotSize,
     map: { name: '', data: null as any },
     paramsInfo: {} as Record<string, Record<string, any>>,
-    lastUpdate: 0
+    lastUpdate: 0,
+    lastLowUpdate: 0
   }),
 
   actions: {
@@ -121,6 +126,16 @@ export const useRobotStore = defineStore('robot', {
       if (msg.safe !== undefined) this.safe = !!msg.safe
       if (msg.motor !== undefined) this.motor = !!msg.motor
       if (msg.alarm !== undefined) this.alarm = msg.alarm
+      if (msg.truck_state !== undefined) {
+        const raw = typeof msg.truck_state === 'string' ? msg.truck_state : ''
+        this.truckState = (VALID_TRUCK_STATES.has(raw as TruckState) ? raw : '') as TruckState
+      } else if (msg.type === 'low' || msg.alarm !== undefined) {
+        // 老版本车端全量低频帧/state 不带 truck_state 时显式清零，避免残留历史方向
+        this.truckState = ''
+      }
+      if (msg.type === 'low' || msg.alarm !== undefined) {
+        this.lastLowUpdate = Date.now()
+      }
       if (msg.current_routes !== undefined) {
         this.currentRoutes = msg.current_routes
         const routes = msg.current_routes?.routes
@@ -164,6 +179,7 @@ export const useRobotStore = defineStore('robot', {
         wsClient = null
       }
       this.connected = false
+      this.truckState = ''
     },
 
     async loadInitial() {

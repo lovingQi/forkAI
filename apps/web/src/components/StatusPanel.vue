@@ -52,6 +52,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRobotStore } from '@/stores/robot'
+import { stuckAlarmLabel } from '@/utils/truckState'
 
 const store = useRobotStore()
 const hasFork = computed(() => store.forkInfo && Object.keys(store.forkInfo).length > 0)
@@ -63,7 +64,7 @@ const alarmText = computed(() => {
     case 'lost':
       return '定位丢失'
     case 'stuck':
-      return '受困'
+      return stuckAlarmLabel(store.truckState)
     case 'normal':
       return '正常'
     default:

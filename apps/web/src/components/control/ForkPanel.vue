@@ -2,10 +2,23 @@
   <section class="fork forkai-fork-panel">
     <h3>货叉</h3>
     <div class="axis">
-      <header>
-        <span>升降</span>
-        <strong class="val">{{ height }} mm</strong>
-      </header>
+      <div class="lift-top">
+        <div class="lift-meta">
+          <header>
+            <span>升降</span>
+            <strong class="val">{{ height }} mm</strong>
+          </header>
+          <span class="hmi-range-note">行程 {{ liftMin }} – {{ liftMax }} mm</span>
+        </div>
+        <HmiForkGauge
+          class="hmi-only-gauge"
+          :height="height"
+          :min="liftMin"
+          :max="liftMax"
+          :target="liftTarget"
+          mode="detail"
+        />
+      </div>
       <div class="ops">
         <el-button :disabled="disabled" @click="step('lift', liftStep)">升 {{ liftStep }}</el-button>
         <el-button :disabled="disabled" @click="step('lift', -liftStep)">降 {{ liftStep }}</el-button>
@@ -34,6 +47,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { consoleErrorMessage, consoleFork } from '@/api/console'
 import { useConsoleStore } from '@/stores/console'
 import { useRobotStore } from '@/stores/robot'
+import HmiForkGauge from '@/hmi/components/HmiForkGauge.vue'
 
 const props = defineProps<{ disabled?: boolean }>()
 const robot = useRobotStore()
@@ -113,6 +127,10 @@ function go(axis: 'lift' | 'extend', pos: number) {
   gap: 8px;
   align-items: center;
 }
+.hmi-only-gauge,
+.hmi-range-note {
+  display: none;
+}
 </style>
 
 <style>
@@ -122,6 +140,26 @@ html[data-hmi-theme] .forkai-fork-panel {
   background: var(--hmi-surface-2);
   border: 1px solid var(--hmi-line);
   box-shadow: var(--hmi-chamfer);
+}
+html[data-hmi-theme] .forkai-fork-panel .lift-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+html[data-hmi-theme] .forkai-fork-panel .lift-meta {
+  flex: 1;
+  min-width: 0;
+}
+html[data-hmi-theme] .forkai-fork-panel .hmi-only-gauge {
+  display: inline-flex;
+}
+html[data-hmi-theme] .forkai-fork-panel .hmi-range-note {
+  display: block;
+  font-size: 13px;
+  color: var(--hmi-muted);
+  font-variant-numeric: tabular-nums;
 }
 html[data-hmi-theme] .forkai-fork-panel h3 {
   margin: 0 0 10px;

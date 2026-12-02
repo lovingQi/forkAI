@@ -46,8 +46,22 @@ function loadParams() {
 }
 loadParams()
 
+const TRUCK_STATES = new Set(['none', 'front', 'back', 'left', 'right', 'side', 'estop'])
+
 function alarmOf() {
-  if (!state.motor) return 'estop'
+  if (!state.motor || state.truck_state === 'estop') return 'estop'
+  if (state.alarm === 'lost') return 'lost'
+  if (state.alarm === 'normal') {
+    if (
+      state.truck_state === 'front' ||
+      state.truck_state === 'back' ||
+      state.truck_state === 'left' ||
+      state.truck_state === 'right' ||
+      state.truck_state === 'side'
+    ) {
+      return 'stuck'
+    }
+  }
   return state.alarm
 }
 
@@ -137,6 +151,8 @@ const state = {
   safe: true,
   motor: true,
   alarm: 'normal', // normal | estop | lost | stuck
+  truck_state: 'none', // none | front | back | left | right | side | estop
+  omitTruckState: false,
   // 与仿真地图 PathPoint p1 同坐标系（mm）；无地图时仍可用该演示位姿
   // pose[2] 为度（对齐真车 /api/state pose.th）
   pose: [-11696, -624, 90],
@@ -709,6 +725,7 @@ function lowPayload() {
     safe: state.safe,
     motor: state.motor,
     alarm: alarmOf(),
+    ...(state.omitTruckState ? {} : { truck_state: state.truck_state }),
     // 注意：真车 /api/state 无 speed 字段
     current_routes: currentRoutes,
     fork_info: forkInfo(),
@@ -820,7 +837,10 @@ function handleControl(action, payload) {
     case 'motor':
       state.motor = !(p.flag === false || p.flag === 0)
       if (!state.motor) state.alarm = 'estop'
-      else if (state.alarm === 'estop') state.alarm = 'normal'
+      else {
+        if (state.alarm === 'estop') state.alarm = 'normal'
+        if (state.truck_state === 'estop') state.truck_state = 'none'
+      }
       break
     case 'safe':
       state.safe = !(p.flag === false || p.flag === 0)
@@ -938,17 +958,31 @@ const server = http.createServer((req, res) => {
         /* ignore */
       }
       if (p.battery !== undefined) state.battery = Number(p.battery)
-      if (p.alarm !== undefined) state.alarm = String(p.alarm)
+      if (p.alarm !== undefined) {
+        state.alarm = String(p.alarm)
+        if (state.alarm === 'normal' && p.truck_state === undefined) {
+          state.truck_state = 'none'
+          state.omitTruckState = false
+        }
+      }
+      if (p.truck_state !== undefined) {
+        const ts = String(p.truck_state)
+        state.truck_state = TRUCK_STATES.has(ts) ? ts : 'none'
+      }
+      if (p.omitTruckState !== undefined) state.omitTruckState = !!p.omitTruckState
       if (p.charing !== undefined) state.charing = !!p.charing
       if (p.motor !== undefined) state.motor = !!p.motor
       if (p.omitForkDis !== undefined) state.omitForkDis = !!p.omitForkDis
       if (p.fork_cur_dis !== undefined) state.fork_cur_dis = Number(p.fork_cur_dis)
       if (p.fork_height !== undefined) state.fork_height = Number(p.fork_height)
-      console.log(`【mock车】debug/state battery=${state.battery} alarm=${state.alarm} charing=${state.charing}`)
+      console.log(
+        `【mock车】debug/state battery=${state.battery} alarm=${alarmOf()} truck_state=${state.truck_state} charing=${state.charing}`
+      )
       sendJson(res, 200, {
         succeed: true,
         battery: state.battery,
-        alarm: state.alarm,
+        alarm: alarmOf(),
+        truck_state: state.truck_state,
         charing: state.charing
       })
     })

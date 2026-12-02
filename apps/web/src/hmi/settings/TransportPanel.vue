@@ -10,7 +10,7 @@
 
     <div class="picker-box hmi-panel">
       <h3>选择待机点位</h3>
-      <HmiPointPicker v-model="point" />
+      <HmiPointPicker v-model="point" default-map-open />
     </div>
 
     <div class="foot">

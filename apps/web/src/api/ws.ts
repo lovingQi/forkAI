@@ -74,10 +74,24 @@ class WsChannel {
 export class RobotWs {
   private high: WsChannel
   private low: WsChannel
+  private highConnected = false
+  private lowConnected = false
+  private onStatus?: StatusHandler
 
   constructor(onMessage: MessageHandler, onStatus?: StatusHandler, wsBase = config.wsBase) {
-    this.high = new WsChannel(`${wsBase}/high`, onMessage, onStatus)
-    this.low = new WsChannel(`${wsBase}/low`, onMessage)
+    this.onStatus = onStatus
+    this.high = new WsChannel(`${wsBase}/high`, onMessage, (ok) => {
+      this.highConnected = ok
+      this.emitStatus()
+    })
+    this.low = new WsChannel(`${wsBase}/low`, onMessage, (ok) => {
+      this.lowConnected = ok
+      this.emitStatus()
+    })
+  }
+
+  private emitStatus() {
+    this.onStatus?.(this.highConnected && this.lowConnected)
   }
 
   connect() {
@@ -86,6 +100,8 @@ export class RobotWs {
   }
 
   close() {
+    this.highConnected = false
+    this.lowConnected = false
     this.high.close()
     this.low.close()
   }

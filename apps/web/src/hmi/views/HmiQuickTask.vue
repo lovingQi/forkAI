@@ -34,6 +34,7 @@
           <HmiPointPicker
             v-if="draft.template === 'goto' || draft.template === 'pallet'"
             v-model="draft.point"
+            default-map-open
           />
 
           <div v-else-if="draft.template === 'fork'" class="num-panel">
@@ -350,7 +351,7 @@ async function run() {
 .config-col {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
   min-height: 0;
 }
 
@@ -360,14 +361,14 @@ async function run() {
   overflow: auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 .block {
-  padding: 20px 22px;
+  padding: 15px 18px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 .block-head {

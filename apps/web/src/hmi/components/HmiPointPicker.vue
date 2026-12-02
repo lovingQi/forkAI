@@ -1,32 +1,64 @@
 <template>
-  <div class="points">
-    <button
-      v-for="name in names"
-      :key="name"
-      type="button"
-      class="pt-btn"
-      :class="{ on: name === modelValue }"
-      @click="emit('update:modelValue', name)"
-    >
-      <HmiIcon name="pin" :size="18" class="pt-ico" />
-      <span class="pt-name">{{ name }}</span>
-      <HmiIcon v-if="name === modelValue" name="check" :size="16" class="pt-chk" />
-    </button>
-    <div v-if="!names.length" class="empty">
-      <HmiIcon name="map" :size="24" />
-      <span>当前地图没有可选点位</span>
+  <div class="picker">
+    <div class="points">
+      <button
+        v-for="name in names"
+        :key="name"
+        type="button"
+        class="pt-btn"
+        :class="{ on: name === modelValue }"
+        @click="emit('update:modelValue', name)"
+      >
+        <HmiIcon name="pin" :size="18" class="pt-ico" />
+        <span class="pt-name">{{ name }}</span>
+        <HmiIcon v-if="name === modelValue" name="check" :size="16" class="pt-chk" />
+      </button>
+
+      <button
+        v-if="names.length && !hideMapToggle"
+        type="button"
+        class="map-toggle"
+        :class="{ active: mapOpen }"
+        @click="mapOpen = !mapOpen"
+      >
+        <HmiIcon name="map" :size="18" />
+        <span>{{ mapOpen ? '收起地图' : '地图选点' }}</span>
+      </button>
+
+      <div v-if="!names.length" class="empty">
+        <HmiIcon name="map" :size="24" />
+        <span>当前地图没有可选点位</span>
+      </div>
     </div>
+
+    <HmiMiniMap
+      v-if="names.length && mapOpen"
+      :selected="modelValue"
+      @select="emit('update:modelValue', $event)"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRobotStore } from '@/stores/robot'
 import HmiIcon from '@/hmi/components/HmiIcon.vue'
+import HmiMiniMap from '@/hmi/components/HmiMiniMap.vue'
 
-defineProps<{ modelValue: string }>()
+const props = withDefaults(
+  defineProps<{
+    modelValue: string
+    defaultMapOpen?: boolean
+    hideMapToggle?: boolean
+  }>(),
+  {
+    defaultMapOpen: false,
+    hideMapToggle: false
+  }
+)
 const emit = defineEmits<{ 'update:modelValue': [string] }>()
 const robot = useRobotStore()
+const mapOpen = ref(props.defaultMapOpen)
 
 const names = computed(() => {
   const list = robot.map?.data?.Objs?.PathPoint
@@ -36,9 +68,15 @@ const names = computed(() => {
 </script>
 
 <style scoped>
+.picker {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 .points {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(138px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(134px, 1fr));
   gap: 10px;
 }
 
@@ -63,7 +101,8 @@ const names = computed(() => {
     background-color 140ms ease;
 }
 
-.pt-btn:active {
+.pt-btn:active,
+.map-toggle:active {
   transform: scale(0.96);
 }
 
@@ -89,6 +128,30 @@ const names = computed(() => {
 .pt-btn.on .pt-ico,
 .pt-btn.on .pt-chk {
   color: currentColor;
+}
+
+.map-toggle {
+  min-height: 64px;
+  padding: 0 14px;
+  border-radius: 16px;
+  border: 1px dashed var(--hmi-accent-border);
+  background: var(--hmi-accent-soft);
+  color: var(--hmi-accent);
+  font-size: 16px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  transition: transform 90ms ease, background-color 140ms ease;
+}
+
+.map-toggle.active {
+  border-style: solid;
+  background: var(--hmi-surface-1);
+  border-color: var(--hmi-line-strong);
+  color: var(--hmi-text-2);
 }
 
 .empty {
