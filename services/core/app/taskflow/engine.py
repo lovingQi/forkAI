@@ -15,6 +15,7 @@
 import asyncio
 import time
 
+from ..faults import describe_code, extract_faults
 from ..jarvis.routes_builder import build_route
 from ..jarvis.station_names import resolve_station_fields
 from ..speak import render
@@ -80,6 +81,13 @@ class _Redispatch(Exception):
     重发是当前最安全的恢复语义（各 route 任务幂等可重入）。"""
 
 
+class _EstopAbort(Exception):
+    """检测到物理/车端急停：立即终止整条任务流，禁止沿 fail 边继续推进后续动作节点。"""
+
+
+_PALLET_LOAD_ACTIVE_CODES = ("ERROR0702", "ERROR0703", "ERROR0704")
+
+
 class FlowEngine:
     def __init__(self, cfg: dict, store, jarvis, bus, tracer=None, history=None):
         self._cfg = cfg
@@ -102,25 +110,54 @@ class FlowEngine:
         self._status = "idle"
         self._flow = None
         self._node_states: dict = {}
+        self._node_failures: dict[str, dict] = {}
+        self._last_failure: dict | None = None
+        self._last_failure_acked: bool = False
         self._current_unit = None  # 当前单元 key（节点 id 或 g{i}）
         self._current_node_id = None
+        self._proceeded_node_id = None  # 操作员主动 proceed 结束 wait(-1) 时，车端 stop 产生的 INTERRUPT 视为正常完成
         self._task: asyncio.Task | None = None
         self._pause_flag = False
         self._pause_gen = 0  # pause 代数：每次 pause 递增，用于检测"执行期间被打断"
         self._resume_event = asyncio.Event()
         self._shutting_down = False
+        self._estop_aborting = False
+        self._estop_abort_detail = ""
 
     # ---- 对外状态 ----
     def is_busy(self) -> bool:
         return self._status in ("running", "paused")
 
+    def last_failure(self) -> dict | None:
+        return dict(self._last_failure) if isinstance(self._last_failure, dict) else None
+
+    def is_failure_acked(self) -> bool:
+        return bool(self._last_failure_acked)
+
     def status(self) -> dict:
         return {
             "flowId": (self._flow or {}).get("id"),
+            "flowName": (self._flow or {}).get("name") or "",
             "flowStatus": self._status,
             "currentNodeId": self._current_node_id,
             "nodeStates": dict(self._node_states),
+            "lastFailure": self.last_failure(),
+            "failureAcked": self._last_failure_acked,
         }
+
+    def ack_failure(self) -> bool:
+        """操作员确认已知晓最近一次任务失败（关闭留屏弹窗；保留 lastFailure 供语音问询与诊断查看）。"""
+        self._last_failure_acked = True
+        if self._last_failure is None:
+            return False
+        self._bus.broadcast(
+            "flow_failure_acked",
+            {
+                "flowId": (self._flow or {}).get("id"),
+                "occurredAt": self._last_failure.get("occurredAt"),
+            },
+        )
+        return True
 
     def _tr(self, cat, msg, status="info", data=None, dur_ms=None) -> None:
         if self._tracer is None:
@@ -165,16 +202,43 @@ class FlowEngine:
             return ""
         return node_step(node)["label"]
 
+    def _record_node_failure(
+        self,
+        node: dict | None,
+        code: str,
+        detail: str = "",
+        source: str = "forkai",
+        ts: str = "",
+        level: int | None = None,
+    ) -> dict:
+        info = describe_code(code, detail=detail, source=source, ts=ts, level=level)
+        nid = (node or {}).get("id")
+        label = self._node_label(nid) if nid else ""
+        rec = {
+            **info,
+            "flowId": (self._flow or {}).get("id") or "",
+            "flowName": (self._flow or {}).get("name") or "",
+            "nodeId": nid,
+            "nodeLabel": label,
+            "occurredAt": int(time.time() * 1000),
+        }
+        if nid:
+            self._node_failures[nid] = rec
+        return rec
+
     def _emit(self, node_id=None, node_status=None) -> None:
-        self._bus.broadcast(
-            "flow_event",
-            {
-                "flowId": (self._flow or {}).get("id"),
-                "nodeId": node_id,
-                "nodeStatus": node_status,
-                "flowStatus": self._status,
-            },
-        )
+        payload = {
+            "flowId": (self._flow or {}).get("id"),
+            "flowName": (self._flow or {}).get("name") or "",
+            "nodeId": node_id,
+            "nodeStatus": node_status,
+            "flowStatus": self._status,
+        }
+        if node_id and node_status == "failed" and node_id in self._node_failures:
+            payload["failure"] = self._node_failures[node_id]
+        elif self._status == "failed" and self._last_failure:
+            payload["failure"] = self._last_failure
+        self._bus.broadcast("flow_event", payload)
         if self._tracer is not None and self._trace_id and self._status in _FLOW_TO_MISSION:
             mapped = {
                 nid: _NODE_TO_STEP.get(st, st) for nid, st in self._node_states.items()
@@ -188,11 +252,31 @@ class FlowEngine:
 
     def _set_flow_status(self, status: str) -> None:
         self._status = status
+        if status == "failed":
+            if self._last_failure is None:
+                failed_ids = [nid for nid, st in self._node_states.items() if st == "failed"]
+                picked = None
+                for nid in reversed(failed_ids):
+                    if nid in self._node_failures:
+                        picked = self._node_failures[nid]
+                        break
+                if picked is None:
+                    nid = failed_ids[-1] if failed_ids else None
+                    node = next((n for n in (self._flow or {}).get("nodes") or [] if n.get("id") == nid), None)
+                    picked = self._record_node_failure(node, "FORKAI_ENGINE_ERROR", "任务步骤执行失败")
+                self._last_failure = picked
+            self._last_failure_acked = False
+        elif status in ("succeeded", "cancelled", "running"):
+            if status == "running":
+                self._last_failure = None
+                self._last_failure_acked = False
         self._emit()
         if status == "succeeded":
             self._tr("TASK", "任务流完成", "ok")
         elif status == "failed":
-            self._tr("TASK", "任务流失败", "fail")
+            f = self._last_failure or {}
+            brief = f"[{f.get('code')}] {f.get('title')}" if f.get("code") else ""
+            self._tr("TASK", f"任务流失败 {brief}".strip(), "fail", data=f or None)
         elif status == "cancelled":
             self._tr("TASK", "任务流已取消", "warn")
         if status in ("succeeded", "failed", "cancelled"):
@@ -204,17 +288,23 @@ class FlowEngine:
     def _record_history(self, status: str) -> None:
         if self._history is None or not self._flow:
             return
-        failed = next((nid for nid, st in self._node_states.items() if st == "failed"), None)
+        failed = (self._last_failure or {}).get("nodeId") if status == "failed" else None
+        if failed is None and status == "failed":
+            failed_ids = [nid for nid, st in self._node_states.items() if st == "failed"]
+            failed = failed_ids[-1] if failed_ids else None
+        record = {
+            "flowId": self._flow.get("id"),
+            "flowName": self._flow.get("name") or "",
+            "source": self._flow_source,
+            "startedTs": self._started_ts,
+            "endedTs": int(time.time() * 1000),
+            "status": status,
+            "failedNodeId": failed,
+        }
+        if status == "failed" and self._last_failure:
+            record["failure"] = self._last_failure
         try:
-            self._history.append({
-                "flowId": self._flow.get("id"),
-                "flowName": self._flow.get("name") or "",
-                "source": self._flow_source,
-                "startedTs": self._started_ts,
-                "endedTs": int(time.time() * 1000),
-                "status": status,
-                "failedNodeId": failed,
-            })
+            self._history.append(record)
         except Exception:
             pass
 
@@ -227,7 +317,9 @@ class FlowEngine:
         elif state == "succeeded":
             self._tr("TASK", f"节点 {nid} {label} 完成", "ok")
         elif state == "failed":
-            self._tr("TASK", f"节点 {nid} {label} 失败", "fail")
+            f = self._node_failures.get(nid)
+            suffix = f" [{f['code']}] {f['title']}" if f else ""
+            self._tr("TASK", f"节点 {nid} {label} 失败{suffix}", "fail", data=f)
         elif state == "paused":
             self._tr("TASK", f"节点 {nid} {label} 暂停", "warn")
         self._save_snapshot()
@@ -327,9 +419,15 @@ class FlowEngine:
         self._flow_source = meta.get("source") or "backend"
         self._started_ts = int(time.time() * 1000)
         self._node_states = {n["id"]: "pending" for n in flow["nodes"]}
+        self._node_failures = {}
+        self._last_failure = None
+        self._last_failure_acked = False
         self._current_unit = None
         self._current_node_id = None
+        self._proceeded_node_id = None
         self._pause_flag = False
+        self._estop_aborting = False
+        self._estop_abort_detail = ""
         self._resume_event.clear()
         try:
             if self._tracer is not None:
@@ -385,11 +483,31 @@ class FlowEngine:
         )
         if not node or node.get("type") != "wait":
             return False
+        self._proceeded_node_id = self._current_node_id
         try:
             await self._jarvis.control("stop")
         except Exception:
+            self._proceeded_node_id = None
             return False
         self._tr("TASK", f"节点 {self._current_node_id} 等待结束（操作员继续）", "ok")
+        return True
+
+    async def abort_on_estop(self, detail: str = "任务执行期间检测到急停触发，已中止任务流") -> bool:
+        """物理/车端急停最高优先中止：立即停机、禁止沿 fail 边推进、以 FORKAI_ESTOP_ABORT 落盘失败供留屏展示。"""
+        if not self.is_busy():
+            return False
+        self._estop_aborting = True
+        self._estop_abort_detail = detail
+        try:
+            await self._jarvis.control("stop")
+        except Exception:
+            pass
+        if self._task:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
         return True
 
     async def cancel(self) -> bool:
@@ -411,6 +529,23 @@ class FlowEngine:
         # 进程退出 ≠ 用户取消：保留 running/paused 快照供下次启动恢复
         self._shutting_down = True
         await self.cancel()
+
+    def _finalize_estop_abort(self, flow: dict, detail: str = "") -> None:
+        cur_id = self._current_node_id
+        cur_node = next((n for n in flow["nodes"] if n.get("id") == cur_id), None)
+        picked = self._node_failures.get(cur_id) if cur_id else None
+        if picked is None:
+            picked = self._record_node_failure(
+                cur_node, "FORKAI_ESTOP_ABORT", detail or "任务执行期间车端触发急停"
+            )
+        if cur_id and self._node_states.get(cur_id) != "failed":
+            self._node_states[cur_id] = "failed"
+        for n in flow["nodes"]:
+            nid = n["id"]
+            if nid != cur_id and self._node_states.get(nid) in ("pending", "running", "paused"):
+                self._node_states[nid] = "skipped"
+        self._last_failure = picked
+        self._set_flow_status("failed")
 
     # ---- 主循环 ----
     async def _run(self, start_unit: str | None = None) -> None:
@@ -451,7 +586,14 @@ class FlowEngine:
                         break
                 unit = nxt
             self._set_flow_status(final)
+        except _EstopAbort as e:
+            self._estop_aborting = False
+            self._finalize_estop_abort(flow, str(e) or self._estop_abort_detail)
         except asyncio.CancelledError:
+            if self._estop_aborting:
+                self._estop_aborting = False
+                self._finalize_estop_abort(flow, self._estop_abort_detail)
+                return
             if self._shutting_down:
                 # 进程退出：不标 cancelled、保留快照（状态停留 running/paused）
                 self._save_snapshot()
@@ -463,6 +605,10 @@ class FlowEngine:
             raise
         except Exception as e:
             print(f"[forkai-core] flow engine 异常: {e}")
+            cur_node = next((n for n in flow["nodes"] if n.get("id") == self._current_node_id), None)
+            self._last_failure = self._record_node_failure(
+                cur_node, "FORKAI_ENGINE_ERROR", str(e) or "未知执行异常"
+            )
             self._set_flow_status("failed")
         finally:
             self._current_unit = None
@@ -485,6 +631,7 @@ class FlowEngine:
             if self._pause_flag:
                 await self._wait_paused()
             self._current_node_id = nid
+            self._proceeded_node_id = None
             self._set_node_state(nid, "running")
             # 记录本次执行的起始 pause 代数：执行期间若发生过 pause（代数变化），
             # 即使 _execute_node_once 正常返回也必须重发（车端 route 已被 stop 中止）
@@ -516,7 +663,7 @@ class FlowEngine:
     async def _execute_node_once(self, node: dict) -> bool:
         ntype, params = node["type"], dict(node.get("params") or {})
         if ntype == "drive":
-            return await self._exec_drive(params)
+            return await self._exec_drive(node, params)
         if ntype in ("follow_back", "auto_drive"):
             params = resolve_station_fields(params, await self._jarvis.path_point_names())
         goal_pose = None
@@ -524,16 +671,52 @@ class FlowEngine:
             poses = await self._jarvis.path_point_poses()
             goal_pose = poses.get(params.get("goal_name"))
             if poses and goal_pose is None:
-                self._tr("ACT", f"auto_drive 目标点不在地图中: {params.get('goal_name')}", "fail")
+                goal_name = params.get("goal_name")
+                self._tr("ACT", f"auto_drive 目标点不在地图中: {goal_name}", "fail")
+                self._record_node_failure(
+                    node, "FORKAI_POINT_MISSING", f"地图中不存在目标点：{goal_name}"
+                )
                 return False
         route = build_route(ntype, params)
         route_name = route["name"]
+        # 下发前采样基线（朝向 + 车端 task_error/last_route_result 序号），
+        # 避免瞬时失败在 start_route 后立刻写入时被误当成历史旧错
+        base_th = None
+        base_sampled = False
+        base_task_err_seq = None
+        base_task_err_sig = ("", "")
+        base_route_seq = None
+        base_active_codes: set[str] = set()
+        try:
+            st0 = await self._jarvis.get_state()
+            if isinstance(st0, dict) and st0.get("alarm") == "estop":
+                self._record_node_failure(node, "FORKAI_ESTOP_ABORT", "车端处于急停状态，禁止下发任务")
+                raise _EstopAbort("车端处于急停状态，禁止下发任务")
+            base_sampled = True
+            base_th = _pose_th(st0)
+            f0 = extract_faults(st0)
+            if f0["known"]:
+                te0 = f0["task_error"]
+                base_task_err_seq = int(te0.get("seq") or 0) if te0 else 0
+                base_task_err_sig = (
+                    (str(te0.get("code") or ""), str(te0.get("ts") or "")) if te0 else ("", "")
+                )
+                lr0 = f0["last_route_result"]
+                base_route_seq = int(lr0.get("seq") or 0) if lr0 else 0
+                base_active_codes = {str(x.get("code") or "") for x in f0["active"]}
+        except _EstopAbort:
+            raise
+        except Exception:
+            pass
         # 节点下发重试 3 次（间隔 1s）仍失败才判 failed（步骤49 断网续跑）
         dispatched = False
+        last_dispatch_err = ""
         for attempt in range(3):
             t0 = time.perf_counter()
             try:
-                await self._jarvis.start_route(route)
+                res = await self._jarvis.start_route(route)
+                if isinstance(res, dict) and res.get("succeed") is False:
+                    raise RuntimeError(str(res.get("error") or "车端拒绝下发路线"))
                 dispatched = True
                 self._tr(
                     "ACT",
@@ -544,6 +727,7 @@ class FlowEngine:
                 )
                 break
             except Exception as e:
+                last_dispatch_err = str(e) or "车端不可达"
                 self._tr(
                     "ACT",
                     f"start_route {ntype} 失败(第{attempt + 1}次)",
@@ -556,6 +740,9 @@ class FlowEngine:
                     raise _Paused()
                 await asyncio.sleep(1)
         if not dispatched:
+            self._record_node_failure(
+                node, "FORKAI_DISPATCH_FAILED", f"下发 {ntype} 连续 3 次失败：{last_dispatch_err}"
+            )
             return False
         # start_route 的 await 期间可能发生了 pause（HTTP 请求不检查 flag）：
         # 若 pause 已生效（车端已 stop、route 被中止），抛 _Paused 让 _run_node 重发
@@ -569,19 +756,19 @@ class FlowEngine:
         deadline = asyncio.get_running_loop().time() + timeout_s
         # 启动宽限：jarvis Start 为异步入队，route 名出现在 state 前需要一小段时间
         start_grace_deadline = asyncio.get_running_loop().time() + min(10.0, timeout_s)
-        # head 判定基准：下发时刻的朝向
+        # head 判定基准：下发时刻的朝向；faults 基线：下发前序号
         ctx = {
             "seen_running": False,
-            "start_th": None,
+            "start_th": base_th,
             "grace_deadline": start_grace_deadline,
             "goal_pose": goal_pose,
             "t0": asyncio.get_running_loop().time(),
+            "base_sampled": base_sampled,
+            "base_task_err_seq": base_task_err_seq,
+            "base_task_err_sig": base_task_err_sig,
+            "base_route_seq": base_route_seq,
+            "base_active_codes": base_active_codes,
         }
-        try:
-            st0 = await self._jarvis.get_state()
-            ctx["start_th"] = _pose_th(st0)
-        except Exception:
-            pass
         poll_failures = 0
         lost_announced = False
         last_lost_broadcast = 0.0
@@ -614,19 +801,45 @@ class FlowEngine:
                     lost_announced = True
                 if poll_failures >= 10:
                     # 连续失败 ≈5s 才判节点 failed
+                    self._record_node_failure(
+                        node, "FORKAI_JARVIS_OFFLINE", "连续 5 秒无法读取车端状态"
+                    )
                     return False
                 continue
+            # 急停最高优先阻断（先于低电量与任何完成判定）：绝不允许急停期间判成功或沿 fail 边推进
+            if isinstance(state, dict) and state.get("alarm") == "estop":
+                new_te = self._detect_new_task_error(state, ctx)
+                self._record_vehicle_or_route_failure(node, state, new_te, None, ctx)
+                raise _EstopAbort("任务执行期间车端触发急停")
             # 低电量检查（步骤39）：先于完成判定
             battery = state.get("battery")
             if isinstance(battery, (int, float)) and battery < self._low_battery_pct:
                 await self._low_battery_pause(battery)
                 raise _Paused()
             verdict = self._judge_node(state, node, route_name, ctx)
+            if ctx.get("estop_abort"):
+                raise _EstopAbort("任务执行期间车端触发急停")
             if verdict is not None:
                 return verdict
             now = asyncio.get_running_loop().time()
             if not ctx["seen_running"] and now > start_grace_deadline:
-                # 超过启动宽限仍未见 route 运行 → 判 failed（如下发被吞/参数非法）
+                # 超过启动宽限仍未见 route 运行 → 判 failed（优先采用车端新报 task_error）
+                te = self._detect_new_task_error(state, ctx)
+                if te:
+                    self._record_node_failure(
+                        node,
+                        str(te.get("code") or ""),
+                        str(te.get("detail") or ""),
+                        source="task",
+                        ts=str(te.get("ts") or ""),
+                        level=te.get("level"),
+                    )
+                elif state.get("alarm") == "estop":
+                    self._record_node_failure(node, "FORKAI_ESTOP_ABORT", "车端处于急停状态，无法启动任务")
+                else:
+                    self._record_node_failure(
+                        node, "FORKAI_START_TIMEOUT", f"下发 {ntype} 后 10 秒内车端未启动执行"
+                    )
                 return False
             if now > deadline:
                 # 节点超时 → failed（停车防止裸奔）
@@ -634,7 +847,92 @@ class FlowEngine:
                     await self._jarvis.control("stop")
                 except Exception:
                     pass
+                te = self._detect_new_task_error(state, ctx)
+                if te:
+                    self._record_node_failure(
+                        node,
+                        str(te.get("code") or ""),
+                        str(te.get("detail") or ""),
+                        source="task",
+                        ts=str(te.get("ts") or ""),
+                        level=te.get("level"),
+                    )
+                elif state.get("alarm") == "estop":
+                    self._record_node_failure(node, "FORKAI_ESTOP_ABORT", "任务执行超时期间触发急停")
+                else:
+                    self._record_node_failure(
+                        node,
+                        "FORKAI_NODE_TIMEOUT",
+                        f"超过设定时限（{timeout_s:g} 秒），已自动停车",
+                    )
                 return False
+
+    @staticmethod
+    def _detect_new_task_error(state: dict, ctx: dict) -> dict | None:
+        faults = extract_faults(state)
+        te = faults["task_error"]
+        if not te:
+            return None
+        # 下发前基线采样失败时宁可上报当前 task_error，避免整节点静默漏报
+        if ctx.get("base_sampled") is False:
+            return te
+        base_seq = ctx.get("base_task_err_seq")
+        seq = te.get("seq")
+        if base_seq is not None and isinstance(seq, (int, float)):
+            return te if seq > base_seq else None
+        sig = (str(te.get("code") or ""), str(te.get("ts") or ""))
+        base_sig = ctx.get("base_task_err_sig")
+        if base_sig is None:
+            base_sig = ("", "")
+        return te if sig != base_sig else None
+
+    @staticmethod
+    def _detect_route_terminal(state: dict, route_name: str, ctx: dict) -> str | None:
+        faults = extract_faults(state)
+        lr = faults["last_route_result"]
+        if not lr or lr.get("routes") != route_name:
+            return None
+        base_seq = ctx.get("base_route_seq")
+        seq = lr.get("seq")
+        if base_seq is not None and isinstance(seq, (int, float)) and seq <= base_seq:
+            return None
+        st = str(lr.get("state") or "").upper()
+        return st if st in ("SUCCESS", "FAIL", "INTERRUPT") else None
+
+    def _record_vehicle_or_route_failure(
+        self, node: dict, state: dict, new_te: dict | None, term_state: str | None, ctx: dict | None = None
+    ) -> None:
+        if new_te:
+            self._record_node_failure(
+                node,
+                str(new_te.get("code") or ""),
+                str(new_te.get("detail") or ""),
+                source="task",
+                ts=str(new_te.get("ts") or ""),
+                level=new_te.get("level"),
+            )
+            return
+        if state.get("alarm") == "estop":
+            self._record_node_failure(node, "FORKAI_ESTOP_ABORT", "任务执行期间车端触发急停")
+            return
+        # 托盘/装载类运行态错（ERROR0702–0704）走 SetErrorCode → faults.active[]，在无新 task_error 时做兜底归因
+        base_active = (ctx or {}).get("base_active_codes") or set()
+        for item in extract_faults(state)["active"]:
+            code = str(item.get("code") or "")
+            if code in _PALLET_LOAD_ACTIVE_CODES and code not in base_active:
+                self._record_node_failure(
+                    node,
+                    code,
+                    str(item.get("detail") or ""),
+                    source=str(item.get("source") or "runtime"),
+                    ts=str(item.get("ts") or ""),
+                    level=item.get("level"),
+                )
+                return
+        if term_state == "INTERRUPT":
+            self._record_node_failure(node, "FORKAI_ROUTE_INTERRUPTED", "车端路线被中断")
+            return
+        self._record_node_failure(node, "FORKAI_ROUTE_FAILED", "车端路线返回 FAIL")
 
     def _judge_node(self, state: dict, node: dict, route_name: str, ctx: dict):
         """节点完成/失败判定（唯一集中点）。返回 True=succeeded / False=failed / None=进行中。
@@ -642,38 +940,69 @@ class FlowEngine:
         源码依据（jarvis-fork）：
         - route 结束（成功/失败/中止相同表现）：LoopOnce 调 SetDefaultRICK →
           current_routes.routes 变为 "TEMP_DEFAULT"、key="a"、mode 回默认 "Idle"
-          （libgrm.x86.a 反汇编：SetDefaultRICK 常量 TEMP_DEFAULT/a/{cmd:idle}；
-          JModeIdle 名 "Idle"，ext/grm_ext/src/task/JModeIdle.cpp）
-        - /api/state 不暴露成功/失败：JRouteInfo.state（SUCCESS=2/FAIL=3，JRouteInfo.h:35）
-          未被映射（JWebService.cpp:166-172，status 硬编码 "running"），
-          GetRouteChangeRecord 无 web 暴露 → 只能按任务类型物理量复合判定
-        - 瞬时完成的 route（如叉高本已在目标）可能在两次轮询间就结束，
-          从未被观察到 running —— 此时只要物理量已满足即判成功
+        - 新版 jarvis-fork 在 /api/state 透出 faults.task_error（带 seq）与
+          faults.last_route_result（JRoutes::GetRouteChangeRecord 终态 SUCCESS/FAIL/INTERRUPT）：
+          可准确捕捉 follow_back / get_pallet 失败及瞬时拒单（如 ERROR1005/1012/1016/1019）；
+          老版车端无 faults 时平滑降级为物理量复合判定。
         """
+        new_te = self._detect_new_task_error(state, ctx)
+        # 急停最高优先：任何车端版本、任何节点类型在 alarm=="estop" 时绝不可返回 True
+        if state.get("alarm") == "estop":
+            self._record_vehicle_or_route_failure(node, state, new_te, None, ctx)
+            ctx["estop_abort"] = True
+            return False
         cr = state.get("current_routes") or {}
         cur = cr.get("routes") if isinstance(cr, dict) else None
         if cur == route_name:
             ctx["seen_running"] = True
             return None
+        term_state = self._detect_route_terminal(state, route_name, ctx)
+        # 操作员调用 proceed 结束 wait(-1) 会发 stop 使车端记为 INTERRUPT，只要非急停/非新报错即按正常完成处理
+        if (
+            node.get("type") == "wait"
+            and term_state == "INTERRUPT"
+            and self._proceeded_node_id == node.get("id")
+            and not new_te
+        ):
+            self._proceeded_node_id = None
+            return True
         if ctx.get("seen_running"):
-            # route 名消失（→ TEMP_DEFAULT 或被顶替）= 任务已结束，按类型判成败
-            v = self._physical_verdict(node, state, ctx)
-            return True if v is None else v
-        # 从未观察到运行：异步入队中，或瞬时完成
-        if cur in ("", "TEMP_DEFAULT"):
-            v = self._physical_verdict(node, state, ctx)
+            # route 名消失（→ TEMP_DEFAULT 或被顶替）= 任务已结束
+            if new_te or term_state in ("FAIL", "INTERRUPT"):
+                self._record_vehicle_or_route_failure(node, state, new_te, term_state, ctx)
+                return False
+            v, fail_code, fail_detail = self._physical_verdict(node, state, ctx)
+            if v is False:
+                self._record_node_failure(node, fail_code or "FORKAI_ROUTE_FAILED", fail_detail)
+                return False
+            return True
+        # 从未观察到运行：异步入队中、瞬时失败，或瞬时完成
+        if cur in (None, "", "TEMP_DEFAULT"):
+            if new_te or term_state in ("FAIL", "INTERRUPT"):
+                self._record_vehicle_or_route_failure(node, state, new_te, term_state, ctx)
+                return False
+            v, fail_code, fail_detail = self._physical_verdict(node, state, ctx)
+            if term_state == "SUCCESS":
+                if v is False:
+                    self._record_node_failure(node, fail_code or "FORKAI_ROUTE_FAILED", fail_detail)
+                    return False
+                return True
             if v is True:
                 return True  # 瞬时完成（物理量已满足）
             return None  # 继续等待（启动宽限/节点超时由调用方兜底）
         # cur 是其他 route 名：可能是上一个 route 的残留（异步入队尚未切换），
-        # 也可能是被顶替。启动宽限内且物理量未达标时继续等待，宽限外才判顶替失败。
+        # 也可能是被顶替。启动宽限内且无明确失败时继续等待，宽限外判顶替失败。
+        if new_te or term_state in ("FAIL", "INTERRUPT"):
+            self._record_vehicle_or_route_failure(node, state, new_te, term_state, ctx)
+            return False
         now = asyncio.get_running_loop().time()
         if now < ctx.get("grace_deadline", 0):
             return None
-        return False  # 被其他 route 顶替
+        self._record_node_failure(node, "FORKAI_ROUTE_PREEMPTED", f"车端正在执行其他路线：{cur}")
+        return False
 
     def _physical_verdict(self, node: dict, state: dict, ctx: dict):
-        """按任务类型的物理量判定。True=达标 / False=未达标 / None=无法判定。"""
+        """按任务类型的物理量判定。返回 (True|False|None, fail_code, fail_detail)。"""
         ntype = node["type"]
         params = node.get("params") or {}
         if ntype == "focklift":
@@ -681,37 +1010,60 @@ class FlowEngine:
             tol = max(int(params.get("tolerance", 20)), 10)
             h = (state.get("fork_info") or {}).get("fork_height")
             if not isinstance(h, (int, float)):
-                return False
-            return abs(h - target) <= tol
+                return False, "FORKAI_FORK_MISMATCH", f"无法读取当前叉高（目标 {target}mm）"
+            if abs(h - target) <= tol:
+                return True, None, ""
+            return False, "FORKAI_FORK_MISMATCH", f"当前叉高 {h:.0f}mm，目标 {target}±{tol}mm"
         if ntype == "charge":
-            return state.get("charing") is True
+            if state.get("charing") is True:
+                return True, None, ""
+            return False, "FORKAI_CHARGE_NOT_ACTIVE", "车端结束充电流程后仍未进入充电状态"
         if ntype == "head":
             th_now = _pose_th(state)
             if ctx.get("start_th") is None or th_now is None:
-                return None
+                return None, None, ""
             # pose.th 与 params.angle 均为度；误差再归一，避免 ±180 边界误杀
             want = float(params.get("angle", 0))
             delta = _norm_angle_deg(th_now - ctx["start_th"])
             err = abs(_norm_angle_deg(delta - want))
-            return err <= 8.6  # 原 0.15rad ≈ 8.6°
+            if err <= 8.6:  # 原 0.15rad ≈ 8.6°
+                return True, None, ""
+            return False, "FORKAI_HEAD_DEVIATION", f"目标旋转 {want:g}°，实测偏差 {err:.1f}°"
         if ntype == "auto_drive":
             goal, xy = ctx.get("goal_pose"), _pose_xy(state)
             if goal is None or xy is None:
-                return None
-            return ((xy[0] - goal[0]) ** 2 + (xy[1] - goal[1]) ** 2) ** 0.5 <= self._arrive_mm
+                return None, None, ""
+            dist = ((xy[0] - goal[0]) ** 2 + (xy[1] - goal[1]) ** 2) ** 0.5
+            if dist <= self._arrive_mm:
+                return True, None, ""
+            return (
+                False,
+                "FORKAI_ARRIVE_DEVIATION",
+                f"距目标点 {params.get('goal_name') or ''} 偏差 {dist:.0f}mm（允许上限 {self._arrive_mm:.0f}mm）",
+            )
         if ntype == "wait":
             # 车端等待结束即完成；短等待可能在两次轮询间结束，从未观察到运行时按已过时长判定
             wait_s = int(params.get("time", 0))
             if wait_s >= 0 and asyncio.get_running_loop().time() - ctx.get("t0", 0) >= wait_s:
-                return True
-            return None
-        # follow_back / get_pallet：state 无物理量可判（目标点是地图名、识别结果无字段）
-        return None
+                return True, None, ""
+            return None, None, ""
+        # follow_back / get_pallet：无物理量可判，由 faults.task_error 与 last_route_result 负责失败检测
+        return None, None, ""
 
-    async def _exec_drive(self, params: dict) -> bool:
+    async def _exec_drive(self, node: dict, params: dict) -> bool:
         """流程内定时点动：直接 control('drive') → 定时 → control('stop')，不走 watchdog。
-        下发重试 3 次（步骤49 断网续跑）。"""
+        下发重试 3 次（步骤49 断网续跑）；执行前后及期间检查急停，严禁急停期间推进下一节点。"""
+        try:
+            st0 = await self._jarvis.get_state()
+            if isinstance(st0, dict) and st0.get("alarm") == "estop":
+                self._record_node_failure(node, "FORKAI_ESTOP_ABORT", "车端处于急停状态，禁止下发点动")
+                raise _EstopAbort("车端处于急停状态，禁止下发点动")
+        except _EstopAbort:
+            raise
+        except Exception:
+            pass
         dispatched = False
+        last_err = ""
         drive_body = {
             "trans": params.get("trans", 500),
             "rot": params.get("rot", 0),
@@ -730,7 +1082,8 @@ class FlowEngine:
                     int((time.perf_counter() - t0) * 1000),
                 )
                 break
-            except Exception:
+            except Exception as e:
+                last_err = str(e) or "车端不可达"
                 self._tr(
                     "ACT",
                     f"control drive 失败(第{attempt + 1}次)",
@@ -742,16 +1095,44 @@ class FlowEngine:
                     raise _Paused()
                 await asyncio.sleep(1)
         if not dispatched:
+            self._record_node_failure(
+                node, "FORKAI_DISPATCH_FAILED", f"点动指令连续 3 次下发失败：{last_err}"
+            )
             return False
         duration = float(params.get("duration_s", 1))
         elapsed = 0.0
+        ticks = 0
         while elapsed < duration:
             if self._pause_flag:
                 raise _Paused()
             await asyncio.sleep(min(0.2, duration - elapsed))
             elapsed += 0.2
+            ticks += 1
+            if ticks % 2 == 1:
+                try:
+                    st = await self._jarvis.get_state()
+                    if isinstance(st, dict) and st.get("alarm") == "estop":
+                        try:
+                            await self._jarvis.control("stop")
+                        except Exception:
+                            pass
+                        self._record_node_failure(node, "FORKAI_ESTOP_ABORT", "点动期间车端触发急停")
+                        raise _EstopAbort("点动期间车端触发急停")
+                except _EstopAbort:
+                    raise
+                except Exception:
+                    pass
         try:
             await self._jarvis.control("stop")
+        except Exception:
+            pass
+        try:
+            st_end = await self._jarvis.get_state()
+            if isinstance(st_end, dict) and st_end.get("alarm") == "estop":
+                self._record_node_failure(node, "FORKAI_ESTOP_ABORT", "点动结束时车端处于急停状态")
+                raise _EstopAbort("点动结束时车端处于急停状态")
+        except _EstopAbort:
+            raise
         except Exception:
             pass
         return True

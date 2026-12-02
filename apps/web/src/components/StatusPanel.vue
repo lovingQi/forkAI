@@ -9,6 +9,9 @@
         <span>地图</span><b>{{ store.mapName || '-' }}</b>
         <span>模式/状态</span><b>{{ store.status || '-' }}</b>
         <span>告警</span><b :class="{ bad: alarmBad }">{{ alarmText }}</b>
+        <template v-if="faultSummary">
+          <span>错误码</span><b class="bad span-3">{{ faultSummary }}</b>
+        </template>
       </div>
     </section>
     <section>
@@ -56,7 +59,12 @@ import { stuckAlarmLabel } from '@/utils/truckState'
 
 const store = useRobotStore()
 const hasFork = computed(() => store.forkInfo && Object.keys(store.forkInfo).length > 0)
-const alarmBad = computed(() => !!store.alarm && store.alarm !== 'normal')
+const faultSummary = computed(() => {
+  const codes = store.faults.active.map((f) => f.code)
+  if (store.faults.taskError) codes.push(`${store.faults.taskError.code}(任务)`)
+  return codes.join(', ')
+})
+const alarmBad = computed(() => (!!store.alarm && store.alarm !== 'normal') || Boolean(faultSummary.value))
 const alarmText = computed(() => {
   switch (store.alarm) {
     case 'estop':
@@ -91,6 +99,7 @@ const alarmText = computed(() => {
 .kv-grid span { color: var(--hud-muted); }
 .kv-grid b { font-family: var(--hud-mono); font-weight: 600; color: var(--hud-text); }
 .kv-grid b.bad { color: var(--hud-danger); }
+.kv-grid b.span-3 { grid-column: 2 / -1; word-break: break-word; }
 .io-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
 .io-label { width: 36px; color: var(--hud-muted); font-size: 12px; }
 .io-bit {

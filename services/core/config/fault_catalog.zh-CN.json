@@ -1,0 +1,687 @@
+{
+  "ERROR0500": {
+    "title": "里程计数据超时",
+    "category": "传感器",
+    "severity": "fatal",
+    "screenText": "Odometry offline.",
+    "suggestion": "检查工控机与底层控制器连接线缆是否松动，必要时关机重启车辆"
+  },
+  "ERROR0501": {
+    "title": "陀螺仪数据超时",
+    "category": "传感器",
+    "severity": "error",
+    "screenText": "No inner imu.",
+    "suggestion": "检查板载陀螺仪数据反馈与供电是否正常，必要时重启车辆"
+  },
+  "ERROR0502": {
+    "title": "主激光数据超时",
+    "category": "传感器",
+    "severity": "fatal",
+    "screenText": "No main laser.",
+    "suggestion": "检查主激光网线、供电与指示灯状态，排除遮挡后重试"
+  },
+  "ERROR0503": {
+    "title": "左侧激光数据超时",
+    "category": "传感器",
+    "severity": "error",
+    "screenText": "No left laser.",
+    "suggestion": "检查左侧避障激光线路与供电状态"
+  },
+  "ERROR0504": {
+    "title": "右侧激光数据超时",
+    "category": "传感器",
+    "severity": "error",
+    "screenText": "No right laser.",
+    "suggestion": "检查右侧避障激光线路与供电状态"
+  },
+  "ERROR0505": {
+    "title": "尾叉激光数据超时",
+    "category": "传感器",
+    "severity": "error",
+    "screenText": "No fork tail laser.",
+    "suggestion": "检查尾叉激光线路、供电与镜头是否受污染"
+  },
+  "ERROR0506": {
+    "title": "顶部深度相机数据超时",
+    "category": "传感器",
+    "severity": "error",
+    "screenText": "No top deep cam.",
+    "suggestion": "检查顶部深度相机 USB/网线连接与供电状态"
+  },
+  "ERROR0507": {
+    "title": "底部深度相机数据超时",
+    "category": "传感器",
+    "severity": "error",
+    "screenText": "No bottom deep cam.",
+    "suggestion": "检查底部深度相机线路与供电状态"
+  },
+  "ERROR0508": {
+    "title": "激光与地图不匹配，定位丢失",
+    "category": "定位导航",
+    "severity": "fatal",
+    "screenText": "Location lost.",
+    "suggestion": "核对当前地图是否正确、周围环境是否大改，随后在后台执行重定位"
+  },
+  "ERROR0509": {
+    "title": "充电异常",
+    "category": "充电",
+    "severity": "error",
+    "screenText": "Charge failed.",
+    "suggestion": "检查车辆是否到位、充电桩供电及通信状态，重新发起充电"
+  },
+  "ERROR0510": {
+    "title": "地图文件读取失败",
+    "category": "定位导航",
+    "severity": "fatal",
+    "screenText": "Map file load failed.",
+    "suggestion": "检查车端当前配置的地图文件是否存在或已损坏"
+  },
+  "ERROR0511": {
+    "title": "激光启动初始化失败",
+    "category": "传感器",
+    "severity": "fatal",
+    "screenText": "Laser init failed.",
+    "suggestion": "按详情提示检查对应激光雷达接线、IP 配置与电源，排查后重启车端服务"
+  },
+  "ERROR0600": {
+    "title": "地图文件读取失败",
+    "category": "定位导航",
+    "severity": "fatal",
+    "screenText": "Map file load failed.",
+    "suggestion": "检查地图文件完整性与配置名称"
+  },
+  "ERROR0601": {
+    "title": "路径生成失败",
+    "category": "路径规划",
+    "severity": "error",
+    "screenText": "Can not find path.",
+    "suggestion": "检查任务起终点连通性与地图路径点连线是否正确"
+  },
+  "ERROR0602": {
+    "title": "目标点不可达",
+    "category": "路径规划",
+    "severity": "error",
+    "screenText": "Target point is not reachable.",
+    "suggestion": "检查地图路径规划配置，确认当前位置到目标点存在可达路径"
+  },
+  "ERROR0603": {
+    "title": "定位失效，需重定位",
+    "category": "定位导航",
+    "severity": "fatal",
+    "screenText": "Need relocalization.",
+    "suggestion": "请在后台地图界面执行重定位并确认定位分恢复正常"
+  },
+  "ERROR0700": {
+    "title": "车辆初始位置距起点太远",
+    "category": "路径规划",
+    "severity": "error",
+    "screenText": "Robot start point is not on the path.",
+    "suggestion": "手动将车辆开回任务起点附近（2 米以内）后重新下发任务"
+  },
+  "ERROR0702": {
+    "title": "托盘检测异常，未检测到托盘",
+    "category": "栈板取放",
+    "severity": "error",
+    "screenText": "Pallet detected failed.",
+    "suggestion": "检查托盘尺寸配置是否匹配、摆放角度是否过大，以及深度相机或叉尖激光是否正常"
+  },
+  "ERROR0703": {
+    "title": "货物检测异常，未成功叉取货物",
+    "category": "栈板取放",
+    "severity": "error",
+    "screenText": "Pallet load failed.",
+    "suggestion": "检查货物是否插到位并压实双侧取货挡板，确认挡板传感器状态"
+  },
+  "ERROR0704": {
+    "title": "挡板状态异常，货物可能脱落",
+    "category": "栈板取放",
+    "severity": "fatal",
+    "screenText": "Cargo Dropped.",
+    "suggestion": "立即现场检查货物稳固情况与挡板 IO 状态是否匹配"
+  },
+  "ERROR0900": {
+    "title": "车辆周围检测到障碍物",
+    "category": "安全避障",
+    "severity": "warn",
+    "screenText": "Find obstacles.",
+    "suggestion": "移开周围障碍物或确认避障区域设置，通道畅通后将自动恢复"
+  },
+  "ERROR1000": {
+    "title": "货叉动作超时",
+    "category": "货叉",
+    "severity": "error",
+    "screenText": "Robot forklift time out.",
+    "suggestion": "检查货叉升降/伸缩机构是否卡阻、限位开关或液压泵状态是否正常"
+  },
+  "ERROR1001": {
+    "title": "地图中不存在当前路径点",
+    "category": "路径规划",
+    "severity": "error",
+    "screenText": "Current path point can't be found in map.",
+    "suggestion": "核对当前加载地图与调度/任务中的路径点名称是否一致"
+  },
+  "ERROR1002": {
+    "title": "重定位时车辆距路径起点太远",
+    "category": "定位导航",
+    "severity": "error",
+    "screenText": "Robot is too far from path point when relocate.",
+    "suggestion": "手动将车辆开到目标路径点附近（200mm 以内）后再执行重定位"
+  },
+  "ERROR1003": {
+    "title": "定位分数过低，重定位失败",
+    "category": "定位导航",
+    "severity": "error",
+    "screenText": "Relocate failed: low locscore.",
+    "suggestion": "检查激光雷达是否遮挡、周边环境特征是否与地图一致，调整位置后重试"
+  },
+  "ERROR1004": {
+    "title": "地图中不存在重定位目标点",
+    "category": "定位导航",
+    "severity": "error",
+    "screenText": "Relocate path point can't be found in map.",
+    "suggestion": "检查地图文件是否包含指定的重定位点位"
+  },
+  "ERROR1005": {
+    "title": "路径不可达",
+    "category": "路径规划",
+    "severity": "error",
+    "screenText": "Target point is not reachable.",
+    "suggestion": "核对地图路径点连接关系、方向约束与终点姿态配置"
+  },
+  "ERROR1006": {
+    "title": "硬急停触发导致货叉任务中断",
+    "category": "安全急停",
+    "severity": "fatal",
+    "screenText": "Forklift error: receive estop signal.",
+    "suggestion": "确认现场安全后旋出物理急停按钮并按复位键恢复使能"
+  },
+  "ERROR1007": {
+    "title": "手动充电中，无法自动控制",
+    "category": "充电",
+    "severity": "warn",
+    "screenText": "Robot can not be control: in manual charge.",
+    "suggestion": "请先断开手动充电插头或退出手动充电状态后再执行任务"
+  },
+  "ERROR1008": {
+    "title": "地图中不存在起点坐标",
+    "category": "路径规划",
+    "severity": "error",
+    "screenText": "Can not find start point in map.",
+    "suggestion": "检查任务配置的起点名称是否存在于当前地图中"
+  },
+  "ERROR1009": {
+    "title": "地图中不存在目标点坐标",
+    "category": "路径规划",
+    "severity": "error",
+    "screenText": "Can not find target point in map.",
+    "suggestion": "检查任务配置的目标点名称是否存在于当前地图中"
+  },
+  "ERROR1010": {
+    "title": "地图路径点序列为空",
+    "category": "路径规划",
+    "severity": "error",
+    "screenText": "The path point in the map json is empty.",
+    "suggestion": "检查当前地图是否已规划 PathPoint 路径点"
+  },
+  "ERROR1011": {
+    "title": "路径生成失败",
+    "category": "路径规划",
+    "severity": "error",
+    "screenText": "Fail to get path.",
+    "suggestion": "检查地图路径点贝塞尔曲线与连线配置是否合理"
+  },
+  "ERROR1012": {
+    "title": "车辆初始位置不在路径上",
+    "category": "路径规划",
+    "severity": "error",
+    "screenText": "Start pose is invalid.",
+    "suggestion": "手动将车辆开回起点路径附近后重新下发任务"
+  },
+  "ERROR1013": {
+    "title": "直线行走时横向偏差过大",
+    "category": "路径跟踪",
+    "severity": "error",
+    "screenText": "Follow task is failed.",
+    "suggestion": "检查地面打滑、定位精度及舵轮零位标定，复位后重试"
+  },
+  "ERROR1014": {
+    "title": "当前位置距离起点太远",
+    "category": "路径规划",
+    "severity": "error",
+    "screenText": "Task start failed: robot too far.",
+    "suggestion": "手动将车辆开到任务起点附近后再启动任务"
+  },
+  "ERROR1015": {
+    "title": "原地动作前距路径起点太远",
+    "category": "路径规划",
+    "severity": "error",
+    "screenText": "Robot too far from path point before operation.",
+    "suggestion": "核对重定位/货叉/充电前车辆是否停在规定点位误差范围内"
+  },
+  "ERROR1016": {
+    "title": "相机无法识别到栈板",
+    "category": "栈板取放",
+    "severity": "error",
+    "screenText": "Camera can not see the pallet.",
+    "suggestion": "确认栈板在相机视野内、偏角小于 20°、无杂物遮挡，且栈板宽度配置正确后重试"
+  },
+  "ERROR1017": {
+    "title": "货叉已抬升但挡板未触发",
+    "category": "栈板取放",
+    "severity": "error",
+    "screenText": "Forklift raised but baffle not triggered.",
+    "suggestion": "检查托盘是否压实两侧挡板，或确认空载行驶前货叉是否已降至低位"
+  },
+  "ERROR1018": {
+    "title": "取货时仅单侧挡板触发",
+    "category": "栈板取放",
+    "severity": "error",
+    "screenText": "Only one baffle triggered during pickup.",
+    "suggestion": "检查托盘是否歪斜、两个挡板（IO 26/27）是否均被压实且开关正常"
+  },
+  "ERROR1019": {
+    "title": "取货时双侧挡板均未触发",
+    "category": "栈板取放",
+    "severity": "error",
+    "screenText": "Baffle not triggered during pickup.",
+    "suggestion": "检查库位是否有货、插齿插入深度及两侧挡板开关是否正常"
+  },
+  "ERROR1020": {
+    "title": "取货时货叉未抬升到位",
+    "category": "货叉",
+    "severity": "error",
+    "screenText": "Forklift not raised during pickup.",
+    "suggestion": "检查货叉升降执行机构、限位反馈与目标抬升高度配置"
+  },
+  "ERROR1021": {
+    "title": "车上已有货物，无法重复取货",
+    "category": "栈板取放",
+    "severity": "error",
+    "screenText": "Cargo already loaded cannot reload.",
+    "suggestion": "检查货叉上是否仍有货物，或确认取货挡板开关是否误触发卡滞"
+  },
+  "ERROR1022": {
+    "title": "取货前货叉低位时挡板已触发",
+    "category": "栈板取放",
+    "severity": "error",
+    "screenText": "Baffle triggered before pickup while forklift low.",
+    "suggestion": "检查取货前挡板是否被误触或开关粘连"
+  },
+  "ERROR1023": {
+    "title": "充电点无对应路径点",
+    "category": "充电",
+    "severity": "error",
+    "screenText": "Charging point has no matched PathPoint.",
+    "suggestion": "检查地图充电桩位置是否配置了重合的 PathPoint"
+  },
+  "ERROR1024": {
+    "title": "充电桩通信超时",
+    "category": "充电",
+    "severity": "error",
+    "screenText": "Charging communication timeout.",
+    "suggestion": "检查充电桩 IP 配置、网络连接与充电桩电源状态"
+  },
+  "ERROR1025": {
+    "title": "检测到充电信号但未开始充电",
+    "category": "充电",
+    "severity": "error",
+    "screenText": "Charging signal detected but not charging.",
+    "suggestion": "检查充电极片接触、充电继电器与电池 BMS 充电保护状态"
+  },
+  "ERROR1026": {
+    "title": "地图数据读取失败",
+    "category": "路径规划",
+    "severity": "fatal",
+    "screenText": "Map data read failed.",
+    "suggestion": "检查地图文件是否缺失或 JSON 格式异常"
+  },
+  "ERROR1027": {
+    "title": "行驶中原地旋转耗时过长",
+    "category": "路径跟踪",
+    "severity": "error",
+    "screenText": "In place rotation took too long while driving.",
+    "suggestion": "检查路径转弯设计是否合理、舵轮转向是否受阻或地面打滑"
+  },
+  "ERROR1028": {
+    "title": "行驶过程中货叉掉高",
+    "category": "货叉",
+    "severity": "fatal",
+    "screenText": "Forklift height dropped while driving.",
+    "suggestion": "检查当前货叉高度传感器与液压系统保压状态"
+  },
+  "ERROR1029": {
+    "title": "起步检查失败：插齿高位但无货",
+    "category": "货叉",
+    "severity": "error",
+    "screenText": "Forklift raised without cargo at start.",
+    "suggestion": "空载移动前请先降下货叉至低位，或检查货物挡板是否触发"
+  },
+  "ERROR1030": {
+    "title": "扫码相机未启用",
+    "category": "栈板取放",
+    "severity": "error",
+    "screenText": "Barcode camera not enabled.",
+    "suggestion": "检查扫码相机参数开关与设备供电连接状态"
+  },
+  "ERROR1031": {
+    "title": "扫码识别失败",
+    "category": "栈板取放",
+    "severity": "error",
+    "screenText": "Barcode recognition failed.",
+    "suggestion": "检查货物二维码是否清晰完整、反光或被遮挡"
+  },
+  "ERROR1032": {
+    "title": "扫码超时",
+    "category": "栈板取放",
+    "severity": "error",
+    "screenText": "Barcode scan timeout.",
+    "suggestion": "检查扫码相机通信是否正常及条码是否在识别距离内"
+  },
+  "ERROR1033": {
+    "title": "任务复位失败",
+    "category": "系统",
+    "severity": "error",
+    "screenText": "Task reset failed.",
+    "suggestion": "检查货叉复位机构及急停状态，必要时切手动调整后再复位"
+  },
+  "E0011": {
+    "title": "底层 EEPROM 参数未初始化",
+    "category": "底层硬件",
+    "severity": "error",
+    "suggestion": "联系技术支持检查底层控制器参数初始化状态"
+  },
+  "E0012": {
+    "title": "底层 EEPROM 读写失败",
+    "category": "底层硬件",
+    "severity": "error",
+    "suggestion": "重启车辆，若持续出现请联系研发检查底层主控板"
+  },
+  "E0020": {
+    "title": "电池连接失败",
+    "category": "电池供电",
+    "severity": "fatal",
+    "suggestion": "检查电池通信线束与 BMS 接头，确认电池开关已打开"
+  },
+  "E0021": {
+    "title": "电源核心离线",
+    "category": "电池供电",
+    "severity": "fatal",
+    "suggestion": "检查电源管理板供电与总线连接"
+  },
+  "E0022": {
+    "title": "关机流程失败",
+    "category": "电池供电",
+    "severity": "warn",
+    "suggestion": "确认电源开关状态并重新执行关机"
+  },
+  "E0023": {
+    "title": "电池离线",
+    "category": "电池供电",
+    "severity": "fatal",
+    "suggestion": "检查电池通信线缆与 BMS 状态，联系技术支持排查"
+  },
+  "E0030": {
+    "title": "IO 模块连接失败",
+    "category": "底层硬件",
+    "severity": "error",
+    "suggestion": "检查 IO 扩展模块供电与总线连接"
+  },
+  "E0041": {
+    "title": "陀螺仪连接失败",
+    "category": "传感器",
+    "severity": "error",
+    "suggestion": "检查底层陀螺仪接线与供电"
+  },
+  "E0050": {
+    "title": "激光连接失败",
+    "category": "传感器",
+    "severity": "fatal",
+    "suggestion": "检查激光雷达通信线路与供电"
+  },
+  "E0051": {
+    "title": "激光离线",
+    "category": "传感器",
+    "severity": "fatal",
+    "suggestion": "检查激光雷达供电、网口及指示灯状态"
+  },
+  "E0061": {
+    "title": "陀螺仪离线",
+    "category": "传感器",
+    "severity": "error",
+    "suggestion": "检查陀螺仪模块连接并重启车辆"
+  },
+  "E0071": {
+    "title": "举升电机连接失败",
+    "category": "底层硬件",
+    "severity": "fatal",
+    "suggestion": "检查举升电机驱动器供电与 CAN 线束"
+  },
+  "E0080": {
+    "title": "CAN1 总线异常",
+    "category": "底层硬件",
+    "severity": "fatal",
+    "suggestion": "检查底盘 CAN 总线线束、终端电阻与节点供电"
+  },
+  "E00F1": {
+    "title": "左轮驱动离线",
+    "category": "底层硬件",
+    "severity": "fatal",
+    "suggestion": "检查驱动器供电与 CAN 通信线路"
+  },
+  "E00F2": {
+    "title": "右轮驱动离线",
+    "category": "底层硬件",
+    "severity": "fatal",
+    "suggestion": "检查驱动器供电与 CAN 通信线路"
+  },
+  "E0101": {
+    "title": "电机驱动过流",
+    "category": "底层硬件",
+    "severity": "fatal",
+    "suggestion": "检查是否超载或机械卡阻，断电静置后重新上电"
+  },
+  "E0102": {
+    "title": "电机堵转保护",
+    "category": "底层硬件",
+    "severity": "fatal",
+    "suggestion": "检查驱动轮/货叉是否卡死或受阻，排除卡阻后复位"
+  },
+  "E010F": {
+    "title": "驱动器心跳超时",
+    "category": "底层硬件",
+    "severity": "fatal",
+    "suggestion": "检查驱动器电源与 CAN 通信线是否松动"
+  },
+  "E2310": {
+    "title": "驱动器过流故障",
+    "category": "底层硬件",
+    "severity": "fatal",
+    "suggestion": "检查货物是否超载、轮体或货叉是否卡阻，复位或重启车辆"
+  },
+  "E2320": {
+    "title": "驱动器功率级保护",
+    "category": "底层硬件",
+    "severity": "fatal",
+    "suggestion": "检查电机相线与驱动器温度，断电排查后重启"
+  },
+  "E2350": {
+    "title": "电机或 IIC 通信故障",
+    "category": "底层硬件",
+    "severity": "fatal",
+    "suggestion": "检查电机及驱动通信链路，联系技术支持排查"
+  },
+  "E3210": {
+    "title": "母线过压故障",
+    "category": "电池供电",
+    "severity": "fatal",
+    "suggestion": "检查电池电压与制动能量回馈回路"
+  },
+  "E3220": {
+    "title": "母线欠压故障",
+    "category": "电池供电",
+    "severity": "fatal",
+    "suggestion": "检查电池电量、主接触器与供电线缆接触情况"
+  },
+  "E4210": {
+    "title": "驱动器过温保护",
+    "category": "底层硬件",
+    "severity": "fatal",
+    "suggestion": "停车冷却并检查散热风扇与通风口是否堵塞"
+  },
+  "E7320": {
+    "title": "位置传感器故障",
+    "category": "底层硬件",
+    "severity": "fatal",
+    "suggestion": "检查编码器/位置传感器接线并联系售后校准"
+  },
+  "E8110": {
+    "title": "CAN 总线溢出丢帧",
+    "category": "底层硬件",
+    "severity": "error",
+    "suggestion": "检查 CAN 线束接触与电磁干扰，重启后观察"
+  },
+  "E8130": {
+    "title": "CAN 心跳超时",
+    "category": "底层硬件",
+    "severity": "fatal",
+    "suggestion": "检查驱动器供电与 CAN 通信连接"
+  },
+  "E81FD": {
+    "title": "CAN 总线关闭（Bus-Off）",
+    "category": "底层硬件",
+    "severity": "fatal",
+    "suggestion": "检查 CAN 总线是否短路/断路，排除后重新上电"
+  },
+  "E8611": {
+    "title": "电机跟随误差过大",
+    "category": "底层硬件",
+    "severity": "fatal",
+    "suggestion": "检查是否超载、机械卡阻或制动器未打开"
+  },
+  "E8A88": {
+    "title": "安全力矩关断（STO）触发",
+    "category": "安全急停",
+    "severity": "fatal",
+    "suggestion": "检查物理急停、安全回路与防撞条状态，确认安全后复位"
+  },
+  "EFF01": {
+    "title": "底层看门狗超时",
+    "category": "底层硬件",
+    "severity": "fatal",
+    "suggestion": "重启车辆并联系研发排查底层控制器状态"
+  },
+  "W0031": {
+    "title": "1 号 IO 模块离线",
+    "category": "底层硬件",
+    "severity": "warn",
+    "suggestion": "检查 1 号 IO 模块供电与通信线"
+  },
+  "W0032": {
+    "title": "2 号 IO 模块离线",
+    "category": "底层硬件",
+    "severity": "warn",
+    "suggestion": "检查 2 号 IO 模块供电与通信线"
+  },
+  "W00A1": {
+    "title": "主激光电源报警",
+    "category": "传感器",
+    "severity": "warn",
+    "suggestion": "检查主激光供电保险与电源输出"
+  },
+  "W00A2": {
+    "title": "侧激光电源报警",
+    "category": "传感器",
+    "severity": "warn",
+    "suggestion": "检查侧向激光供电保险与电源输出"
+  },
+  "W00F3": {
+    "title": "举升电机离线",
+    "category": "底层硬件",
+    "severity": "error",
+    "suggestion": "检查举升电机供电与 CAN 连接"
+  },
+  "FORKAI_POINT_MISSING": {
+    "title": "地图中不存在目标点位",
+    "category": "任务引擎",
+    "severity": "error",
+    "suggestion": "检查当前加载地图及任务目标点名称，重新选择有效点位"
+  },
+  "FORKAI_DISPATCH_FAILED": {
+    "title": "任务指令下发失败",
+    "category": "任务引擎",
+    "severity": "error",
+    "suggestion": "检查车端服务是否在线及网络连接，确认正常后重试"
+  },
+  "FORKAI_START_TIMEOUT": {
+    "title": "车端未启动该任务",
+    "category": "任务引擎",
+    "severity": "error",
+    "suggestion": "检查车辆是否处于手动模式、急停或未复位状态，排查后重试"
+  },
+  "FORKAI_NODE_TIMEOUT": {
+    "title": "任务步骤执行超时",
+    "category": "任务引擎",
+    "severity": "error",
+    "suggestion": "系统已自动停车保护；检查现场是否长期受阻、卡滞或目标不可达"
+  },
+  "FORKAI_JARVIS_OFFLINE": {
+    "title": "执行中与车端通信中断",
+    "category": "通信连接",
+    "severity": "fatal",
+    "suggestion": "检查车端服务运行状态与网络链路，恢复后重新下发任务"
+  },
+  "FORKAI_ROUTE_PREEMPTED": {
+    "title": "任务被车端其他指令打断",
+    "category": "任务引擎",
+    "severity": "warn",
+    "suggestion": "确认是否同时有调度系统、遥控器或按键下发了其他任务"
+  },
+  "FORKAI_ROUTE_FAILED": {
+    "title": "车端上报任务执行失败",
+    "category": "任务引擎",
+    "severity": "error",
+    "suggestion": "查看车端当前故障列表与现场车体状态，复位后重试"
+  },
+  "FORKAI_ROUTE_INTERRUPTED": {
+    "title": "车端任务被中断",
+    "category": "任务引擎",
+    "severity": "warn",
+    "suggestion": "确认是否触发急停、切手动或人工停止，恢复后重新执行"
+  },
+  "FORKAI_ARRIVE_DEVIATION": {
+    "title": "未到达目标点位",
+    "category": "路径跟踪",
+    "severity": "error",
+    "suggestion": "检查目标点路径是否可达、沿途是否遇阻或车端被手动中止"
+  },
+  "FORKAI_FORK_MISMATCH": {
+    "title": "货叉未到达目标高度",
+    "category": "货叉",
+    "severity": "error",
+    "suggestion": "检查货叉升降是否受阻、急停或超出机械限位"
+  },
+  "FORKAI_HEAD_DEVIATION": {
+    "title": "原地旋转角度未达标",
+    "category": "路径跟踪",
+    "severity": "error",
+    "suggestion": "检查旋转空间是否受阻或定位/舵轮状态是否正常"
+  },
+  "FORKAI_CHARGE_NOT_ACTIVE": {
+    "title": "未能进入充电状态",
+    "category": "充电",
+    "severity": "error",
+    "suggestion": "检查车辆与充电桩对接位置及充电桩供电与通信"
+  },
+  "FORKAI_ESTOP_ABORT": {
+    "title": "急停触发导致任务中止",
+    "category": "安全急停",
+    "severity": "fatal",
+    "suggestion": "确认周围安全后解除急停并按复位键，再重新执行任务"
+  },
+  "FORKAI_ENGINE_ERROR": {
+    "title": "任务流执行异常",
+    "category": "任务引擎",
+    "severity": "error",
+    "suggestion": "请检查任务编排配置并查看后台诊断日志"
+  }
+}

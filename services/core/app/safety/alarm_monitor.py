@@ -56,6 +56,12 @@ class AlarmMonitor:
                             await console.on_alarm_estop()
                         except Exception as e:
                             print(f"[forkai-core] 急停联动控制台失败: {e}", flush=True)
+                    flow_engine = getattr(self._app.state, "flow_engine", None)
+                    if flow_engine is not None and flow_engine.is_busy():
+                        try:
+                            await flow_engine.abort_on_estop("车端触发急停，任务流已安全中止")
+                        except Exception as e:
+                            print(f"[forkai-core] 急停联动中止任务流失败: {e}", flush=True)
                     text = render("alarm_estop_exit")
                     spoken = {}
                     try:

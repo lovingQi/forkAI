@@ -38,6 +38,7 @@
         <div class="alert-kicker">
           <HmiIcon :name="alertInfo.icon" :size="24" />
           <span>{{ alertInfo.kicker }}</span>
+          <span v-if="alertInfo.code" class="code-pill hmi-mono">{{ alertInfo.code }}</span>
         </div>
 
         <h1 class="alert-title">{{ alertInfo.title }}</h1>
@@ -82,6 +83,7 @@ import { useHmiStore } from '@/hmi/stores/hmi'
 import { useRobotStore } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
 import { useTraceStore } from '@/stores/trace'
+import { resolveVehicleFault, sortResolvedFaults } from '@/utils/faults'
 import { OBSTACLE_META, resolveObstacleDir, type ObstacleDir } from '@/utils/truckState'
 import HmiIcon, { type HmiIconName } from '@/hmi/components/HmiIcon.vue'
 import HmiVehicleStage from '@/hmi/components/HmiVehicleStage.vue'
@@ -105,6 +107,7 @@ const isOnline = computed(() => robot.connected)
 interface RunningAlert {
   badge: string
   kicker: string
+  code?: string
   title: string
   guide: string
   hint: string
@@ -115,7 +118,13 @@ interface RunningAlert {
   locRingTone: 'ok' | 'warn' | 'danger'
 }
 
-// 急停由更高层级的 HmiEstopBanner 接管；此处处理运行中的离线、定位丢失、四向避障与其它告警
+const topActiveFault = computed(() => {
+  if (!isOnline.value) return null
+  const list = sortResolvedFaults(robot.faults.active.map((f) => resolveVehicleFault(f, hmi.faultCatalog)))
+  return list.find((f) => f.code !== 'ERROR0900') || null
+})
+
+// 急停由更高层级的 HmiEstopBanner 接管；此处处理运行中的离线、定位丢失、四向避障、车端活跃错误码与其它告警
 const alertInfo = computed<RunningAlert | null>(() => {
   if (!isOnline.value) {
     return {
@@ -133,11 +142,15 @@ const alertInfo = computed<RunningAlert | null>(() => {
   }
   if (robot.alarm === 'estop') return null
   if (robot.alarm === 'lost') {
+    const locFault = topActiveFault.value?.code === 'ERROR0508' || topActiveFault.value?.code === 'ERROR0603'
+      ? topActiveFault.value
+      : null
     return {
       badge: '定位告警',
       kicker: '导航中断',
+      code: locFault?.code || 'ERROR0508',
       title: '定位丢失',
-      guide: '定位已丢失，请在后台地图重定位',
+      guide: locFault?.suggestion || '定位已丢失，请在后台地图重定位',
       hint: '完成重定位后可通过语音或后台继续任务',
       icon: 'radar',
       stageTone: 'danger',
@@ -152,6 +165,7 @@ const alertInfo = computed<RunningAlert | null>(() => {
     return {
       badge: meta.label,
       kicker: '安全避障触发',
+      code: robot.faults.active.some((f) => f.code === 'ERROR0900') ? 'ERROR0900' : undefined,
       title: meta.label,
       guide: meta.guide,
       hint: '请移开障碍物，通道畅通后将自动恢复行驶',
@@ -159,6 +173,22 @@ const alertInfo = computed<RunningAlert | null>(() => {
       stageTone: 'danger',
       obstacleDir: dir,
       perimeterTone: dir === 'generic' ? 'danger' : null,
+      locRingTone: 'ok'
+    }
+  }
+  if (topActiveFault.value) {
+    const f = topActiveFault.value
+    return {
+      badge: f.code,
+      kicker: `车端故障 · ${f.category}`,
+      code: f.code,
+      title: f.title,
+      guide: f.suggestion,
+      hint: f.detail && f.detail !== f.title ? `车端详情：${f.detail}` : '故障消除后自动恢复执行界面',
+      icon: 'alert',
+      stageTone: 'danger',
+      obstacleDir: null,
+      perimeterTone: 'danger',
       locRingTone: 'ok'
     }
   }
@@ -425,6 +455,16 @@ h1 {
   border: 1px solid var(--hmi-danger);
   color: var(--hmi-danger);
   font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.code-pill {
+  padding: 2px 10px;
+  border-radius: 8px;
+  background: var(--hmi-danger);
+  color: #ffffff;
+  font-size: 16px;
   font-weight: 800;
   letter-spacing: 0.04em;
 }

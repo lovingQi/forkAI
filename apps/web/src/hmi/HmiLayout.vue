@@ -5,6 +5,8 @@
       <router-view />
       <HmiIdleScreen v-if="showIdle" @wake="wake" />
       <HmiRunningPanel v-if="flowBusy" />
+      <HmiTaskFailureModal />
+      <HmiFaultDrawer v-if="!flowBusy" />
       <HmiEstopBanner />
       <HmiVoiceOverlay v-if="hmi.voiceOpen && !flowBusy" />
     </div>
@@ -12,13 +14,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getEngineStatus } from '@/api/flows'
 import { useSessionStore } from '@/stores/session'
 import { useTraceStore } from '@/stores/trace'
 import { useHmiStore } from '@/hmi/stores/hmi'
 import HmiStatusBar from '@/hmi/components/HmiStatusBar.vue'
 import HmiRunningPanel from '@/hmi/components/HmiRunningPanel.vue'
+import HmiTaskFailureModal from '@/hmi/components/HmiTaskFailureModal.vue'
+import HmiFaultDrawer from '@/hmi/components/HmiFaultDrawer.vue'
 import HmiEstopBanner from '@/hmi/components/HmiEstopBanner.vue'
 import HmiIdleScreen from '@/hmi/components/HmiIdleScreen.vue'
 import HmiVoiceOverlay from '@/hmi/components/HmiVoiceOverlay.vue'
@@ -35,6 +39,13 @@ let swallowTimer = 0
 const showIdle = computed(() => idle.value || swallowing.value)
 const flowBusy = computed(() => session.flowStatus === 'running' || session.flowStatus === 'paused')
 
+watch(flowBusy, (busy) => {
+  if (busy) {
+    hmi.faultDrawerOpen = false
+    hmi.voiceOpen = false
+  }
+})
+
 function wake() {
   idle.value = false
   swallowing.value = true
@@ -48,12 +59,10 @@ onMounted(async () => {
   } catch {
     hmi.applyTheme()
   }
+  void hmi.loadFaultCatalog()
   try {
     const st = await getEngineStatus()
-    session.flowStatus = st.flowStatus
-    session.flowId = st.flowId || ''
-    session.currentNodeId = st.currentNodeId || ''
-    session.flowNodeStates = st.nodeStates || {}
+    session.syncEngineStatus(st)
   } catch {
     /* 未配对时路由守卫不会进到这里 */
   }

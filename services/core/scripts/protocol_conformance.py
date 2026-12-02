@@ -11,6 +11,7 @@
  (g) TCP 建图录包开始/查询/停止
  (h) auto_drive / wait 路线体与车端源码读取的键一致
  (i) truck_state 透传（HTTP /api/state 与 WS /ws/low）、estop 优先级与老车端缺省降级
+ (j) faults 透传、get_pallet 失败归因（修复假成功 + 历史落盘 + 不自动播报 TTS）、故障字典与语音问询
 
 用法（services/core 目录下）：.venv/bin/python scripts/protocol_conformance.py
 """
@@ -258,6 +259,169 @@ async def main() -> int:
                   f"alarm={ws_frame.get('alarm')} truck_state={ws_frame.get('truck_state')}")
         finally:
             await c.post(f"{MOCK}/api/debug/state", json={"alarm": "normal", "truck_state": "none", "omitTruckState": False})
+
+        # ---- (j) faults 透传、get_pallet 假成功修复 + 失败归因 + 历史落盘 + 问询联动 ----
+        try:
+            # j1: fault-catalog 接口覆盖核心错误码
+            cat_res = (await c.get(f"{BASE}/api/hmi/fault-catalog", headers=h)).json()
+            cat = cat_res.get("catalog") or {}
+            cat_ok = (
+                "ERROR0502" in cat
+                and "ERROR1016" in cat
+                and "ERROR1033" in cat
+                and "E2310" in cat
+                and "FORKAI_NODE_TIMEOUT" in cat
+            )
+            check("j1. /api/hmi/fault-catalog 字典完整性", cat_ok, f"count={len(cat)}")
+
+            # j2: faults 透传（HTTP + WS /ws/low）与老车端缺省
+            await c.post(
+                f"{MOCK}/api/debug/state",
+                json={
+                    "clearFaults": True,
+                    "active_faults": [
+                        {"code": "ERROR0502", "source": "runtime", "level": 2, "detail": "主激光数据超时"},
+                        {"code": "E2310", "source": "ucore", "level": 2, "detail": "Overcurrent Error."},
+                    ],
+                },
+            )
+            st_f = (await c.get(f"{BASE}/api/state", headers=h)).json()
+            f_codes = [x.get("code") for x in (st_f.get("faults") or {}).get("active") or []]
+            ws_f_ok = False
+            async with websockets.connect("ws://127.0.0.1:19000/ws/low") as ws:
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    frame = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+                    codes = [x.get("code") for x in (frame.get("faults") or {}).get("active") or []]
+                    if "ERROR0502" in codes and "E2310" in codes:
+                        ws_f_ok = True
+                        break
+            # 离线确定性验证 QUERY_ALARM_EXPLAIN（不依赖云端 LLM 额度）
+            from app.executor import IntentExecutor
+            from app.jarvis.client import JarvisClient
+
+            jc = JarvisClient({"jarvis": {"baseUrl": MOCK}})
+            ex = IntentExecutor({}, None, jc, None)
+            ask_active = await ex._handle_query("QUERY_ALARM_EXPLAIN")
+            ask_active_text = str((ask_active.get("utterance_params") or {}).get("explain") or "")
+            ask_active_ok = (
+                ("E2310" in ask_active_text or "ERROR0502" in ask_active_text)
+                and "另有 1 项故障" in ask_active_text
+            )
+            # 老车端缺省 faults
+            await c.post(f"{MOCK}/api/debug/state", json={"omitFaults": True})
+            st_leg_f = (await c.get(f"{BASE}/api/state", headers=h)).json()
+            leg_f_ok = "faults" not in st_leg_f
+            await c.post(f"{MOCK}/api/debug/state", json={"clearFaults": True})
+            check(
+                "j2. faults HTTP/WS 透传、老车端缺省与语音问询",
+                "ERROR0502" in f_codes and "E2310" in f_codes and ws_f_ok and leg_f_ok and ask_active_ok,
+                f"http={f_codes} ws={ws_f_ok} legacy_omit={leg_f_ok} ask={ask_active_text!r}",
+            )
+
+            # j3: get_pallet mock_fail + ERROR1016 → 正确判 failed（修复假成功）+ 归因 + 历史落盘 + 选项B不自动播报 TTS
+            events_j: list = []
+
+            async def _collect_j():
+                async with websockets.connect("ws://127.0.0.1:19000/ws/events") as ws:
+                    await ws.send(json.dumps({"type": "auth", "pairToken": token}))
+                    async for raw in ws:
+                        try:
+                            events_j.append(json.loads(raw))
+                        except Exception:
+                            pass
+
+            ws_j = asyncio.create_task(_collect_j())
+            await asyncio.sleep(0.2)
+            fid_j = (
+                await c.post(
+                    f"{BASE}/api/flows",
+                    headers=h,
+                    json={
+                        "name": "proto_j_pallet_fail",
+                        "nodes": [
+                            {
+                                "id": "n1",
+                                "type": "get_pallet",
+                                "params": {
+                                    "mock_fail": True,
+                                    "mock_error_code": "ERROR1016",
+                                    "mock_error_detail": "相机无法识别到栈板",
+                                },
+                            }
+                        ],
+                        "edges": [],
+                    },
+                )
+            ).json()["id"]
+            await c.post(f"{BASE}/api/flows/{fid_j}/start", headers=h)
+            deadline = time.monotonic() + 15.0
+            st_j = {}
+            while time.monotonic() < deadline:
+                st_j = (await c.get(f"{BASE}/api/flow-engine/status", headers=h)).json()
+                if st_j.get("flowStatus") in ("succeeded", "failed", "cancelled"):
+                    break
+                await asyncio.sleep(0.25)
+            await asyncio.sleep(0.2)
+            ws_j.cancel()
+            lf = st_j.get("lastFailure") or {}
+            hist = (await c.get(f"{BASE}/api/hmi/history?limit=5", headers=h)).json().get("items") or []
+            top_hist = hist[0] if hist else {}
+            hf = top_hist.get("failure") or {}
+            auto_tts = [e for e in events_j if e.get("type") == "tts"]
+            flow_fail_ev = any(
+                e.get("type") == "flow_event"
+                and (e.get("payload") or {}).get("flowStatus") == "failed"
+                and ((e.get("payload") or {}).get("failure") or {}).get("code") == "ERROR1016"
+                for e in events_j
+            )
+            class _EngStub:
+                def __init__(self, failure, acked):
+                    self._f = failure
+                    self._a = acked
+                def last_failure(self):
+                    return self._f
+                def is_failure_acked(self):
+                    return self._a
+
+            ex_j = IntentExecutor({}, None, jc, None)
+            ex_j._flow_engine = _EngStub(lf, False)
+            ask_task = await ex_j._handle_query("QUERY_ALARM_EXPLAIN")
+            ask_task_text = str((ask_task.get("utterance_params") or {}).get("explain") or "")
+            ask_task_ok = "ERROR1016" in ask_task_text and "栈板" in ask_task_text
+            ack_before = st_j.get("failureAcked") is False
+            await c.post(f"{BASE}/api/flow-engine/ack-failure", headers=h)
+            st_after_ack = (await c.get(f"{BASE}/api/flow-engine/status", headers=h)).json()
+            ack_after = st_after_ack.get("failureAcked") is True and (st_after_ack.get("lastFailure") or {}).get("code") == "ERROR1016"
+            await c.post(f"{MOCK}/api/debug/state", json={"clearFaults": True, "alarm": "normal", "truck_state": "none"})
+            ex_after = IntentExecutor({}, None, jc, None)
+            ex_after._flow_engine = _EngStub(st_after_ack.get("lastFailure"), st_after_ack.get("failureAcked"))
+            ask_after_ack = await ex_after._handle_query("QUERY_ALARM_EXPLAIN")
+            ask_after_ack_text = str((ask_after_ack.get("utterance_params") or {}).get("explain") or "")
+            ask_cleared_ok = ask_after_ack_text == "当前没有告警，车辆正常"
+            await jc.close()
+            await c.delete(f"{BASE}/api/flows/{fid_j}", headers=h)
+            j3_ok = (
+                st_j.get("flowStatus") == "failed"
+                and lf.get("code") == "ERROR1016"
+                and lf.get("title") == "相机无法识别到栈板"
+                and top_hist.get("status") == "failed"
+                and hf.get("code") == "ERROR1016"
+                and flow_fail_ev
+                and len(auto_tts) == 0
+                and ask_task_ok
+                and ack_before
+                and ack_after
+                and ask_cleared_ok
+            )
+            check(
+                "j3. get_pallet 失败归因(ERROR1016)+历史落盘+选项B静默+语音问询+确认闭环",
+                j3_ok,
+                f"status={st_j.get('flowStatus')} code={lf.get('code')} hist={hf.get('code')} auto_tts={len(auto_tts)} ack={ack_before}/{ack_after} cleared={ask_cleared_ok} ask={ask_task_text!r}",
+            )
+        finally:
+            await c.post(f"{BASE}/api/flow-engine/ack-failure", headers=h)
+            await c.post(f"{MOCK}/api/debug/state", json={"clearFaults": True, "alarm": "normal", "truck_state": "none"})
 
     fails = [n for n, ok in RESULTS if not ok]
     print(f"[PROTO] ===== 汇总: {len(RESULTS) - len(fails)}/{len(RESULTS)} PASS"

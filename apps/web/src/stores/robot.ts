@@ -2,9 +2,10 @@ import { defineStore } from 'pinia'
 import { RobotWs } from '@/api/ws'
 import { getState, getMap, getParamsInfo } from '@/api/http'
 import { config } from '@/config'
+import { emptyVehicleFaults, parseVehicleFaults, type VehicleFaults } from '@/utils/faults'
 import { VALID_TRUCK_STATES, type TruckState } from '@/utils/truckState'
 
-export type { TruckState }
+export type { TruckState, VehicleFaults }
 
 export interface Point {
   x: number
@@ -58,6 +59,8 @@ export const useRobotStore = defineStore('robot', {
     motor: false,
     alarm: 'normal',
     truckState: '' as TruckState,
+    faults: emptyVehicleFaults() as VehicleFaults,
+    faultsKnown: false,
     currentRoutes: {} as Record<string, any>,
     routesKnown: false,
     forkInfo: {} as Record<string, any>,
@@ -133,6 +136,20 @@ export const useRobotStore = defineStore('robot', {
         // 老版本车端全量低频帧/state 不带 truck_state 时显式清零，避免残留历史方向
         this.truckState = ''
       }
+      if (msg.faults !== undefined) {
+        const parsed = parseVehicleFaults(msg.faults)
+        if (parsed) {
+          this.faults = parsed
+          this.faultsKnown = true
+        } else {
+          this.faults = emptyVehicleFaults()
+          this.faultsKnown = false
+        }
+      } else if (msg.type === 'low' || msg.alarm !== undefined) {
+        // 老版本车端不带 faults 时清零，避免残留历史故障
+        this.faults = emptyVehicleFaults()
+        this.faultsKnown = false
+      }
       if (msg.type === 'low' || msg.alarm !== undefined) {
         this.lastLowUpdate = Date.now()
       }
@@ -180,6 +197,8 @@ export const useRobotStore = defineStore('robot', {
       }
       this.connected = false
       this.truckState = ''
+      this.faults = emptyVehicleFaults()
+      this.faultsKnown = false
     },
 
     async loadInitial() {

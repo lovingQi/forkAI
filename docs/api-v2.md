@@ -57,7 +57,9 @@
 | POST | /api/flow-engine/resume | 继续（当前节点从头重发）；非 paused `409 not_paused` |
 | POST | /api/flow-engine/cancel | 取消（停车，剩余节点 skipped） |
 | POST | /api/flow-engine/proceed | 结束当前 `wait` 节点（向车端发 stop）。不是等待节点时 `409 not_waiting` |
-| GET | /api/flow-engine/status | `{"flowId","flowStatus","currentNodeId","nodeStates":{...}}`；flowStatus ∈ idle/running/paused/succeeded/failed/cancelled；nodeStates ∈ pending/running/paused/succeeded/failed/skipped |
+| POST | /api/flow-engine/ack-failure | 操作员确认已知晓最近一次任务失败（置 `failureAcked=true` 并广播 `flow_failure_acked`；保留 `lastFailure` 供诊断页与故障抽屉查看，语音问询在确认后不再重复播报已消除的旧失败） |
+| GET | /api/flow-engine/status | `{"flowId","flowName","flowStatus","currentNodeId","nodeStates":{...},"lastFailure":null\|{code,title,category,severity,detail,suggestion,source,ts,flowId,flowName,nodeId,nodeLabel,occurredAt},"failureAcked":bool}`；flowStatus ∈ idle/running/paused/succeeded/failed/cancelled；nodeStates ∈ pending/running/paused/succeeded/failed/skipped |
+| GET | /api/hmi/fault-catalog | `{"catalog":{code:{title,category,severity,suggestion,screenText?}}}`；统一中文错误码知识库（对齐《自研叉车实施文档》§6.1、`ucore` 底层故障与 `FORKAI_*` 任务引擎码） |
 | GET | /api/tasks/schemas | 节点参数元信息（按 route cmd 建键，含 auto_drive、wait，见 §3） |
 | GET | /api/trace | `?limit=`（默认 300，夹在 1～缓冲容量）。`{"entries":[...],"mission":null\|{...}}`。entries 为最近追踪日志，mission 为当前任务时间线。只读内存，不落盘 |
 
@@ -65,7 +67,7 @@
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| POST | /api/debug/state | `{battery?,alarm?,truck_state?,omitTruckState?,charing?}` 直改内存状态（低电量/四向避障/急停等联调用，非生产端点） |
+| POST | /api/debug/state | `{battery?,alarm?,truck_state?,omitTruckState?,charing?,active_faults?,task_error?,omitFaults?,clearFaults?}` 直改内存状态（低电量/四向避障/故障码/急停等联调用，非生产端点） |
 
 ## 2. WebSocket
 
@@ -91,7 +93,8 @@
 | watchdog_stop | `{}` | 看门狗超时自动停车 |
 | wake_armed | `{clientId,until}` | 唤醒武装/滚动续期 |
 | asr_final | `{clientId,channel,text}` | ASR 出 final（TTS 打断信号） |
-| flow_event | `{flowId,nodeId,nodeStatus,flowStatus}` | 任务流每次节点/流状态变化 |
+| flow_event | `{flowId,flowName,nodeId,nodeStatus,flowStatus,failure?}` | 任务流每次节点/流状态变化；节点或流失败时携带结构化 `failure`（码/标题/排查建议/失败步骤） |
+| flow_failure_acked | `{flowId,occurredAt}` | 操作员确认最近一次任务失败（同步关闭多端留屏卡） |
 | flow_jarvis_lost | `{flowId,failures}` | 断网轮询失败（每 2s） |
 | flow_jarvis_back | `{flowId}` | 断网恢复（节点重发） |
 | flow_charge_full | `{flowId,battery}` | 低电量充电至恢复阈值 |
@@ -233,7 +236,7 @@ core 把 `/api/mapping/{path}` 原样转到 `http://127.0.0.1:19010/api/v1/mappi
 | GET/PUT | /api/hmi/utterances | 可改话术。PUT `{key,text}`，`text` 为空表示恢复该键。占位符必须与默认一致 |
 | POST | /api/hmi/utterances/reset-all | 清空全部覆盖 |
 | GET | /api/hmi/info | 车辆编号、core 版本、提交号、车端摘要、建图服务是否可用 |
-| GET | /api/hmi/history | `?limit=`，默认 50，上限 500。任务流终态记录 |
+| GET | /api/hmi/history | `?limit=`，默认 50，上限 500。任务流终态记录；失败记录附加结构化 `failure`（同 `/api/flow-engine/status.lastFailure`） |
 | POST | /api/hmi/run-adhoc | 校验后写入隐藏任务 `hmi-adhoc` 并启动。占用 `409 already_running` |
 
 `auto_drive` 路线节点为 `{"cmd":"auto_drive","start_name":"any","goal_name"}`。`wait` 为 `{"cmd":"wait","time"}`，`-1` 表示一直等待。完成判定见 `docs/requirements-v2.2-hmi.md`。事件 `hmi_settings` 在设置保存后广播。

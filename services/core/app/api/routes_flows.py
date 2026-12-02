@@ -159,6 +159,12 @@ async def proceed_flow(request: Request, _client_id: str = Depends(auth)):
     return {"succeed": True}
 
 
+@router.post("/api/flow-engine/ack-failure")
+async def ack_flow_failure(request: Request, _client_id: str = Depends(auth)):
+    _engine(request).ack_failure()
+    return {"succeed": True}
+
+
 @router.get("/api/flow-engine/status")
 async def flow_status(request: Request, _client_id: str = Depends(auth)):
     return _engine(request).status()

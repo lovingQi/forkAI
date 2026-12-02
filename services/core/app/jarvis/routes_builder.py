@@ -146,4 +146,8 @@ def build_route(task_type: str, params: dict) -> dict:
     # mock_fail 透传（mock-jarvis 联调用：模拟任务失败路径；真车 jarvis 会忽略未知键）
     if (params or {}).get("mock_fail"):
         node["mock_fail"] = True
+        if (params or {}).get("mock_error_code"):
+            node["mock_error_code"] = str(params["mock_error_code"])
+        if (params or {}).get("mock_error_detail"):
+            node["mock_error_detail"] = str(params["mock_error_detail"])
     return {"name": f"voice_{task_type}_{now_ms()}", "content": {"a": node}}

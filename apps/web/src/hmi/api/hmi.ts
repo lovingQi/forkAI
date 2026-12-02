@@ -1,6 +1,7 @@
 /** 车载屏接口。写操作自动带解锁凭证。 */
 import { http } from '@/api/http'
 import { useHmiStore } from '@/hmi/stores/hmi'
+import type { FaultCatalogEntry } from '@/utils/faults'
 
 function unlockHeader(): Record<string, string> {
   try {
@@ -70,6 +71,11 @@ export async function getHmiInfo() {
 export async function getHmiHistory(limit = 50) {
   const { data } = await http.get('/hmi/history', { params: { limit } })
   return data.items as Array<Record<string, any>>
+}
+
+export async function getHmiFaultCatalog(): Promise<Record<string, FaultCatalogEntry>> {
+  const { data } = await http.get('/hmi/fault-catalog')
+  return (data?.catalog && typeof data.catalog === 'object' ? data.catalog : {}) as Record<string, FaultCatalogEntry>
 }
 
 export interface WifiHotspot {

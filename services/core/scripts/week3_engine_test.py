@@ -215,13 +215,14 @@ async def main() -> int:
         r2 = await c.post(f"{BASE}/api/voice/text", headers=h,
                           json={"text": "停止", "channel": "ptt"})
         d1, d2 = r1.json(), r2.json()
+        st_stop = await wait_flow(c, h, "cancelled", timeout=10)
         ok = (
             d1.get("succeed") is False
             and d1.get("utterance") == "任务流执行中，无法下发运动指令"
             and d2.get("succeed") is True
+            and st_stop.get("flowStatus") == "cancelled"
         )
-        check("6.分级锁定", ok, f"前进→{d1.get('utterance')!r} 停止succeed={d2.get('succeed')}")
-        await wait_flow(c, h, "succeeded", timeout=20)
+        check("6.分级锁定", ok, f"前进→{d1.get('utterance')!r} 停止succeed={d2.get('succeed')} flow={st_stop.get('flowStatus')}")
 
         ws_task.cancel()
 

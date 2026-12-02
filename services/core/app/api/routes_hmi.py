@@ -2,6 +2,7 @@
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
+from ..faults import get_catalog
 from ..hmi.info import collect_info
 from ..hmi.network import NetError, reject_busy
 from ..hmi.utterances import editable_keys, scene_of, validate_override
@@ -170,6 +171,11 @@ async def hmi_info(request: Request, _client_id: str = Depends(auth)):
 async def hmi_history(request: Request, limit: int = 50, _client_id: str = Depends(auth)):
     limit = min(500, max(1, limit))
     return {"items": request.app.state.flow_history.recent(limit)}
+
+
+@router.get("/api/hmi/fault-catalog")
+async def hmi_fault_catalog(_client_id: str = Depends(auth)):
+    return {"catalog": get_catalog()}
 
 
 @router.post("/api/hmi/run-adhoc")

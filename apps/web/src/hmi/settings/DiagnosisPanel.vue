@@ -28,6 +28,45 @@
       </div>
     </div>
 
+    <section data-testid="hmi-diag-faults" class="log-box hmi-panel">
+      <div class="log-head">
+        <h3>车端当前故障与任务异常</h3>
+        <div class="head-right">
+          <span class="hmi-num">{{ activeFaults.length }} 项活跃{{ taskError ? ' · 1 项未复位' : '' }}</span>
+          <button type="button" class="drawer-btn" @click="hmi.faultDrawerOpen = true">故障抽屉</button>
+        </div>
+      </div>
+      <div v-if="activeFaults.length || taskError || session.lastFlowFailure" class="fault-list">
+        <div v-for="item in activeFaults" :key="`${item.source}-${item.code}`" class="fault-row">
+          <span class="f-code hmi-mono">{{ item.code }}</span>
+          <div class="f-body">
+            <strong>{{ item.title }} <small>({{ sourceLabel(item.source) }})</small></strong>
+            <span class="f-sug">{{ item.suggestion }}</span>
+          </div>
+        </div>
+        <div v-if="taskError" class="fault-row warn">
+          <span class="f-code warn hmi-mono">{{ taskError.code }}</span>
+          <div class="f-body">
+            <strong>{{ taskError.title }} <small>(车端任务错 · 未复位)</small></strong>
+            <span class="f-sug">{{ taskError.suggestion }}</span>
+          </div>
+        </div>
+        <div v-if="session.lastFlowFailure" class="fault-row warn">
+          <span class="f-code hmi-mono">{{ session.lastFlowFailure.code }}</span>
+          <div class="f-body">
+            <strong>
+              最近任务失败：{{ session.lastFlowFailure.title }}
+              <small v-if="session.lastFlowFailure.flowName">
+                ({{ session.lastFlowFailure.flowName }}<template v-if="session.lastFlowFailure.nodeLabel"> · {{ session.lastFlowFailure.nodeLabel }}</template>)
+              </small>
+            </strong>
+            <span class="f-sug">{{ session.lastFlowFailure.suggestion }}</span>
+          </div>
+        </div>
+      </div>
+      <p v-else class="log-empty">当前无车端错误码或活跃故障</p>
+    </section>
+
     <section class="log-box hmi-panel">
       <div class="log-head">
         <h3>最近事件（只读）</h3>
@@ -49,15 +88,26 @@ import { computed, onMounted, ref } from 'vue'
 import { getSelfCheck, type SelfCheck } from '@/api/console'
 import { getVoiceProviders } from '@/api/http'
 import { mappingStatus } from '@/api/mapping'
+import { useHmiStore } from '@/hmi/stores/hmi'
 import { useRobotStore } from '@/stores/robot'
+import { useSessionStore } from '@/stores/session'
 import { useTraceStore } from '@/stores/trace'
+import { resolveTaskError, resolveVehicleFault, sortResolvedFaults, sourceLabel } from '@/utils/faults'
 
+const hmi = useHmiStore()
 const robot = useRobotStore()
+const session = useSessionStore()
 const trace = useTraceStore()
 const check = ref<Partial<SelfCheck>>({})
 const mapping = ref('读取中')
 const models = ref('-')
 const recent = computed(() => trace.entries.filter((entry) => entry.cat === 'GUARD' || entry.cat === 'LINK').slice(-50).reverse())
+const activeFaults = computed(() =>
+  sortResolvedFaults(robot.faults.active.map((f) => resolveVehicleFault(f, hmi.faultCatalog)))
+)
+const taskError = computed(() =>
+  robot.faults.taskError ? resolveTaskError(robot.faults.taskError, hmi.faultCatalog) : null
+)
 
 onMounted(async () => {
   try {
@@ -196,5 +246,77 @@ onMounted(async () => {
   color: var(--hmi-muted);
   border-radius: 14px;
   background: var(--hmi-surface-inset);
+}
+
+.head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.drawer-btn {
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--hmi-accent-border);
+  background: var(--hmi-accent-soft);
+  color: var(--hmi-accent);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.fault-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fault-row {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--hmi-surface-inset);
+  border: 1px solid var(--hmi-line);
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.f-code {
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: var(--hmi-danger-soft);
+  color: var(--hmi-danger);
+  font-size: 13px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.f-code.warn {
+  background: var(--hmi-warn-soft);
+  color: var(--hmi-warn);
+}
+
+.f-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.f-body strong {
+  font-size: 16px;
+  color: var(--hmi-text);
+}
+
+.f-body small {
+  font-weight: 600;
+  color: var(--hmi-muted);
+}
+
+.f-sug {
+  font-size: 14px;
+  color: var(--hmi-text-2);
+  line-height: 1.4;
 }
 </style>

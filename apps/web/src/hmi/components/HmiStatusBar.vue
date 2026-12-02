@@ -18,6 +18,18 @@
     </div>
 
     <div class="meta">
+      <button
+        v-if="faultCount > 0"
+        type="button"
+        data-testid="hmi-statusbar-faults"
+        class="fault-pill"
+        :class="hasSevereFault ? 'danger' : 'warn'"
+        @click="hmi.faultDrawerOpen = true"
+      >
+        <HmiIcon name="alert" :size="17" />
+        <span class="hmi-num">故障 {{ faultCount }}</span>
+      </button>
+
       <span class="pill" :class="robot.connected ? 'ok' : 'danger'">
         <span class="status-dot" :class="{ pulse: robot.connected }"></span>
         <span>{{ robot.connected ? '车端在线' : '车端离线' }}</span>
@@ -75,6 +87,20 @@ let timer = 0
 const title = computed(() => String(route.meta.title || '首页'))
 const showBack = computed(() => route.name !== 'hmi-home')
 const vehicleLabel = computed(() => robot.name || session.vehicleId || '未连接')
+
+const faultCount = computed(() => {
+  if (!robot.connected) return 0
+  const active = robot.faults.active.length
+  const task = robot.faults.taskError ? 1 : 0
+  if (active + task > 0) return active + task
+  return robot.alarm && robot.alarm !== 'normal' ? 1 : 0
+})
+const hasSevereFault = computed(() => {
+  if (!robot.connected) return false
+  if (robot.alarm === 'estop' || robot.alarm === 'lost') return true
+  if (robot.faults.active.some((f) => f.code !== 'ERROR0900')) return true
+  return Boolean(robot.faults.taskError)
+})
 
 const locText = computed(() => {
   if (robot.alarm === 'lost') return '定位丢失'
@@ -274,6 +300,33 @@ onBeforeUnmount(() => window.clearInterval(timer))
   background: var(--hmi-accent-soft);
   border-color: var(--hmi-accent-border);
   color: var(--hmi-accent);
+}
+
+.fault-pill {
+  min-height: 46px;
+  padding: 0 15px;
+  border-radius: 999px;
+  border: 1.5px solid var(--hmi-danger);
+  background: var(--hmi-danger-soft);
+  color: var(--hmi-danger);
+  font-size: 15px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 90ms ease;
+}
+
+.fault-pill.warn {
+  border-color: var(--hmi-warn);
+  background: var(--hmi-warn-soft);
+  color: var(--hmi-warn);
+}
+
+.fault-pill:active {
+  transform: scale(0.95);
 }
 
 .status-dot {

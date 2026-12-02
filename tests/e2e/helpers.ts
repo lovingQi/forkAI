@@ -32,7 +32,10 @@ export async function releaseEstopViaKiosk(request: APIRequestContext) {
   const headers = { Authorization: `Bearer ${body.pairToken}` }
   await request.post('/api/site/unlock', { headers, data: { local: true, force: true } })
   await request.post('/api/console/estop/release', { headers, data: { confirm: true } })
-  await request.post('http://127.0.0.1:8080/api/debug/state', { data: { alarm: 'normal', motor: true } })
+  await request.post('/api/flow-engine/ack-failure', { headers }).catch(() => {})
+  await request.post('http://127.0.0.1:8080/api/debug/state', {
+    data: { alarm: 'normal', truck_state: 'none', motor: true, clearFaults: true }
+  })
 }
 
 /** 标记初始向导已完成，避免功能页被向导拦住。 */

@@ -153,6 +153,12 @@ const state = {
   alarm: 'normal', // normal | estop | lost | stuck
   truck_state: 'none', // none | front | back | left | right | side | estop
   omitTruckState: false,
+  activeFaults: [], // [{ code, source, level, detail, ts }]
+  taskError: null, // { seq, code, detail, ts, level } | null
+  taskErrorSeq: 0,
+  lastRouteResult: null, // { seq, routes, state, mode, ts } | null
+  lastRouteSeq: 0,
+  omitFaults: false,
   // 与仿真地图 PathPoint p1 同坐标系（mm）；无地图时仍可用该演示位姿
   // pose[2] 为度（对齐真车 /api/state pose.th）
   pose: [-11696, -624, 90],
@@ -255,19 +261,66 @@ function startDriveLoopIfNeeded() {
   }, DRIVE_TICK_MS)
 }
 
-function routeEnd() {
+function fmtNow() {
+  const d = new Date()
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+function setMockTaskError(code, detail = '', level = 2, ts = '') {
+  if (!code) {
+    state.taskError = null
+    return
+  }
+  state.taskErrorSeq += 1
+  state.taskError = {
+    seq: state.taskErrorSeq,
+    code: String(code),
+    detail: String(detail || ''),
+    ts: ts || fmtNow(),
+    level: Number(level) || 2
+  }
+}
+
+function recordRouteTerminal(routeName, termState, modeName = '') {
+  if (!routeName || routeName === 'TEMP_DEFAULT') return
+  state.lastRouteSeq += 1
+  state.lastRouteResult = {
+    seq: state.lastRouteSeq,
+    routes: routeName,
+    state: termState,
+    mode: modeName || state.mode || '',
+    ts: fmtNow()
+  }
+}
+
+function routeEnd(termState = 'SUCCESS') {
+  const prevName = currentRoutes.routes
+  const prevMode = state.mode
+  if (prevName && prevName !== 'TEMP_DEFAULT') {
+    recordRouteTerminal(prevName, termState, prevMode)
+  }
   currentRoutes = { ...DEFAULT_ROUTES }
   state.mode = 'Idle'
   state.substatus = 'Idle'
 }
 
+let pendingTaskTimer = null
+function clearPendingTaskTimer() {
+  if (pendingTaskTimer) {
+    clearTimeout(pendingTaskTimer)
+    pendingTaskTimer = null
+  }
+}
+
 function routeBegin(name, cmd) {
   // 真车语义：新 route 启动会 Stop 旧任务（JRoutes.h:54 注释）
-  // —— 清理未完成的叉高渐变 / 路径动画 / 点动积分 / head 旋转
+  // —— 清理未完成的叉高渐变 / 路径动画 / 点动积分 / head 旋转 / 延迟模拟定时器
   if (forkTimer) {
     clearInterval(forkTimer)
     forkTimer = null
   }
+  clearPendingTaskTimer()
   clearMoveTimer()
   clearHeadTimer()
   clearWaitTimer()
@@ -286,8 +339,11 @@ function startHeadSim(name, node) {
   console.log(`【mock车】head 原地旋转 ${angleDeg}度 fail=${fail}`)
 
   if (fail) {
-    setTimeout(() => {
-      routeEnd()
+    clearPendingTaskTimer()
+    pendingTaskTimer = setTimeout(() => {
+      pendingTaskTimer = null
+      if (node.mock_error_code) setMockTaskError(node.mock_error_code, node.mock_error_detail || '')
+      routeEnd('FAIL')
       console.log(`【mock车】head 结束 pose[2]=${state.pose[2].toFixed(3)}deg fail=true`)
     }, HEAD_DURATION_MS)
     return
@@ -483,12 +539,17 @@ function resampleByArcLength(poly, count) {
   return out
 }
 
-function fallbackTaskEnd(name, cmd, fail, extraLog) {
+function fallbackTaskEnd(name, cmd, fail, extraLog, node = null) {
   console.log(
     `【mock车】${cmd} 模拟开始 name=${name} fallback=${extraLog || 'short'} fail=${fail}`
   )
-  setTimeout(() => {
-    routeEnd()
+  clearPendingTaskTimer()
+  pendingTaskTimer = setTimeout(() => {
+    pendingTaskTimer = null
+    if (fail && node && node.mock_error_code) {
+      setMockTaskError(node.mock_error_code, node.mock_error_detail || '')
+    }
+    routeEnd(fail ? 'FAIL' : 'SUCCESS')
     console.log(`【mock车】${cmd} 模拟结束 fail=${fail}`)
   }, FALLBACK_TASK_MS)
 }
@@ -500,7 +561,7 @@ function startFollowBackMove(name, node) {
   state.substatus = 'follow_back'
 
   if (fail) {
-    fallbackTaskEnd(name, 'follow_back', true, 'mock_fail')
+    fallbackTaskEnd(name, 'follow_back', true, 'mock_fail', node)
     return
   }
 
@@ -606,7 +667,8 @@ function startForkSim(name, node) {
     if (fail && steps >= 3) {
       clearInterval(forkTimer)
       forkTimer = null
-      routeEnd()
+      if (node.mock_error_code) setMockTaskError(node.mock_error_code, node.mock_error_detail || '')
+      routeEnd('FAIL')
       console.log(`【mock车】货叉失败中止 fork_height=${state.fork_height}（目标 ${target}）`)
       return
     }
@@ -701,9 +763,14 @@ function startTaskSim(name, node) {
   routeBegin(name, cmd)
   state.substatus = cmd
   console.log(`【mock车】${cmd} 模拟开始 name=${name} payload=${JSON.stringify(node)}`)
-  setTimeout(() => {
+  clearPendingTaskTimer()
+  pendingTaskTimer = setTimeout(() => {
+    pendingTaskTimer = null
     if (cmd === 'charge' && !fail) state.charing = true
-    routeEnd()
+    if (fail && node.mock_error_code) {
+      setMockTaskError(node.mock_error_code, node.mock_error_detail || '')
+    }
+    routeEnd(fail ? 'FAIL' : 'SUCCESS')
     if (cmd === 'charge' && !fail) state.substatus = '充电中'
     console.log(`【mock车】${cmd} 模拟结束 fail=${fail}`)
   }, FALLBACK_TASK_MS)
@@ -726,6 +793,15 @@ function lowPayload() {
     motor: state.motor,
     alarm: alarmOf(),
     ...(state.omitTruckState ? {} : { truck_state: state.truck_state }),
+    ...(state.omitFaults
+      ? {}
+      : {
+          faults: {
+            active: state.activeFaults,
+            task_error: state.taskError,
+            last_route_result: state.lastRouteResult
+          }
+        }),
     // 注意：真车 /api/state 无 speed 字段
     current_routes: currentRoutes,
     fork_info: forkInfo(),
@@ -824,13 +900,12 @@ function handleControl(action, payload) {
         clearInterval(forkTimer)
         forkTimer = null
       }
+      clearPendingTaskTimer()
       clearMoveTimer()
       clearHeadTimer()
       clearWaitTimer()
       stopDriveMotion()
-      currentRoutes = { ...DEFAULT_ROUTES }
-      state.mode = 'Idle'
-      state.substatus = 'Idle'
+      routeEnd('INTERRUPT')
       state.vel = [0, 0, 0]
       state.charing = false
       break
@@ -975,15 +1050,51 @@ const server = http.createServer((req, res) => {
       if (p.omitForkDis !== undefined) state.omitForkDis = !!p.omitForkDis
       if (p.fork_cur_dis !== undefined) state.fork_cur_dis = Number(p.fork_cur_dis)
       if (p.fork_height !== undefined) state.fork_height = Number(p.fork_height)
+      if (p.clearFaults) {
+        state.activeFaults = []
+        state.taskError = null
+        state.omitFaults = false
+      }
+      if (p.omitFaults !== undefined) state.omitFaults = !!p.omitFaults
+      if (Array.isArray(p.active_faults)) {
+        state.activeFaults = p.active_faults
+          .filter((x) => x && typeof x === 'object' && x.code)
+          .map((x) => ({
+            code: String(x.code),
+            source: String(x.source || 'runtime'),
+            level: Number(x.level) || 2,
+            detail: String(x.detail || ''),
+            ts: String(x.ts || fmtNow())
+          }))
+      }
+      if (p.task_error !== undefined) {
+        if (p.task_error === null) {
+          state.taskError = null
+        } else if (typeof p.task_error === 'object' && p.task_error.code) {
+          setMockTaskError(
+            p.task_error.code,
+            p.task_error.detail || '',
+            p.task_error.level || 2,
+            p.task_error.ts || ''
+          )
+        }
+      }
       console.log(
-        `【mock车】debug/state battery=${state.battery} alarm=${alarmOf()} truck_state=${state.truck_state} charing=${state.charing}`
+        `【mock车】debug/state battery=${state.battery} alarm=${alarmOf()} truck_state=${state.truck_state} charing=${state.charing} faults=${state.activeFaults.length}/${state.taskError ? state.taskError.code : 'none'}`
       )
       sendJson(res, 200, {
         succeed: true,
         battery: state.battery,
         alarm: alarmOf(),
         truck_state: state.truck_state,
-        charing: state.charing
+        charing: state.charing,
+        faults: state.omitFaults
+          ? undefined
+          : {
+              active: state.activeFaults,
+              task_error: state.taskError,
+              last_route_result: state.lastRouteResult
+            }
       })
     })
     return

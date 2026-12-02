@@ -1,5 +1,6 @@
 /** 任务流 API 封装（步骤42；复用 http.ts 的 axios 实例，Bearer 拦截已带） */
 import { http } from './http'
+import type { FlowFailure } from '@/utils/faults'
 
 export interface FlowNode {
   id: string
@@ -34,9 +35,12 @@ export interface FlowSummary {
 
 export interface EngineStatus {
   flowId: string | null
+  flowName?: string
   flowStatus: string
   currentNodeId: string | null
   nodeStates: Record<string, string>
+  lastFailure?: FlowFailure | null
+  failureAcked?: boolean
 }
 
 export async function listFlows(): Promise<FlowSummary[]> {
@@ -86,6 +90,11 @@ export async function cancelFlow() {
 
 export async function proceedFlow() {
   const { data } = await http.post('/flow-engine/proceed')
+  return data
+}
+
+export async function ackFlowFailure() {
+  const { data } = await http.post('/flow-engine/ack-failure')
   return data
 }
 

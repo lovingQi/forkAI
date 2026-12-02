@@ -12,6 +12,7 @@ run_utterance 遇到应中断复合指令链）。
 import math
 import time
 
+from .faults import explain_current_faults, summarize_alarm_text
 from .jarvis.routes_builder import build_fork_route, build_route
 from .jarvis.station_names import resolve_station_fields, resolve_station_name
 from .nlu.rules import FORK_INTENTS, MOTION_INTENTS, TASK_INTENTS
@@ -22,12 +23,12 @@ from .tasks.schemas import TASK_SCHEMAS, summary_for, utterance_params_for
 
 _ALARM_MAP = {"normal": "正常", "estop": "急停", "lost": "定位丢失", "stuck": "受困"}
 
-# QUERY_ALARM_EXPLAIN 答案库（步骤32）：给原因与处置建议；未知 alarm 原样播报
+# 供 tts/prewarm.py 预热常用告警解释话术（与 app/faults.py 保持一致）
 _ALARM_EXPLAIN = {
     "normal": "当前没有告警，车辆正常",
-    "estop": "检测到急停触发，请检查急停按钮和安全区域",
-    "lost": "定位丢失，建议重新定位或检查反光板与地图",
-    "stuck": "车辆受困，前方路径被阻挡，请清除障碍",
+    "estop": "检测到急停触发，请确认现场安全后旋出物理急停按钮并按复位键恢复",
+    "lost": "定位丢失，建议核对地图后在后台执行重定位",
+    "stuck": "车辆安全避障触发，周围路径被阻挡，请清除障碍物",
 }
 
 # QUERY_MODE：真车 JMode 名 → 中文话术（依据各 JMode 构造函数名）
@@ -166,6 +167,12 @@ class IntentExecutor:
 
         if name == "STOP":
             t0 = time.perf_counter()
+            engine = self._flow_engine
+            if engine is not None and engine.is_busy():
+                try:
+                    await engine.cancel()
+                except Exception:
+                    pass
             try:
                 await self._watchdog.stop(False)
                 self._act("control stop", {"cmd": "stop", "params": {}}, t0, True)
@@ -606,11 +613,10 @@ class IntentExecutor:
                 "speak_style": "ok",
             }
         if name == "QUERY_ALARM":
-            alarm = state.get("alarm") or "normal"
             return {
                 "ok": True,
                 "utterance_key": "query_alarm",
-                "utterance_params": {"alarm": _ALARM_MAP.get(alarm, alarm)},
+                "utterance_params": {"alarm": summarize_alarm_text(state, _ALARM_MAP)},
                 "speak_kind": "query",
                 "speak_style": "ok",
             }
@@ -651,8 +657,9 @@ class IntentExecutor:
                 }
             return _ok("query_task_none", "query")
         if name == "QUERY_ALARM_EXPLAIN":
-            alarm = state.get("alarm") or "normal"
-            explain = _ALARM_EXPLAIN.get(alarm) or f"当前告警：{alarm}"
+            last_fail = self._flow_engine.last_failure() if self._flow_engine is not None else None
+            acked = self._flow_engine.is_failure_acked() if self._flow_engine is not None else False
+            explain = explain_current_faults(state, last_fail, failure_acked=acked)
             return {
                 "ok": True,
                 "utterance_key": "query_alarm_explain",
@@ -671,7 +678,6 @@ class IntentExecutor:
                 if routes_name and routes_name != "TEMP_DEFAULT"
                 else "当前没有任务"
             )
-            alarm = state.get("alarm") or "normal"
             return {
                 "ok": True,
                 "utterance_key": "query_status",
@@ -679,7 +685,7 @@ class IntentExecutor:
                     "n": battery if battery is not None else 0,
                     "mode": _MODE_MAP.get(mode_raw, mode_raw),
                     "task": task,
-                    "alarm": _ALARM_MAP.get(alarm, alarm),
+                    "alarm": summarize_alarm_text(state, _ALARM_MAP),
                 },
                 "speak_kind": "query",
                 "speak_style": "ok",

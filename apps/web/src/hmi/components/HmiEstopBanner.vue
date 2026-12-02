@@ -21,7 +21,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { consoleEstopRelease, consoleErrorMessage } from '@/api/console'
 import { unlockSite } from '@/api/http'
@@ -36,6 +36,10 @@ const session = useSessionStore()
 const latched = computed(() => !!consoleStore.status?.estopLatched)
 const robotEstop = computed(() => robot.alarm === 'estop')
 const active = computed(() => latched.value || robotEstop.value)
+
+watch(robotEstop, (on) => {
+  if (on) ElMessageBox.close()
+})
 
 async function release() {
   try {

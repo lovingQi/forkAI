@@ -34,7 +34,23 @@
         >
           <HmiIcon :name="coaching.icon" :size="18" />
           <span class="coaching-text">{{ coaching.text }}</span>
-          <button v-if="coaching.action === 'charge'" type="button" class="coaching-btn" @click="goCharge">去充电</button>
+          <button
+            v-if="coaching.action === 'charge'"
+            type="button"
+            class="coaching-btn"
+            @click="goCharge"
+          >
+            去充电
+          </button>
+          <button
+            v-else-if="coaching.action === 'faults'"
+            type="button"
+            class="coaching-btn"
+            :class="coaching.tone"
+            @click="hmi.faultDrawerOpen = true"
+          >
+            查看详情
+          </button>
         </div>
       </div>
 
@@ -73,17 +89,28 @@
           <div class="metric-text" :title="robot.mapName || '-'">{{ robot.mapName || '-' }}</div>
         </div>
 
-        <div data-testid="hmi-home-alarm" class="metric" :class="{ alerted: anyAlarm }">
+        <button
+          type="button"
+          data-testid="hmi-home-alarm"
+          class="metric metric-btn"
+          :class="{ alerted: anyAlarm || Boolean(topActiveFault), warned: !anyAlarm && !topActiveFault && Boolean(unresetTaskError) }"
+          @click="hmi.faultDrawerOpen = true"
+        >
           <div class="metric-head">
             <span class="metric-label">系统告警</span>
+            <span v-if="faultBadgeCount > 0" class="mini-badge danger hmi-num">
+              {{ faultBadgeCount }} 项 ›
+            </span>
             <HmiIcon
+              v-else
               :name="!isOnline ? 'alert' : anyAlarm ? 'alert' : 'shield-ok'"
               :size="16"
               :class="!isOnline ? 'metric-icon' : anyAlarm ? 'tone-danger' : 'tone-ok'"
             />
           </div>
-          <div class="metric-text" :class="!isOnline ? 'tone-muted' : anyAlarm ? 'tone-danger' : 'tone-ok'">{{ alarm }}</div>
-        </div>
+          <div class="metric-text" :class="alarmTextClass">{{ alarm }}</div>
+          <span v-if="alarmSubText" class="range-hint hmi-mono">{{ alarmSubText }}</span>
+        </button>
       </div>
     </section>
 
@@ -144,6 +171,7 @@ import { useHmiStore } from '@/hmi/stores/hmi'
 import { buildQuick } from '@/hmi/quickTemplates'
 import { useConsoleStore } from '@/stores/console'
 import { useRobotStore } from '@/stores/robot'
+import { resolveTaskError, resolveVehicleFault, sortResolvedFaults } from '@/utils/faults'
 import { OBSTACLE_META, resolveObstacleDir, type ObstacleDir } from '@/utils/truckState'
 import HmiEntryTile from '@/hmi/components/HmiEntryTile.vue'
 import HmiForkGauge from '@/hmi/components/HmiForkGauge.vue'
@@ -170,11 +198,33 @@ const obstacleDir = computed<ObstacleDir | null>(() => {
 })
 const obstacleAlert = computed(() => obstacleDir.value !== null)
 const hasOtherAlarm = computed(() => isOnline.value && Boolean(robot.alarm && robot.alarm !== 'normal') && !isEstop.value && !isLost.value && !obstacleAlert.value)
-const anyAlarm = computed(() => isOnline.value && (isEstop.value || isLost.value || obstacleAlert.value || hasOtherAlarm.value))
+
+// 车端活跃故障（排除仅做避障冗余的 ERROR0900，优先展示传感器超时与底层硬件故障）
+const resolvedActiveFaults = computed(() =>
+  isOnline.value
+    ? sortResolvedFaults(robot.faults.active.map((f) => resolveVehicleFault(f, hmi.faultCatalog)))
+    : []
+)
+const nonObsActiveFaults = computed(() => resolvedActiveFaults.value.filter((f) => f.code !== 'ERROR0900'))
+const topActiveFault = computed(() => nonObsActiveFaults.value[0] || null)
+const unresetTaskError = computed(() =>
+  isOnline.value && robot.faults.taskError ? resolveTaskError(robot.faults.taskError, hmi.faultCatalog) : null
+)
+const faultBadgeCount = computed(() => {
+  if (!isOnline.value) return 0
+  const raw = resolvedActiveFaults.value.length + (unresetTaskError.value ? 1 : 0)
+  if (raw > 0) return raw
+  return isLost.value || hasOtherAlarm.value ? 1 : 0
+})
+
+const anyAlarm = computed(() =>
+  isOnline.value && (isEstop.value || isLost.value || obstacleAlert.value || Boolean(topActiveFault.value) || hasOtherAlarm.value)
+)
 
 const perimeterTone = computed<'danger' | 'warn' | null>(() => {
   if (!isOnline.value) return null
   if (isEstop.value || obstacleDir.value === 'generic') return 'danger'
+  if (topActiveFault.value) return topActiveFault.value.severity === 'warn' ? 'warn' : 'danger'
   if (!avoidEnabled.value && !obstacleAlert.value && !isLost.value) return 'warn'
   return null
 })
@@ -184,8 +234,26 @@ const alarm = computed(() => {
   if (isEstop.value) return '急停'
   if (isLost.value) return '定位丢失'
   if (obstacleDir.value) return OBSTACLE_META[obstacleDir.value].label
+  if (topActiveFault.value) return topActiveFault.value.title
   if (hasOtherAlarm.value) return robot.alarm
+  if (unresetTaskError.value) return unresetTaskError.value.title
   return '正常'
+})
+
+const alarmSubText = computed(() => {
+  if (!isOnline.value || isEstop.value) return ''
+  if (topActiveFault.value) return topActiveFault.value.code
+  if (unresetTaskError.value && !obstacleAlert.value && !isLost.value) {
+    return `${unresetTaskError.value.code} · 未复位`
+  }
+  return ''
+})
+
+const alarmTextClass = computed(() => {
+  if (!isOnline.value) return 'tone-muted'
+  if (anyAlarm.value) return 'tone-danger'
+  if (unresetTaskError.value) return 'tone-warn'
+  return 'tone-ok'
 })
 
 const locRingTone = computed<'ok' | 'warn' | 'danger'>(() => {
@@ -199,7 +267,7 @@ const stageTone = computed(() => {
   if (!isOnline.value) return 'muted'
   if (anyAlarm.value) return 'danger'
   if (robot.charging) return 'ok'
-  if (!avoidEnabled.value || locRingTone.value === 'warn') return 'warn'
+  if (unresetTaskError.value || !avoidEnabled.value || locRingTone.value === 'warn') return 'warn'
   return 'accent'
 })
 
@@ -208,7 +276,9 @@ const stateLabel = computed(() => {
   if (isEstop.value) return '急停触发'
   if (isLost.value) return '定位丢失'
   if (obstacleDir.value) return OBSTACLE_META[obstacleDir.value].label
+  if (topActiveFault.value) return `${topActiveFault.value.code} · ${topActiveFault.value.title}`
   if (hasOtherAlarm.value) return `告警 · ${robot.alarm}`
+  if (unresetTaskError.value) return `待复位 · ${unresetTaskError.value.code}`
   if (robot.charging) return '充电中'
   const raw = (robot.status || '').trim()
   if (!raw || /^(idle)(,\s*idle)*$/i.test(raw)) return '待命就绪'
@@ -230,7 +300,7 @@ const batteryTone = computed(() => {
   return 'ok'
 })
 
-const coaching = computed<{ tone: 'danger' | 'warn'; icon: HmiIconName; text: string; action?: 'charge' } | null>(() => {
+const coaching = computed<{ tone: 'danger' | 'warn'; icon: HmiIconName; text: string; action?: 'charge' | 'faults' } | null>(() => {
   if (!isOnline.value) {
     return { tone: 'danger', icon: 'alert', text: '车端通信断开，请检查电源与网络' }
   }
@@ -238,13 +308,29 @@ const coaching = computed<{ tone: 'danger' | 'warn'; icon: HmiIconName; text: st
     return { tone: 'danger', icon: 'alert', text: '急停已触发，请确认现场安全后再解除' }
   }
   if (isLost.value) {
-    return { tone: 'danger', icon: 'radar', text: '定位已丢失，请在后台地图重定位' }
+    return { tone: 'danger', icon: 'radar', text: '定位已丢失，请在后台地图重定位', action: faultBadgeCount.value ? 'faults' : undefined }
   }
   if (obstacleDir.value) {
     return { tone: 'danger', icon: 'alert', text: OBSTACLE_META[obstacleDir.value].guide }
   }
+  if (topActiveFault.value) {
+    return {
+      tone: topActiveFault.value.severity === 'warn' ? 'warn' : 'danger',
+      icon: 'alert',
+      text: `${topActiveFault.value.code} ${topActiveFault.value.title}：${topActiveFault.value.suggestion}`,
+      action: 'faults'
+    }
+  }
   if (hasOtherAlarm.value) {
-    return { tone: 'danger', icon: 'alert', text: `告警 ${robot.alarm}，请检查车体状态` }
+    return { tone: 'danger', icon: 'alert', text: `告警 ${robot.alarm}，请检查车体状态`, action: 'faults' }
+  }
+  if (unresetTaskError.value) {
+    return {
+      tone: 'warn',
+      icon: 'diag',
+      text: `上次任务报错 ${unresetTaskError.value.code}（${unresetTaskError.value.title}），排查后请按车身复位键`,
+      action: 'faults'
+    }
   }
   if (!avoidEnabled.value) {
     return { tone: 'warn', icon: 'shield-off', text: '避障已关闭，请留意周边安全' }
@@ -396,6 +482,7 @@ async function goStandby() {
 
 .state-chip {
   height: 32px;
+  max-width: 72%;
   padding: 0 12px;
   border-radius: 999px;
   font-size: 14px;
@@ -403,6 +490,9 @@ async function goStandby() {
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   background: var(--hmi-accent-soft);
   color: var(--hmi-accent);
 }
@@ -474,6 +564,11 @@ async function goStandby() {
   flex-shrink: 0;
 }
 
+.coaching-btn.danger {
+  background: var(--hmi-danger);
+  color: #ffffff;
+}
+
 /* 2x2 精密遥测数据格 */
 .metrics {
   display: grid;
@@ -518,6 +613,30 @@ async function goStandby() {
   background: var(--hmi-danger-soft);
   border-color: var(--hmi-danger);
 }
+
+.metric.warned {
+  background: var(--hmi-warn-soft);
+  border-color: var(--hmi-warn);
+}
+
+.metric-btn {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  transition: transform 90ms ease, border-color 140ms ease;
+}
+
+.metric-btn:active {
+  transform: scale(0.97);
+}
+
+.mini-badge.danger {
+  background: var(--hmi-danger);
+  color: #ffffff;
+}
+
+.tone-warn { color: var(--hmi-warn); }
 
 .metric-head {
   display: flex;

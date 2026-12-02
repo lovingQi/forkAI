@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
-import { getHmiSettings, verifyHmiPassword, type HmiSettings } from '@/hmi/api/hmi'
+import { getHmiFaultCatalog, getHmiSettings, verifyHmiPassword, type HmiSettings } from '@/hmi/api/hmi'
+import type { FaultCatalogEntry } from '@/utils/faults'
 
 const DEFAULTS: HmiSettings = {
   theme: 'light',
@@ -15,6 +16,8 @@ export const useHmiStore = defineStore('hmi', {
     unlockToken: '' as string,
     unlockExpiresAt: 0,
     voiceOpen: false,
+    faultDrawerOpen: false,
+    faultCatalog: {} as Record<string, FaultCatalogEntry>,
     idle: false
   }),
   getters: {
@@ -27,6 +30,13 @@ export const useHmiStore = defineStore('hmi', {
     async loadSettings() {
       this.settings = { ...DEFAULTS, ...(await getHmiSettings()) }
       this.applyTheme()
+    },
+    async loadFaultCatalog() {
+      try {
+        this.faultCatalog = await getHmiFaultCatalog()
+      } catch {
+        /* 离线或旧后端回退内置核心字典 */
+      }
     },
     applyTheme() {
       const theme = this.settings.theme === 'dark' ? 'dark' : 'light'

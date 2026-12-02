@@ -25,16 +25,28 @@ export function useIdleTimer() {
   function busy() {
     const flow = session.flowStatus === 'running' || session.flowStatus === 'paused'
     const voice = trace.mission?.status === 'running' || trace.mission?.status === 'paused'
+    const hasActiveFault = robot.connected && robot.faults.active.length > 0
     const alert =
       !!consoleStore.status?.estopLatched ||
       robot.alarm === 'estop' ||
       robot.alarm === 'lost' ||
-      robot.alarm === 'stuck'
-    return flow || voice || alert || hmi.voiceOpen
+      robot.alarm === 'stuck' ||
+      hasActiveFault ||
+      Boolean(session.activeFailure)
+    return flow || voice || alert || hmi.voiceOpen || hmi.faultDrawerOpen
   }
 
   watch(
-    () => [robot.alarm, consoleStore.status?.estopLatched, session.flowStatus, trace.mission?.status, hmi.voiceOpen],
+    () => [
+      robot.alarm,
+      robot.faults.active.length,
+      consoleStore.status?.estopLatched,
+      session.flowStatus,
+      session.activeFailure?.occurredAt ?? 0,
+      trace.mission?.status,
+      hmi.voiceOpen,
+      hmi.faultDrawerOpen
+    ],
     () => {
       if (busy()) {
         idle.value = false

@@ -17,7 +17,32 @@ import { joinByTicket, pairLocal } from '@/api/console'
 import { useConsoleStore } from '@/stores/console'
 import { useHmiStore } from '@/hmi/stores/hmi'
 import { useTraceStore } from '@/stores/trace'
+import { ackFlowFailure, getEngineStatus, type EngineStatus } from '@/api/flows'
+import type { FlowFailure } from '@/utils/faults'
 import { ElMessage } from 'element-plus'
+
+const DISMISSED_FAILURE_KEY = 'forkai_dismissed_failure_key'
+
+function failureFingerprint(f: FlowFailure | null | undefined): string {
+  if (!f) return ''
+  return `${f.flowId || ''}:${f.nodeId || ''}:${f.code || ''}:${f.occurredAt || 0}`
+}
+
+function loadDismissedFailureKey(): string {
+  try {
+    return window.localStorage.getItem(DISMISSED_FAILURE_KEY) || ''
+  } catch {
+    return ''
+  }
+}
+
+function saveDismissedFailureKey(key: string) {
+  try {
+    window.localStorage.setItem(DISMISSED_FAILURE_KEY, key)
+  } catch {
+    /* 隐私模式或只读存储忽略 */
+  }
+}
 
 function ttsEngineLabel(engine: string, hasAudio: boolean): string {
   if (!hasAudio || engine === 'mock') return '浏览器朗读'
@@ -140,6 +165,9 @@ export const useSessionStore = defineStore('session', {
     flowId: '' as string,
     currentNodeId: '' as string,
     flowNodeStates: {} as Record<string, string>,
+    lastFlowFailure: null as FlowFailure | null,
+    activeFailure: null as FlowFailure | null,
+    dismissedFailureKey: loadDismissedFailureKey(),
     logs: [] as string[]
   }),
 
@@ -155,7 +183,12 @@ export const useSessionStore = defineStore('session', {
         (msg) => this.onEvent(msg),
         undefined,
         (connected) => {
-          if (connected) void useTraceStore().loadHistory()
+          if (connected) {
+            void useTraceStore().loadHistory()
+            void getEngineStatus()
+              .then((st) => this.syncEngineStatus(st))
+              .catch(() => {})
+          }
         }
       )
       eventWs.connect(getPairToken())
@@ -241,9 +274,55 @@ export const useSessionStore = defineStore('session', {
         if (p.nodeId && p.nodeStatus) {
           this.flowNodeStates = { ...this.flowNodeStates, [p.nodeId]: p.nodeStatus }
         }
+        if (p.flowStatus === 'running') {
+          this.activeFailure = null
+          this.lastFlowFailure = null
+        }
+        if (p.flowStatus === 'failed' && p.failure && typeof p.failure === 'object') {
+          const fail = p.failure as FlowFailure
+          this.lastFlowFailure = fail
+          this.activeFailure = fail
+        }
         if (['succeeded', 'failed', 'cancelled', 'idle'].includes(p.flowStatus)) {
           this.currentNodeId = ''
         }
+      }
+      if (msg.type === 'flow_failure_acked') {
+        const key = failureFingerprint(this.activeFailure || this.lastFlowFailure)
+        if (key) {
+          this.dismissedFailureKey = key
+          saveDismissedFailureKey(key)
+        }
+        this.activeFailure = null
+      }
+    },
+
+    dismissFailure() {
+      const key = failureFingerprint(this.activeFailure || this.lastFlowFailure)
+      if (key) {
+        this.dismissedFailureKey = key
+        saveDismissedFailureKey(key)
+      }
+      this.activeFailure = null
+      void ackFlowFailure().catch(() => {})
+    },
+
+    syncEngineStatus(st: EngineStatus) {
+      this.flowStatus = st.flowStatus
+      this.flowId = st.flowId || ''
+      this.currentNodeId = st.currentNodeId || ''
+      this.flowNodeStates = st.nodeStates || {}
+      if (st.lastFailure && typeof st.lastFailure === 'object') {
+        this.lastFlowFailure = st.lastFailure
+        const key = failureFingerprint(st.lastFailure)
+        if (st.flowStatus === 'failed' && !st.failureAcked && key !== this.dismissedFailureKey) {
+          this.activeFailure = st.lastFailure
+        } else {
+          this.activeFailure = null
+        }
+      } else {
+        this.lastFlowFailure = null
+        this.activeFailure = null
       }
     },
 
