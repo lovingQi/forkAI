@@ -10,7 +10,7 @@
 
 ## 项目边界
 
-- 仓库：`/home/xbl/Desktop/jarvis-fork`
+- 仓库：`/home/xbl/Desktop/learn/jarvis-fork`
 - 类型：真实叉车单机程序，C++14、CMake、ROS Noetic，包含设备、控制、规划、任务、服务和车载 Web 接口。
 - 构建入口：`./jarvis-build.sh`，生成 `bin/jarvis-g`。
 - 运行入口：`./launch.sh` 会启动实际程序，可能连接真实设备；没有用户明确批准和已确认安全环境时不得运行。

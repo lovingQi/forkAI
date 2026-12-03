@@ -1,0 +1,798 @@
+"""车端正式地图管理（/usr/local/urobot/params/map）。
+
+职责：
+- 读取车端地图目录中的所有 *.json 地图（排除 map.json、隐藏文件与临时文件）
+- 读取与原子更新 map.json（{"name": "<map>.json"}），并保留其中可能存在的扩展字段
+- 按 (path, mtime_ns, size) 缓存地图元数据与高对比度彩色 PNG 缩略图（纯 stdlib，零 Pillow 依赖）
+- 原地保存（写入前在 core 数据目录做滚动备份，不污染车端地图目录）与另存为
+- 禁止直接删除车端正式地图（防现场误删）
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import struct
+import threading
+import time
+import uuid
+import zlib
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from ..config import CORE_ROOT
+
+THUMB_W = 420
+THUMB_H = 260
+THUMB_PAD = 14
+_MAX_MAP_NAME_LEN = 120
+_MAX_META_CACHE = 256
+_MAX_THUMB_FILES = 200
+_MAX_MAP_JSON_BYTES = 50 * 1024 * 1024
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+# 安全区与业务区域类型（统计用，编辑器无损保留全部未知组）
+_AREA_GROUPS = {
+    "AvoidArea",
+    "AvoidFixArea",
+    "ForbiddenArea",
+    "ForbiddenLine",
+    "LaserShrinkArea",
+    "IOSheildArea",
+    "OutPalletArea",
+    "DevComArea",
+    "VelLimitArea",
+    "NoIOArea",
+    "NoSonarArea",
+    "NoReplanArea",
+    "NoLostArea",
+    "NoLostSector",
+    "TurntableArea",
+    "NoTaskArea",
+    "LocateFixArea",
+    "NoRotateExitArea",
+    "DetourArea",
+    "VIOArea",
+    "FrozenIOArea",
+    "IOArea",
+    "Door",
+}
+
+
+class VehicleMapError(Exception):
+    def __init__(self, code: str, message: str = "", status: int = 400):
+        super().__init__(message or code)
+        self.code = code
+        self.message = message or code
+        self.status = status
+
+
+def normalize_map_name(raw: str, auto_suffix: bool = False) -> str:
+    name = str(raw or "").strip()
+    if auto_suffix and name and not name.lower().endswith(".json"):
+        name = f"{name}.json"
+    if not name or len(name) > _MAX_MAP_NAME_LEN:
+        raise VehicleMapError("invalid_map_name", "地图文件名无效或过长", 400)
+    if _CTRL_RE.search(name):
+        raise VehicleMapError("invalid_map_name", "地图文件名包含非法字符", 400)
+    if "/" in name or "\\" in name or ".." in name or name.startswith("."):
+        raise VehicleMapError("invalid_map_name", "地图文件名不允许包含路径或隐藏前缀", 400)
+    if name.lower() == "map.json":
+        raise VehicleMapError("invalid_map_name", "不能使用保留配置文件名 map.json", 400)
+    if not name.lower().endswith(".json"):
+        raise VehicleMapError("invalid_map_name", "地图文件必须以 .json 结尾", 400)
+    return name
+
+
+def validate_umcl_data(data: Any) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise VehicleMapError("invalid_map_data", "地图数据必须是 JSON 对象", 400)
+    header = data.get("Header")
+    if not isinstance(header, str) or not header.strip():
+        raise VehicleMapError("invalid_map_data", "地图缺少有效 Header 字段", 400)
+    try:
+        res = float(data.get("MapRes"))
+    except (TypeError, ValueError):
+        raise VehicleMapError("invalid_map_data", "地图缺少有效 MapRes 字段", 400)
+    if not math.isfinite(res) or res <= 0:
+        raise VehicleMapError("invalid_map_data", "地图 MapRes 必须大于 0", 400)
+    obs = data.get("ObsPoints")
+    if obs is not None and not isinstance(obs, list):
+        raise VehicleMapError("invalid_map_data", "地图 ObsPoints 必须是数组", 400)
+    objs = data.get("Objs")
+    if objs is not None and not isinstance(objs, dict):
+        raise VehicleMapError("invalid_map_data", "地图 Objs 必须是对象", 400)
+    return data
+
+
+def normalize_draft_umcl(doc: dict[str, Any]) -> dict[str, Any]:
+    """将建图草稿文档规范为车端 UMCL 毫米分辨率口径（如 MapRes=0.05 → 50）。"""
+    out = dict(doc)
+    try:
+        res = float(out.get("MapRes"))
+    except (TypeError, ValueError):
+        return out
+    if math.isfinite(res) and 0.0 < res < 1.0:
+        out["MapRes"] = max(1, int(round(res * 1000.0)))
+    return out
+
+
+def _parse_xy(raw: Any) -> tuple[float, float] | None:
+    if not isinstance(raw, str):
+        return None
+    parts = raw.strip().split()
+    if len(parts) < 2:
+        return None
+    try:
+        x = float(parts[0])
+        y = float(parts[1])
+    except ValueError:
+        return None
+    if math.isfinite(x) and math.isfinite(y):
+        return x, y
+    return None
+
+
+def _parse_pose_xy(raw: Any) -> tuple[float, float] | None:
+    if not isinstance(raw, str):
+        return None
+    parts = raw.strip().split()
+    if len(parts) < 2:
+        return None
+    try:
+        x = float(parts[0])
+        y = float(parts[1])
+    except ValueError:
+        return None
+    if math.isfinite(x) and math.isfinite(y):
+        return x, y
+    return None
+
+
+def _parse_area_corners(item: dict[str, Any], grp_name: str) -> list[tuple[float, float]]:
+    """解析 UMCL 区域几何：优先 points ("x1 y1 x2 y2" 矩形或线段)，兼容多边形。"""
+    raw = item.get("points")
+    if isinstance(raw, str):
+        parts = raw.strip().split()
+        vals: list[float] = []
+        for tok in parts:
+            try:
+                v = float(tok)
+            except ValueError:
+                continue
+            if math.isfinite(v):
+                vals.append(v)
+        if len(vals) == 4:
+            x1, y1, x2, y2 = vals
+            if grp_name == "ForbiddenLine":
+                return [(x1, y1), (x2, y2)]
+            return [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+        if len(vals) >= 6:
+            return [(vals[i], vals[i + 1]) for i in range(0, len(vals) - 1, 2)]
+    return []
+
+
+def _extract_bounds(data: dict[str, Any]) -> tuple[float, float, float, float]:
+    p_min = _parse_xy(data.get("MinPose"))
+    p_max = _parse_xy(data.get("MaxPose"))
+    if p_min and p_max and p_max[0] > p_min[0] and p_max[1] > p_min[1]:
+        return p_min[0], p_min[1], p_max[0], p_max[1]
+
+    min_x = float("inf")
+    min_y = float("inf")
+    max_x = float("-inf")
+    max_y = float("-inf")
+    obs = data.get("ObsPoints")
+    if isinstance(obs, list):
+        for row in obs:
+            if not isinstance(row, list) or len(row) < 2:
+                continue
+            try:
+                x = float(row[0])
+            except (TypeError, ValueError):
+                continue
+            if x < min_x:
+                min_x = x
+            if x > max_x:
+                max_x = x
+            for v in row[1:]:
+                try:
+                    y = float(v)
+                except (TypeError, ValueError):
+                    continue
+                if y < min_y:
+                    min_y = y
+                if y > max_y:
+                    max_y = y
+    objs = data.get("Objs")
+    if isinstance(objs, dict):
+        for grp in objs.values():
+            if not isinstance(grp, list):
+                continue
+            for item in grp:
+                if not isinstance(item, dict):
+                    continue
+                pt = _parse_pose_xy(item.get("pose"))
+                if pt:
+                    min_x = min(min_x, pt[0])
+                    max_x = max(max_x, pt[0])
+                    min_y = min(min_y, pt[1])
+                    max_y = max(max_y, pt[1])
+    if not math.isfinite(min_x) or max_x <= min_x or max_y <= min_y:
+        return -5000.0, -5000.0, 5000.0, 5000.0
+    return min_x, min_y, max_x, max_y
+
+
+def _encode_rgb8_png(width: int, height: int, rgb: bytearray) -> bytes:
+    """将 RGB8 像素缓冲编码为 PNG（纯 stdlib，不依赖 Pillow）。"""
+    stride = width * 3
+    raw = bytearray((stride + 1) * height)
+    dst = 0
+    for row in range(height):
+        raw[dst] = 0  # filter=None
+        dst += 1
+        src = row * stride
+        raw[dst:dst + stride] = rgb[src:src + stride]
+        dst += stride
+
+    def chunk(tag: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)  # color_type=2 (RGB)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(bytes(raw), 6))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _draw_line(buf: bytearray, w: int, h: int, x0: int, y0: int, x1: int, y1: int, r: int, g: int, b: int) -> None:
+    dx = abs(x1 - x0)
+    dy = abs(y1 - y0)
+    sx = 1 if x0 < x1 else -1
+    sy = 1 if y0 < y1 else -1
+    err = dx - dy
+    while True:
+        if 0 <= x0 < w and 0 <= y0 < h:
+            idx = (y0 * w + x0) * 3
+            buf[idx] = r
+            buf[idx + 1] = g
+            buf[idx + 2] = b
+        if x0 == x1 and y0 == y1:
+            break
+        e2 = 2 * err
+        if e2 > -dy:
+            err -= dy
+            x0 += sx
+        if e2 < dx:
+            err += dx
+            y0 += sy
+
+
+def _draw_dot(buf: bytearray, w: int, h: int, cx: int, cy: int, radius: int, r: int, g: int, b: int) -> None:
+    r2 = radius * radius
+    y_min = max(0, cy - radius)
+    y_max = min(h - 1, cy + radius)
+    x_min = max(0, cx - radius)
+    x_max = min(w - 1, cx + radius)
+    for y in range(y_min, y_max + 1):
+        dy = y - cy
+        dy2 = dy * dy
+        row_off = y * w
+        for x in range(x_min, x_max + 1):
+            dx = x - cx
+            if dx * dx + dy2 <= r2:
+                idx = (row_off + x) * 3
+                buf[idx] = r
+                buf[idx + 1] = g
+                buf[idx + 2] = b
+
+
+def render_umcl_thumbnail_png(data: dict[str, Any], theme: str = "dark", width: int = THUMB_W, height: int = THUMB_H) -> bytes:
+    """将 UMCL JSON 渲染为高对比度 RGB8 PNG 缩略图。"""
+    light = theme == "light"
+    bg = (244, 247, 251) if light else (15, 23, 35)
+    grid = (224, 232, 240) if light else (28, 41, 58)
+    obs_c = (28, 42, 58) if light else (218, 232, 245)
+    area_c = (225, 130, 62) if light else (214, 128, 56)
+    edge_c = (2, 132, 199) if light else (56, 189, 248)
+    pp_c = (13, 148, 136) if light else (45, 212, 191)
+    goal_c = (37, 99, 235) if light else (96, 165, 250)
+    dock_c = (217, 119, 6) if light else (251, 191, 36)
+
+    buf = bytearray(bytes(bg) * (width * height))
+
+    # 细腻背景网格
+    gr, gg, gb = grid
+    for gx in range(28, width, 28):
+        for y in range(0, height, 2):
+            idx = (y * width + gx) * 3
+            buf[idx] = gr
+            buf[idx + 1] = gg
+            buf[idx + 2] = gb
+    for gy in range(28, height, 28):
+        row_off = gy * width
+        for x in range(0, width, 2):
+            idx = (row_off + x) * 3
+            buf[idx] = gr
+            buf[idx + 1] = gg
+            buf[idx + 2] = gb
+
+    min_x, min_y, max_x, max_y = _extract_bounds(data)
+    span_x = max(1e-6, max_x - min_x)
+    span_y = max(1e-6, max_y - min_y)
+    usable_w = max(1, width - THUMB_PAD * 2)
+    usable_h = max(1, height - THUMB_PAD * 2)
+    scale = min(usable_w / span_x, usable_h / span_y)
+    ox = THUMB_PAD + (usable_w - span_x * scale) * 0.5
+    oy = THUMB_PAD + (usable_h - span_y * scale) * 0.5
+
+    def to_px(wx: float, wy: float) -> tuple[int, int]:
+        px = int(round(ox + (wx - min_x) * scale))
+        py = int(round(oy + (max_y - wy) * scale))
+        return px, py
+
+    objs = data.get("Objs") if isinstance(data.get("Objs"), dict) else {}
+
+    # 1. 安全区/禁行区外框（UMCL JMapObj.points: x1 y1 x2 y2 矩形或线段）
+    ar, ag, ab = area_c
+    for grp_name, items in objs.items():
+        if grp_name not in _AREA_GROUPS or not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            poly = _parse_area_corners(item, grp_name)
+            if len(poly) == 2:
+                p0 = to_px(poly[0][0], poly[0][1])
+                p1 = to_px(poly[1][0], poly[1][1])
+                _draw_line(buf, width, height, p0[0], p0[1], p1[0], p1[1], ar, ag, ab)
+            elif len(poly) >= 3:
+                pts = [to_px(x, y) for x, y in poly]
+                for i in range(len(pts)):
+                    p0 = pts[i]
+                    p1 = pts[(i + 1) % len(pts)]
+                    _draw_line(buf, width, height, p0[0], p0[1], p1[0], p1[1], ar, ag, ab)
+
+    # 2. 障碍点云（直接写 bytearray，支持 28 万点快速渲染）
+    obs = data.get("ObsPoints")
+    if isinstance(obs, list):
+        or_, og, ob = obs_c
+        w_lim = width
+        h_lim = height
+        for row in obs:
+            if not isinstance(row, list) or len(row) < 2:
+                continue
+            try:
+                px = int(ox + (float(row[0]) - min_x) * scale + 0.5)
+            except (TypeError, ValueError):
+                continue
+            if px < 0 or px >= w_lim:
+                continue
+            for v in row[1:]:
+                try:
+                    py = int(oy + (max_y - float(v)) * scale + 0.5)
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= py < h_lim:
+                    idx = (py * w_lim + px) * 3
+                    buf[idx] = or_
+                    buf[idx + 1] = og
+                    buf[idx + 2] = ob
+
+    # 3. 路径点与拓扑连线
+    pp_coords: dict[str, tuple[int, int]] = {}
+    path_points = objs.get("PathPoint")
+    if isinstance(path_points, list):
+        for pp in path_points:
+            if not isinstance(pp, dict):
+                continue
+            nm = str(pp.get("name") or "").strip()
+            pt = _parse_pose_xy(pp.get("pose"))
+            if nm and pt:
+                pp_coords[nm] = to_px(pt[0], pt[1])
+
+        er, eg, eb = edge_c
+        for pp in path_points:
+            if not isinstance(pp, dict):
+                continue
+            nm = str(pp.get("name") or "").strip()
+            a = pp_coords.get(nm)
+            if not a:
+                continue
+            conns = pp.get("connections")
+            if isinstance(conns, list) and conns:
+                for con in conns:
+                    if not isinstance(con, dict):
+                        continue
+                    b = pp_coords.get(str(con.get("name") or "").strip())
+                    if b:
+                        _draw_line(buf, width, height, a[0], a[1], b[0], b[1], er, eg, eb)
+            elif isinstance(pp.get("vertex"), str):
+                for nb in pp["vertex"].strip().split():
+                    b = pp_coords.get(nb)
+                    if b:
+                        _draw_line(buf, width, height, a[0], a[1], b[0], b[1], er, eg, eb)
+
+        pr, pg, pb = pp_c
+        for px, py in pp_coords.values():
+            _draw_dot(buf, width, height, px, py, 3, pr, pg, pb)
+
+    # 4. 目标点 / 停靠点 / 充电点
+    for grp_name, color in (("GoalWithHeading", goal_c), ("Dock", dock_c), ("ChargingPoint", dock_c)):
+        items = objs.get(grp_name)
+        if not isinstance(items, list):
+            continue
+        cr, cg, cb = color
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            pt = _parse_pose_xy(item.get("pose"))
+            if pt:
+                px, py = to_px(pt[0], pt[1])
+                _draw_dot(buf, width, height, px, py, 4, cr, cg, cb)
+
+    return _encode_rgb8_png(width, height, buf)
+
+
+def _atomic_write_json(path: Path, payload: Any, max_bytes: int = 0) -> None:
+    encoded = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    if max_bytes > 0 and len(encoded) > max_bytes:
+        raise VehicleMapError("map_too_large", "地图体积超出上限（50 MB）", 413)
+    tmp = path.parent / f".forkai_tmp_{path.name}.{os.getpid()}.{time.time_ns()}.{uuid.uuid4().hex[:6]}"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(encoded)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+class VehicleMapService:
+    """车端 /usr/local/urobot/params/map 目录读写、缩略图缓存与备份服务。"""
+
+    def __init__(self, cfg: dict[str, Any], data_root: Path | None = None):
+        maps_cfg = cfg.get("maps") or {}
+        raw_dir = str(maps_cfg.get("jarvisMapDir") or "/usr/local/urobot/params/map").strip()
+        self._dir = Path(raw_dir)
+        try:
+            self._backup_keep = max(1, min(200, int(maps_cfg.get("backupKeep", 20))))
+        except (TypeError, ValueError):
+            self._backup_keep = 20
+        base_data = data_root or (CORE_ROOT / "data")
+        self._thumb_dir = base_data / "hmi_map_thumbs"
+        self._backup_dir = base_data / "hmi_map_backups"
+        self._meta_cache: dict[str, tuple[int, int, dict[str, Any]]] = {}
+        self._write_lock = threading.Lock()
+
+    @property
+    def map_dir(self) -> Path:
+        return self._dir
+
+    def dir_available(self) -> bool:
+        return self._dir.is_dir()
+
+    def _ensure_dir(self) -> Path:
+        if not self._dir.is_dir():
+            raise VehicleMapError(
+                "map_dir_not_found",
+                f"车端地图目录不存在：{self._dir}",
+                503,
+            )
+        return self._dir
+
+    def _resolve_map_path(self, name: str, *, auto_suffix: bool = False) -> tuple[str, Path]:
+        clean = normalize_map_name(name, auto_suffix=auto_suffix)
+        root = self._ensure_dir().resolve()
+        target = (root / clean).resolve()
+        if target.parent != root:
+            raise VehicleMapError("invalid_map_name", "地图路径越界", 400)
+        return clean, target
+
+    def read_configured_map(self) -> tuple[str, bool]:
+        """读取 map.json 中的当前配置地图名。返回 (name, config_valid)。"""
+        if not self._dir.is_dir():
+            return "", False
+        cfg_path = self._dir / "map.json"
+        if not cfg_path.is_file():
+            return "", False
+        try:
+            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception:
+            return "", False
+        if not isinstance(raw, dict):
+            return "", False
+        name = str(raw.get("name") or "").strip()
+        return name, bool(name)
+
+    def write_configured_map(self, name: str) -> str:
+        """原子更新 map.json 中的 name 字段（保留其他已有字段）。"""
+        with self._write_lock:
+            clean, target = self._resolve_map_path(name)
+            if not target.is_file():
+                raise VehicleMapError("map_not_found", f"目标地图不存在：{clean}", 404)
+            cfg_path = self._dir / "map.json"
+            existing: dict[str, Any] = {}
+            if cfg_path.is_file():
+                try:
+                    loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        existing = loaded
+                except Exception:
+                    existing = {}
+            existing["name"] = clean
+            _atomic_write_json(cfg_path, existing)
+            return clean
+
+    def _inspect_file(self, name: str, path: Path) -> dict[str, Any]:
+        st = path.stat()
+        cache_key = str(path)
+        cached = self._meta_cache.get(cache_key)
+        if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return dict(cached[2])
+
+        info: dict[str, Any] = {
+            "name": name,
+            "displayName": path.stem,
+            "sizeBytes": st.st_size,
+            "updatedAt": int(st.st_mtime * 1000),
+            "mtimeNs": st.st_mtime_ns,
+            "header": "",
+            "mapRes": 0,
+            "unit": "mm",
+            "widthM": 0.0,
+            "heightM": 0.0,
+            "numPoints": 0,
+            "pointCount": 0,
+            "pathPointCount": 0,
+            "goalCount": 0,
+            "dockCount": 0,
+            "chargeCount": 0,
+            "areaCount": 0,
+            "valid": False,
+        }
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            validate_umcl_data(raw)
+            res = float(raw.get("MapRes"))
+            unit = "mm" if res >= 1.0 else "m"
+            min_x, min_y, max_x, max_y = _extract_bounds(raw)
+            # UMCL 坐标统一为毫米（即使 MapRes 为 0.05 米口径，ObsPoints/MinPose/MaxPose 仍为毫米）
+            width_m = round(max(0.0, (max_x - min_x) / 1000.0), 1)
+            height_m = round(max(0.0, (max_y - min_y) / 1000.0), 1)
+            obs = raw.get("ObsPoints") if isinstance(raw.get("ObsPoints"), list) else []
+            counted_obs = sum(max(0, len(row) - 1) for row in obs if isinstance(row, list))
+            num_pts = int(raw.get("NumPoints") or counted_obs)
+            objs = raw.get("Objs") if isinstance(raw.get("Objs"), dict) else {}
+            pp_n = len(objs.get("PathPoint") or []) if isinstance(objs.get("PathPoint"), list) else 0
+            goal_n = len(objs.get("GoalWithHeading") or []) if isinstance(objs.get("GoalWithHeading"), list) else 0
+            dock_n = len(objs.get("Dock") or []) if isinstance(objs.get("Dock"), list) else 0
+            charge_n = len(objs.get("ChargingPoint") or []) if isinstance(objs.get("ChargingPoint"), list) else 0
+            area_n = sum(
+                len(v) for k, v in objs.items()
+                if k in _AREA_GROUPS and isinstance(v, list)
+            )
+            info.update({
+                "header": str(raw.get("Header") or ""),
+                "mapRes": int(res) if res.is_integer() else res,
+                "unit": unit,
+                "widthM": width_m,
+                "heightM": height_m,
+                "numPoints": num_pts,
+                "pointCount": pp_n + goal_n + dock_n + charge_n,
+                "pathPointCount": pp_n,
+                "goalCount": goal_n,
+                "dockCount": dock_n,
+                "chargeCount": charge_n,
+                "areaCount": area_n,
+                "valid": True,
+            })
+        except Exception:
+            info["valid"] = False
+
+        self._meta_cache[cache_key] = (st.st_mtime_ns, st.st_size, dict(info))
+        if len(self._meta_cache) > _MAX_META_CACHE:
+            oldest = next(iter(self._meta_cache))
+            self._meta_cache.pop(oldest, None)
+        return info
+
+    def list_maps(self, loaded_name: str = "", vehicle_online: bool = False) -> dict[str, Any]:
+        if not self._dir.is_dir():
+            return {
+                "available": False,
+                "reason": "map_dir_not_found",
+                "dir": str(self._dir),
+                "configuredName": "",
+                "loadedName": loaded_name,
+                "syncState": "unknown",
+                "vehicleOnline": vehicle_online,
+                "items": [],
+            }
+
+        configured_name, _ = self.read_configured_map()
+        items: list[dict[str, Any]] = []
+        for entry in sorted(self._dir.iterdir(), key=lambda p: p.name.lower()):
+            if not entry.is_file():
+                continue
+            fname = entry.name
+            if fname.startswith(".") or not fname.lower().endswith(".json") or fname.lower() == "map.json":
+                continue
+            meta = self._inspect_file(fname, entry)
+            mtime_ns = meta.pop("mtimeNs", 0)
+            is_cfg = fname == configured_name
+            is_loaded = bool(loaded_name) and fname == loaded_name
+            meta["isConfigured"] = is_cfg
+            meta["isLoaded"] = is_loaded
+            meta["thumbUrl"] = f"/api/hmi/maps/{quote(fname, safe='')}/thumbnail?v={mtime_ns}"
+            items.append(meta)
+
+        # 当前生效地图置顶，其余按更新时间倒序
+        items.sort(key=lambda m: (
+            0 if (m["isConfigured"] or m["isLoaded"]) else 1,
+            -int(m["updatedAt"]),
+            str(m["name"]).lower(),
+        ))
+
+        if vehicle_online:
+            if configured_name and loaded_name and configured_name == loaded_name:
+                sync_state = "synced"
+            elif configured_name and loaded_name and configured_name != loaded_name:
+                sync_state = "mismatch"
+            elif loaded_name or configured_name:
+                sync_state = "partial"
+            else:
+                sync_state = "unknown"
+        else:
+            sync_state = "config_only" if configured_name else "unknown"
+
+        return {
+            "available": True,
+            "reason": "",
+            "dir": str(self._dir),
+            "configuredName": configured_name,
+            "loadedName": loaded_name,
+            "syncState": sync_state,
+            "vehicleOnline": vehicle_online,
+            "items": items,
+        }
+
+    def read_map_document(self, name: str, loaded_name: str = "") -> dict[str, Any]:
+        clean, path = self._resolve_map_path(name)
+        if not path.is_file():
+            raise VehicleMapError("map_not_found", f"地图不存在：{clean}", 404)
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise VehicleMapError("invalid_map_data", f"地图 JSON 解析失败：{exc}", 400) from exc
+        validate_umcl_data(raw)
+        st = path.stat()
+        configured_name, _ = self.read_configured_map()
+        return {
+            "name": clean,
+            "displayName": path.stem,
+            "updatedAt": int(st.st_mtime * 1000),
+            "sizeBytes": st.st_size,
+            "isConfigured": clean == configured_name,
+            "isLoaded": bool(loaded_name) and clean == loaded_name,
+            "data": raw,
+        }
+
+    def render_thumbnail(self, name: str, theme: str = "dark") -> bytes:
+        clean, path = self._resolve_map_path(name)
+        if not path.is_file():
+            raise VehicleMapError("map_not_found", f"地图不存在：{clean}", 404)
+        theme_key = "light" if theme == "light" else "dark"
+        st = path.stat()
+        sig = hashlib.sha256(f"{path}:{st.st_mtime_ns}:{st.st_size}:{theme_key}".encode("utf-8")).hexdigest()[:24]
+        self._thumb_dir.mkdir(parents=True, exist_ok=True)
+        cache_file = self._thumb_dir / f"{sig}.png"
+        if cache_file.is_file():
+            return cache_file.read_bytes()
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise VehicleMapError("invalid_map_data", f"地图 JSON 解析失败：{exc}", 400) from exc
+        validate_umcl_data(raw)
+        png = render_umcl_thumbnail_png(raw, theme=theme_key)
+        tmp = cache_file.with_suffix(f".tmp.{os.getpid()}.{uuid.uuid4().hex[:6]}")
+        try:
+            tmp.write_bytes(png)
+            os.replace(tmp, cache_file)
+            self._prune_thumbnails()
+        except OSError:
+            pass
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+        return png
+
+    def _prune_thumbnails(self) -> None:
+        try:
+            files = list(self._thumb_dir.glob("*.png"))
+            if len(files) <= _MAX_THUMB_FILES:
+                return
+            files.sort(key=lambda p: p.stat().st_mtime_ns, reverse=True)
+            for stale in files[_MAX_THUMB_FILES:]:
+                try:
+                    stale.unlink()
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+    def _backup_existing(self, clean: str, path: Path) -> str:
+        if not path.is_file():
+            return ""
+        sub = self._backup_dir / path.stem
+        sub.mkdir(parents=True, exist_ok=True)
+        ts = time.strftime("%Y%m%d_%H%M%S", time.localtime())
+        ms = int((time.time() % 1) * 1000)
+        dst = sub / f"{ts}_{ms:03d}_{uuid.uuid4().hex[:6]}_{clean}"
+        tmp = sub / f".tmp_{os.getpid()}_{uuid.uuid4().hex[:8]}.json"
+        try:
+            tmp.write_bytes(path.read_bytes())
+            os.replace(tmp, dst)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+        # 滚动清理旧备份
+        backups = sorted(sub.glob("*.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
+        for stale in backups[self._backup_keep:]:
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+        return str(dst)
+
+    def save_map(
+        self,
+        name: str,
+        data: Any,
+        *,
+        create: bool = False,
+        overwrite: bool = True,
+        loaded_name: str = "",
+    ) -> dict[str, Any]:
+        with self._write_lock:
+            clean, path = self._resolve_map_path(name, auto_suffix=create)
+            validated = validate_umcl_data(data)
+            existed = path.is_file()
+            if not create and not existed:
+                raise VehicleMapError("map_not_found", f"待保存地图不存在：{clean}", 404)
+            if create and existed and not overwrite:
+                raise VehicleMapError("map_exists", f"地图 {clean} 已存在，请换一个名称或确认覆盖", 409)
+
+            backup_path = self._backup_existing(clean, path) if existed else ""
+            _atomic_write_json(path, validated, max_bytes=_MAX_MAP_JSON_BYTES)
+            self._meta_cache.pop(str(path), None)
+            st = path.stat()
+            configured_name, _ = self.read_configured_map()
+            is_active = (clean == configured_name) or (bool(loaded_name) and clean == loaded_name)
+            return {
+                "succeed": True,
+                "name": clean,
+                "displayName": path.stem,
+                "updatedAt": int(st.st_mtime * 1000),
+                "sizeBytes": st.st_size,
+                "backupCreated": bool(backup_path),
+                "isActive": is_active,
+                "isConfigured": clean == configured_name,
+                "isLoaded": bool(loaded_name) and clean == loaded_name,
+            }

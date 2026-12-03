@@ -211,7 +211,8 @@ function buildMapCache() {
 
   const minP = String(data.MinPose || '0 0').trim().split(/\s+/).map((v: string) => parseFloat(v))
   const maxP = String(data.MaxPose || '0 0').trim().split(/\s+/).map((v: string) => parseFloat(v))
-  const res = Math.max(1, Number(data.MapRes) || 20)
+  const rawRes = Number(data.MapRes) || 20
+  const res = Math.max(1, rawRes < 1 ? rawRes * 1000 : rawRes)
   const minX = minP[0]
   const minY = minP[1]
   const maxX = maxP[0]
@@ -304,8 +305,13 @@ function buildMapCache() {
 }
 
 watch(
-  () => store.map.data,
-  () => buildMapCache(),
+  () => [store.map.name, store.map.data, store.mapVersion] as const,
+  ([nextName], [prevName]) => {
+    if (nextName && prevName && nextName !== prevName) {
+      userInteracted = false
+    }
+    buildMapCache()
+  },
   { deep: false }
 )
 

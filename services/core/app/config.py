@@ -49,6 +49,8 @@ def load_config() -> dict:
         cfg["server"]["port"] = int(os.environ["FORKAI_PORT"])
     if os.environ.get("VEHICLE_ID"):
         cfg["vehicleId"] = os.environ["VEHICLE_ID"]
+    if os.environ.get("FORKAI_JARVIS_MAP_DIR"):
+        cfg.setdefault("maps", {})["jarvisMapDir"] = os.environ["FORKAI_JARVIS_MAP_DIR"]
     _merge_runtime_models(cfg)
     return cfg
 

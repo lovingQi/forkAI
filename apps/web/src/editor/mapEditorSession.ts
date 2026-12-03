@@ -13,6 +13,8 @@ import {
 export const MAX_POINTS = 2_000_000
 export const MAX_RADIUS_MM = 2_000
 export const MAX_STROKE_CELLS = 200_000
+const MAX_UNDO_DEPTH = 40
+const GRID_CELL_MM = 1000
 
 export type Rigid = { txMm: number; tyMm: number; yawRad: number }
 
@@ -29,9 +31,17 @@ export class MapEditorSession {
   readonly resolution: number
   readonly sourceMap: Record<string, any>
   dirty = false
+  pointsVersion = 1
   private undoStack: Command[] = []
   private redoStack: Command[] = []
+  private savedDepth = 0
   private uid = 1
+  private dragBefore: Sem[] | null = null
+
+  // 空间网格索引（按 1m×1m 分桶，确保 28 万点下橡皮擦/画笔/矩形删均在毫秒级完成）
+  private spatialIndex: Map<string, Pt[]> | null = null
+  private spatialKeys: Set<string> | null = null
+  private spatialVersion = -1
 
   constructor(map: Record<string, any>, transform: Rigid) {
     const parsed = parseUmcl(map)
@@ -44,12 +54,56 @@ export class MapEditorSession {
     this.uid = this.objects.length + 1
   }
 
+  get canUndo(): boolean {
+    return this.undoStack.length > 0
+  }
+
+  get canRedo(): boolean {
+    return this.redoStack.length > 0
+  }
+
+  markSaved() {
+    this.savedDepth = this.undoStack.length
+    this.dirty = false
+  }
+
+  private syncDirty() {
+    this.dirty = this.undoStack.length !== this.savedDepth
+  }
+
+  private invalidateSpatial() {
+    this.pointsVersion += 1
+    this.spatialVersion = -1
+  }
+
+  private ensureSpatial() {
+    if (this.spatialIndex && this.spatialKeys && this.spatialVersion === this.pointsVersion) {
+      return
+    }
+    const buckets = new Map<string, Pt[]>()
+    const keys = new Set<string>()
+    for (let i = 0; i < this.points.length; i += 1) {
+      const pt = this.points[i]
+      const bk = bucketKey(pt.x, pt.y)
+      let arr = buckets.get(bk)
+      if (!arr) {
+        arr = []
+        buckets.set(bk, arr)
+      }
+      arr.push(pt)
+      keys.add(key(pt))
+    }
+    this.spatialIndex = buckets
+    this.spatialKeys = keys
+    this.spatialVersion = this.pointsVersion
+  }
+
   undo() {
     const command = this.undoStack.pop()
     if (!command) return false
     this.apply(command, false)
     this.redoStack.push(command)
-    this.dirty = true
+    this.syncDirty()
     return true
   }
 
@@ -58,7 +112,7 @@ export class MapEditorSession {
     if (!command) return false
     this.apply(command, true)
     this.undoStack.push(command)
-    this.dirty = true
+    this.syncDirty()
     return true
   }
 
@@ -67,54 +121,121 @@ export class MapEditorSession {
     const maxX = Math.max(a.x, b.x)
     const minY = Math.min(a.y, b.y)
     const maxY = Math.max(a.y, b.y)
-    const kept: Pt[] = []
-    const removed: Pt[] = []
-    for (const point of this.points) {
-      if (point.x >= minX && point.x <= maxX && point.y >= minY && point.y <= maxY) removed.push(point)
-      else kept.push(point)
+    this.ensureSpatial()
+    const buckets = this.spatialIndex!
+    const bx0 = Math.floor(minX / GRID_CELL_MM)
+    const bx1 = Math.floor(maxX / GRID_CELL_MM)
+    const by0 = Math.floor(minY / GRID_CELL_MM)
+    const by1 = Math.floor(maxY / GRID_CELL_MM)
+
+    const hitSet = new Set<Pt>()
+    for (let bx = bx0; bx <= bx1; bx += 1) {
+      for (let by = by0; by <= by1; by += 1) {
+        const list = buckets.get(`${bx}:${by}`)
+        if (!list) continue
+        for (let i = 0; i < list.length; i += 1) {
+          const p = list[i]
+          if (p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY) {
+            hitSet.add(p)
+          }
+        }
+      }
     }
-    if (!removed.length) return false
-    this.pushPoints(kept, removed, true)
+    if (!hitSet.size) return false
+    const kept: Pt[] = []
+    for (let i = 0; i < this.points.length; i += 1) {
+      const p = this.points[i]
+      if (!hitSet.has(p)) kept.push(p)
+    }
+    this.pushPoints(kept)
     return true
   }
 
   erase(path: Pt[], radius: number) {
     if (!validRadius(radius) || path.length === 0) return { ok: false, message: '橡皮直径无效' }
-    const kept = this.points.filter((point) => !path.some((sample) => dist(point, sample) <= radius))
-    if (kept.length === this.points.length) return { ok: false, message: '' }
-    this.pushPoints(kept, this.points, false)
+    this.ensureSpatial()
+    const buckets = this.spatialIndex!
+    const r2 = radius * radius
+    const hitSet = new Set<Pt>()
+
+    // 仅检测路径各段包围盒覆盖的网格桶，28 万点下耗时 < 3ms
+    for (let s = 0; s < path.length; s += 1) {
+      const p0 = s === 0 ? path[0] : path[s - 1]
+      const p1 = path[s]
+      const minX = Math.min(p0.x, p1.x) - radius
+      const maxX = Math.max(p0.x, p1.x) + radius
+      const minY = Math.min(p0.y, p1.y) - radius
+      const maxY = Math.max(p0.y, p1.y) + radius
+      const bx0 = Math.floor(minX / GRID_CELL_MM)
+      const bx1 = Math.floor(maxX / GRID_CELL_MM)
+      const by0 = Math.floor(minY / GRID_CELL_MM)
+      const by1 = Math.floor(maxY / GRID_CELL_MM)
+      for (let bx = bx0; bx <= bx1; bx += 1) {
+        for (let by = by0; by <= by1; by += 1) {
+          const list = buckets.get(`${bx}:${by}`)
+          if (!list) continue
+          for (let i = 0; i < list.length; i += 1) {
+            const pt = list[i]
+            if (hitSet.has(pt)) continue
+            if (distToSegmentSq(pt, p0, p1) <= r2) {
+              hitSet.add(pt)
+            }
+          }
+        }
+      }
+    }
+
+    if (!hitSet.size) return { ok: false, message: '' }
+    const kept: Pt[] = []
+    for (let i = 0; i < this.points.length; i += 1) {
+      const pt = this.points[i]
+      if (!hitSet.has(pt)) kept.push(pt)
+    }
+    this.pushPoints(kept)
     return { ok: true, message: '' }
   }
 
   paint(path: Pt[], radius: number, mode: 'paint' | 'line') {
-    if (!validRadius(radius) || path.length < (mode === 'line' ? 2 : 1)) return { ok: false, message: '尺寸无效' }
-    const estimate = Math.ceil((pathLength(path) * radius) / (this.resolution * this.resolution)) + 1
-    if (estimate > MAX_STROKE_CELLS || this.points.length + estimate > MAX_POINTS) {
-      return { ok: false, message: mode === 'line' ? '这道墙会超过单笔或总点数上限' : '这一笔会超过单笔或总点数上限' }
+    if (!validRadius(radius) || path.length < (mode === 'line' ? 2 : 1)) {
+      return { ok: false, message: '尺寸无效' }
     }
-    const stamps = mode === 'line' ? rasterLine(path[0], path[path.length - 1], radius, this.resolution) : rasterPath(path, radius, this.resolution)
-    const seen = new Set(this.points.map((point) => key(point)))
-    const added = stamps.filter((point) => {
-      const id = key(point)
-      if (seen.has(id)) return false
-      seen.add(id)
-      return true
-    })
+    const strokeArea = pathLength(path) * 2 * radius + Math.PI * radius * radius
+    const estimate = Math.ceil(strokeArea / (this.resolution * this.resolution)) + 1
+    if (estimate > MAX_STROKE_CELLS || this.points.length + estimate > MAX_POINTS) {
+      return {
+        ok: false,
+        message: mode === 'line' ? '这道墙会超过单笔或总点数上限' : '这一笔会超过单笔或总点数上限'
+      }
+    }
+    this.ensureSpatial()
+    const existingKeys = this.spatialKeys!
+    const stamps =
+      mode === 'line'
+        ? rasterLine(path[0], path[path.length - 1], radius, this.resolution)
+        : rasterPath(path, radius, this.resolution)
+    const added: Pt[] = []
+    for (let i = 0; i < stamps.length; i += 1) {
+      const pt = stamps[i]
+      if (existingKeys.has(key(pt))) continue
+      added.push(pt)
+    }
     if (!added.length) return { ok: false, message: '' }
-    if (this.points.length + added.length > MAX_POINTS) return { ok: false, message: '障碍点超过 200 万' }
+    if (this.points.length + added.length > MAX_POINTS) {
+      return { ok: false, message: '障碍点超过 200 万' }
+    }
     const next = this.points.concat(added)
-    this.pushPoints(next, added, true)
+    this.pushPoints(next)
     return { ok: true, message: '' }
   }
 
   transformBy(txMm: number, tyMm: number, yawDeg: number) {
-    const yawRad = yawDeg * Math.PI / 180
+    const yawRad = (yawDeg * Math.PI) / 180
     if (![txMm, tyMm, yawRad].every(Number.isFinite) || (txMm === 0 && tyMm === 0 && yawRad === 0)) {
       return { ok: false, message: '请输入平移或旋转' }
     }
     const after = compose({ txMm, tyMm, yawRad }, this.transform)
     if (this.hasZones() && !quarter(after.yawRad - this.base.yawRad)) {
-      return { ok: false, message: '有功能区时整图旋转只能是 90° 的整数倍' }
+      return { ok: false, message: '有功能区或安全区时整图旋转只能是 90° 的整数倍' }
     }
     this.applyTransform({ txMm, tyMm, yawRad }, after)
     return { ok: true, message: '' }
@@ -124,29 +245,181 @@ export class MapEditorSession {
     if (!this.points.length) return { ok: false, message: '没有可对齐的障碍点' }
     const yawRad = longSideYaw(this.points)
     if (this.hasZones() && !quarter(yawRad)) {
-      return { ok: false, message: '自动对齐需要任意角度旋转，但定位区域仅支持 90° 的整数倍旋转。请使用地图变换的 X/Y 平移。' }
+      return {
+        ok: false,
+        message: '自动对齐需要任意角度旋转，但定位区/安全区仅支持 90° 的整数倍旋转。请使用地图变换的 X/Y 平移。'
+      }
     }
-    const rotated = this.points.map((point) => rotate(point, yawRad))
-    const minX = Math.min(...rotated.map((point) => point.x))
-    const minY = Math.min(...rotated.map((point) => point.y))
+    let minX = Infinity
+    let minY = Infinity
+    for (let i = 0; i < this.points.length; i += 1) {
+      const r = rotate(this.points[i], yawRad)
+      if (r.x < minX) minX = r.x
+      if (r.y < minY) minY = r.y
+    }
     const margin = Math.max(this.resolution, 1)
-    return this.transformBy(-minX + margin, -minY + margin, yawRad * 180 / Math.PI)
+    return this.transformBy(-minX + margin, -minY + margin, (yawRad * 180) / Math.PI)
   }
 
-  addObject(group: string, center: Pt) {
-    const object = createObject(group, this.nextUid(), snap(center, this.resolution))
+  generateUniqueName(group: string): string {
+    const prefixMap: Record<string, string> = {
+      PathPoint: 'p',
+      GoalWithHeading: 'G',
+      Dock: 'D',
+      ChargingPoint: 'C',
+      Reflector: 'R',
+      Pole: 'L',
+      QrCode: 'QR',
+      FeatureLine: 'FL'
+    }
+    const prefix = prefixMap[group] || 'obj'
+    const existing = new Set(this.objects.filter((o) => o.group === group).map((o) => o.name))
+    let idx = 1
+    while (existing.has(`${prefix}${idx}`)) idx += 1
+    return `${prefix}${idx}`
+  }
+
+  addObject(group: string, center: Pt, options?: { yaw?: number; name?: string; snapPos?: boolean }) {
+    const pos =
+      options?.snapPos === false
+        ? { x: Math.round(center.x), y: Math.round(center.y) }
+        : snap(center, this.resolution)
+    const object = createObject(group, this.nextUid(), pos)
+    if (options?.yaw !== undefined && Number.isFinite(options.yaw)) {
+      object.yaw = Math.round(options.yaw * 100) / 100
+    }
+    const requested = options?.name?.trim() || ''
+    if (
+      group === 'PathPoint' &&
+      requested &&
+      this.objects.some((o) => o.kind === 'path' && o.name === requested)
+    ) {
+      object.name = this.generateUniqueName(group)
+    } else {
+      object.name = requested || this.generateUniqueName(group)
+    }
     const after = this.objects.concat(object)
     this.pushObjects(after)
     return object.uid
   }
 
-  updateObject(uid: string, patch: Partial<Sem>) {
-    const after = this.objects.map((object) => object.uid === uid ? { ...object, ...patch } : object)
+  addObjectAtPose(group: string, pose: { x: number; y: number; yaw: number }, name?: string) {
+    return this.addObject(group, { x: pose.x, y: pose.y }, { yaw: pose.yaw, name, snapPos: false })
+  }
+
+  updateObject(uid: string, patch: Partial<Sem>): { ok: boolean; message?: string } {
+    const prev = this.objects.find((o) => o.uid === uid)
+    if (!prev || prev.readonly) return { ok: false }
+    const oldName = prev.name
+    const nextName = patch.name !== undefined ? patch.name.trim() : oldName
+    if (
+      prev.kind === 'path' &&
+      nextName &&
+      nextName !== oldName &&
+      this.objects.some((o) => o.uid !== uid && o.kind === 'path' && o.name === nextName)
+    ) {
+      return { ok: false, message: `路径点名称「${nextName}」已存在，请使用唯一名称` }
+    }
+    const renamedPath = prev.kind === 'path' && nextName && oldName && nextName !== oldName
+
+    const after = this.objects.map((object) => {
+      if (object.uid === uid) return { ...object, ...patch, ...(patch.name !== undefined ? { name: nextName } : {}) }
+      if (renamedPath && object.kind === 'path' && object.connections?.length) {
+        let touched = false
+        const conns = object.connections.map((c) => {
+          if (c.name !== oldName) return c
+          touched = true
+          const posture =
+            c.posture && c.posture.startsWith(`${oldName}:`)
+              ? `${nextName}${c.posture.slice(oldName.length)}`
+              : c.posture
+          return { ...c, name: nextName, posture }
+        })
+        if (touched) return { ...object, connections: conns }
+      }
+      return object
+    })
     this.pushObjects(after)
+    return { ok: true }
   }
 
   removeObject(uid: string) {
-    this.pushObjects(this.objects.filter((object) => object.uid !== uid))
+    const target = this.objects.find((o) => o.uid === uid)
+    if (!target || target.readonly) return
+    const removedPathName = target.kind === 'path' ? target.name : ''
+    const after = this.objects
+      .filter((object) => object.uid !== uid)
+      .map((object) => {
+        if (removedPathName && object.kind === 'path' && object.connections?.length) {
+          const nextConns = object.connections.filter((c) => c.name !== removedPathName)
+          if (nextConns.length !== object.connections.length) {
+            return { ...object, connections: nextConns }
+          }
+        }
+        return object
+      })
+    this.pushObjects(after)
+  }
+
+  togglePathConnection(
+    fromUid: string,
+    toUid: string,
+    options: { bidirectional?: boolean; postureDir?: 'F' | 'B' | 'O' } = {}
+  ): { ok: boolean; action: 'added' | 'removed' | 'noop'; message: string } {
+    if (fromUid === toUid) return { ok: false, action: 'noop', message: '不能连接同一个路径点' }
+    const fromObj = this.objects.find((o) => o.uid === fromUid && o.kind === 'path')
+    const toObj = this.objects.find((o) => o.uid === toUid && o.kind === 'path')
+    if (!fromObj || !toObj || !fromObj.position || !toObj.position) {
+      return { ok: false, action: 'noop', message: '请选择两个有效路径点' }
+    }
+    if (!fromObj.name.trim() || !toObj.name.trim()) {
+      return { ok: false, action: 'noop', message: '路径点缺少名称，请先命名后再连线' }
+    }
+
+    const bidirectional = options.bidirectional !== false
+    const dir = options.postureDir || 'F'
+    const cost = Math.round(dist(fromObj.position, toObj.position))
+    const existsForward = (fromObj.connections || []).some((c) => c.name === toObj.name)
+
+    const after = cloneObjects(this.objects)
+    const a = after.find((o) => o.uid === fromUid)!
+    const b = after.find((o) => o.uid === toUid)!
+    a.connections = a.connections || []
+    b.connections = b.connections || []
+
+    if (existsForward) {
+      a.connections = a.connections.filter((c) => c.name !== toObj.name)
+      if (bidirectional) {
+        b.connections = b.connections.filter((c) => c.name !== fromObj.name)
+      }
+      this.pushObjects(after)
+      return {
+        ok: true,
+        action: 'removed',
+        message: `已断开 ${fromObj.name} ${bidirectional ? '⇄' : '→'} ${toObj.name}`
+      }
+    }
+
+    a.connections.push({
+      name: toObj.name,
+      cost,
+      posture: `::${dir}`,
+      type: 0
+    })
+    if (bidirectional && !b.connections.some((c) => c.name === fromObj.name)) {
+      b.connections.push({
+        name: fromObj.name,
+        cost,
+        posture: `::${dir}`,
+        type: 0
+      })
+    }
+    this.pushObjects(after)
+    return {
+      ok: true,
+      action: 'added',
+      message: `已连接 ${fromObj.name} ${bidirectional ? '⇄' : '→'} ${toObj.name}（${(cost / 1000).toFixed(2)}m）`
+    }
   }
 
   beginObjectDrag() {
@@ -163,10 +436,15 @@ export class MapEditorSession {
     return changed
   }
 
-  private dragBefore: Sem[] | null = null
-
-  pick(world: Pt, tolerance: number, previous?: string, allow: (object: Sem) => boolean = () => true): Sem | undefined {
-    const handles = this.objects.filter((object) => allow(object) && nearObject(object, world, tolerance))
+  pick(
+    world: Pt,
+    tolerance: number,
+    previous?: string,
+    allow: (object: Sem) => boolean = () => true
+  ): Sem | undefined {
+    const handles = this.objects.filter(
+      (object) => !object.readonly && object.kind !== 'raw' && allow(object) && nearObject(object, world, tolerance)
+    )
     const precise = handles.filter((object) => object.kind !== 'zone')
     const zones = handles.filter((object) => object.kind === 'zone').sort((a, b) => area(a) - area(b))
     const order = [...precise, ...zones]
@@ -174,6 +452,20 @@ export class MapEditorSession {
     if (!previous) return order[0]
     const index = order.findIndex((object) => object.uid === previous)
     return order[(index + 1) % order.length]
+  }
+
+  pickPathPoint(world: Pt, tolerance: number): Sem | undefined {
+    let best: Sem | undefined
+    let bestDist = Infinity
+    for (const object of this.objects) {
+      if (object.kind !== 'path' || !object.position) continue
+      const d = dist(object.position, world)
+      if (d <= tolerance && d < bestDist) {
+        best = object
+        bestDist = d
+      }
+    }
+    return best
   }
 
   toMap() {
@@ -184,7 +476,21 @@ export class MapEditorSession {
   }
 
   hasZones() {
-    return this.objects.some((object) => object.kind === 'zone')
+    return this.objects.some(
+      (object) => object.kind === 'zone' || object.kind === 'safety-area' || object.kind === 'raw'
+    )
+  }
+
+  private pushCommand(command: Command) {
+    if (this.undoStack.length < this.savedDepth) this.savedDepth = -1
+    this.undoStack.push(command)
+    if (this.undoStack.length > MAX_UNDO_DEPTH) {
+      const overflow = this.undoStack.length - MAX_UNDO_DEPTH
+      this.undoStack.splice(0, overflow)
+      this.savedDepth = this.savedDepth >= overflow ? this.savedDepth - overflow : -1
+    }
+    this.redoStack = []
+    this.syncDirty()
   }
 
   private nextUid() {
@@ -192,27 +498,28 @@ export class MapEditorSession {
     return `new-${this.uid}`
   }
 
-  private pushPoints(next: Pt[], changed: Pt[], added: boolean) {
+  private pushPoints(next: Pt[]) {
     const before = this.points
     this.points = next
-    this.undoStack.push({
+    this.invalidateSpatial()
+    this.pushCommand({
       kind: 'points',
-      undo: () => { this.points = before },
-      redo: () => { this.points = next }
+      undo: () => {
+        this.points = before
+        this.invalidateSpatial()
+      },
+      redo: () => {
+        this.points = next
+        this.invalidateSpatial()
+      }
     })
-    this.redoStack = []
-    this.dirty = true
-    void changed
-    void added
   }
 
   private pushObjects(after: Sem[]) {
     const before = cloneObjects(this.objects)
     const afterCopy = cloneObjects(after)
     this.objects = afterCopy
-    this.undoStack.push({ kind: 'objects', before, after: afterCopy })
-    this.redoStack = []
-    this.dirty = true
+    this.pushCommand({ kind: 'objects', before, after: afterCopy })
   }
 
   private applyTransform(delta: Rigid, after: Rigid) {
@@ -222,24 +529,24 @@ export class MapEditorSession {
     this.points = this.points.map((point) => applyRigid(point, delta))
     this.objects = this.objects.map((object) => transformObject(object, delta))
     this.transform = after
+    this.invalidateSpatial()
     const redoPoints = this.points.map((point) => ({ ...point }))
     const afterObjects = cloneObjects(this.objects)
-    this.undoStack.push({
+    this.pushCommand({
       kind: 'points',
       undo: () => {
         this.points = undoPoints
         this.objects = beforeObjects
         this.transform = before
+        this.invalidateSpatial()
       },
       redo: () => {
         this.points = redoPoints
         this.objects = afterObjects
         this.transform = after
+        this.invalidateSpatial()
       }
     })
-    this.redoStack = []
-    this.dirty = true
-    void afterObjects
   }
 
   private apply(command: Command, forward: boolean) {
@@ -254,6 +561,7 @@ export class MapEditorSession {
     }
     this.points = (forward ? command.redoPoints : command.undoPoints).map((point) => ({ ...point }))
     this.transform = forward ? { ...command.after } : { ...command.before }
+    this.invalidateSpatial()
   }
 }
 
@@ -266,8 +574,9 @@ export function createObject(group: string, uid: string, center: Pt): Sem {
   if (group === 'Pole') return { uid, group, name: '', kind: 'pole', position: center, yaw: 0, source: { type: 2 } }
   if (group === 'QrCode') return { uid, group, name: '', kind: 'qr-code', position: center, yaw: 0, source: { type: 3 } }
   if (group === 'Dock') return { uid, group, name: '', kind: 'dock', position: center, yaw: 0, source }
+  if (group === 'ChargingPoint') return { uid, group, name: '', kind: 'charge', position: center, yaw: 0, source }
   if (group === 'GoalWithHeading') return { uid, group, name: '', kind: 'goal', position: center, yaw: 0, source }
-  if (group === 'PathPoint') return { uid, group, name: '', kind: 'path', position: center, yaw: 0, connections: [], source }
+  if (group === 'PathPoint') return { uid, group, name: '', kind: 'path', position: center, yaw: 0, liftWarehouse: false, connections: [], source }
   return {
     uid,
     group,
@@ -287,7 +596,11 @@ export function objectCenter(object: Sem): Pt {
   return { x: 0, y: 0 }
 }
 
-export const ALL_ADD_GROUPS = [...FEATURE_GROUPS, ...PLACE_GROUPS, ...ZONE_GROUPS]
+export const ALL_ADD_GROUPS = [...PLACE_GROUPS, ...FEATURE_GROUPS, ...ZONE_GROUPS]
+
+function bucketKey(x: number, y: number): string {
+  return `${Math.floor(x / GRID_CELL_MM)}:${Math.floor(y / GRID_CELL_MM)}`
+}
 
 function cloneObjects(objects: Sem[]): Sem[] {
   return objects.map((object) => ({
@@ -297,7 +610,11 @@ function cloneObjects(objects: Sem[]): Sem[] {
     position: object.position ? { ...object.position } : undefined,
     min: object.min ? { ...object.min } : undefined,
     max: object.max ? { ...object.max } : undefined,
-    connections: object.connections?.map((conn) => ({ ...conn }))
+    polygon: object.polygon?.map((pt) => ({ ...pt })),
+    connections: object.connections?.map((conn) => ({
+      ...conn,
+      extra: conn.extra ? JSON.parse(JSON.stringify(conn.extra)) : undefined
+    }))
   }))
 }
 
@@ -313,21 +630,61 @@ function rotate(point: Pt, yaw: number): Pt {
 }
 
 function transformObject(object: Sem, rigid: Rigid): Sem {
-  const next = { ...object }
+  if (object.kind === 'raw') return object
+  const next: Sem = { ...object }
+  if (next.kind === 'safety-area') {
+    next.transformed = true
+  }
   if (next.position) next.position = applyRigid(next.position, rigid)
   if (next.start) next.start = applyRigid(next.start, rigid)
   if (next.end) next.end = applyRigid(next.end, rigid)
-  if (next.min && next.max) {
+  if (next.polygon && next.polygon.length >= 2) {
+    next.polygon = next.polygon.map((pt) => applyRigid(pt, rigid))
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    for (const pt of next.polygon) {
+      if (pt.x < minX) minX = pt.x
+      if (pt.x > maxX) maxX = pt.x
+      if (pt.y < minY) minY = pt.y
+      if (pt.y > maxY) maxY = pt.y
+    }
+    next.min = { x: minX, y: minY }
+    next.max = { x: maxX, y: maxY }
+  } else if (next.min && next.max) {
     const corners = [
       applyRigid(next.min, rigid),
       applyRigid({ x: next.min.x, y: next.max.y }, rigid),
       applyRigid({ x: next.max.x, y: next.min.y }, rigid),
       applyRigid(next.max, rigid)
     ]
-    next.min = { x: Math.min(...corners.map((point) => point.x)), y: Math.min(...corners.map((point) => point.y)) }
-    next.max = { x: Math.max(...corners.map((point) => point.x)), y: Math.max(...corners.map((point) => point.y)) }
+    next.min = {
+      x: Math.min(corners[0].x, corners[1].x, corners[2].x, corners[3].x),
+      y: Math.min(corners[0].y, corners[1].y, corners[2].y, corners[3].y)
+    }
+    next.max = {
+      x: Math.max(corners[0].x, corners[1].x, corners[2].x, corners[3].x),
+      y: Math.max(corners[0].y, corners[1].y, corners[2].y, corners[3].y)
+    }
   }
-  if (next.yaw !== undefined) next.yaw = Math.round((next.yaw + rigid.yawRad * 180 / Math.PI) * 100) / 100
+  if (next.kind === 'path' && next.connections?.length && Math.abs(rigid.yawRad) > 1e-9) {
+    next.connections = next.connections.map((conn) => {
+      if (Number(conn.type) !== 1) return conn
+      const c1 = rotate({ x: Number(conn.x1) || 0, y: Number(conn.y1) || 0 }, rigid.yawRad)
+      const c2 = rotate({ x: Number(conn.x2) || 0, y: Number(conn.y2) || 0 }, rigid.yawRad)
+      return {
+        ...conn,
+        x1: Math.round(c1.x),
+        y1: Math.round(c1.y),
+        x2: Math.round(c2.x),
+        y2: Math.round(c2.y)
+      }
+    })
+  }
+  if (next.yaw !== undefined) {
+    next.yaw = Math.round((next.yaw + (rigid.yawRad * 180) / Math.PI) * 100) / 100
+  }
   return next
 }
 
@@ -354,45 +711,77 @@ function dist(a: Pt, b: Pt) {
   return Math.hypot(a.x - b.x, a.y - b.y)
 }
 
+function distToSegmentSq(point: Pt, start: Pt, end: Pt): number {
+  const dx = end.x - start.x
+  const dy = end.y - start.y
+  const len2 = dx * dx + dy * dy
+  if (len2 === 0) {
+    const px = point.x - start.x
+    const py = point.y - start.y
+    return px * px + py * py
+  }
+  const t = Math.max(0, Math.min(1, ((point.x - start.x) * dx + (point.y - start.y) * dy) / len2))
+  const px = point.x - (start.x + dx * t)
+  const py = point.y - (start.y + dy * t)
+  return px * px + py * py
+}
+
 function key(point: Pt) {
   return `${Math.round(point.x)}:${Math.round(point.y)}`
 }
 
 function snap(point: Pt, resolution: number): Pt {
-  return { x: Math.round(point.x / resolution) * resolution, y: Math.round(point.y / resolution) * resolution }
+  return {
+    x: Math.round(point.x / resolution) * resolution,
+    y: Math.round(point.y / resolution) * resolution
+  }
 }
 
 function rasterPath(path: Pt[], radius: number, resolution: number): Pt[] {
-  const points: Pt[] = []
+  const unique = new Map<string, Pt>()
   for (let index = 0; index < path.length; index += 1) {
-    points.push(...disk(path[index], radius, resolution))
-    if (index > 0) points.push(...rasterLine(path[index - 1], path[index], radius, resolution))
+    stampDisk(unique, path[index], radius, resolution)
+    if (index > 0) stampLine(unique, path[index - 1], path[index], radius, resolution)
   }
-  return points
+  return Array.from(unique.values())
 }
 
 function rasterLine(start: Pt, end: Pt, radius: number, resolution: number): Pt[] {
-  const length = Math.max(dist(start, end), 1)
-  const steps = Math.ceil(length / resolution)
-  const points: Pt[] = []
-  for (let step = 0; step <= steps; step += 1) {
-    const t = step / steps
-    points.push(...disk({ x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t }, radius, resolution))
-  }
-  return points
+  const unique = new Map<string, Pt>()
+  stampLine(unique, start, end, radius, resolution)
+  return Array.from(unique.values())
 }
 
-function disk(center: Pt, radius: number, resolution: number): Pt[] {
-  const points: Pt[] = []
+function stampLine(target: Map<string, Pt>, start: Pt, end: Pt, radius: number, resolution: number) {
+  const length = Math.max(dist(start, end), 1)
+  const steps = Math.ceil(length / resolution)
+  for (let step = 0; step <= steps; step += 1) {
+    const t = step / steps
+    stampDisk(
+      target,
+      { x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t },
+      radius,
+      resolution
+    )
+  }
+}
+
+function stampDisk(target: Map<string, Pt>, center: Pt, radius: number, resolution: number) {
   const reach = Math.ceil(radius / resolution)
   const origin = snap(center, resolution)
+  const r2 = radius * radius
   for (let ix = -reach; ix <= reach; ix += 1) {
     for (let iy = -reach; iy <= reach; iy += 1) {
-      const point = { x: origin.x + ix * resolution, y: origin.y + iy * resolution }
-      if (dist(point, center) <= radius) points.push(point)
+      const x = origin.x + ix * resolution
+      const y = origin.y + iy * resolution
+      const dx = x - center.x
+      const dy = y - center.y
+      if (dx * dx + dy * dy <= r2) {
+        const id = `${Math.round(x)}:${Math.round(y)}`
+        if (!target.has(id)) target.set(id, { x, y })
+      }
     }
   }
-  return points
 }
 
 function pathLength(path: Pt[]) {
@@ -403,18 +792,18 @@ function pathLength(path: Pt[]) {
 
 function nearObject(object: Sem, world: Pt, tolerance: number) {
   if (object.kind === 'zone' && object.min && object.max) {
-    return world.x >= object.min.x && world.x <= object.max.x && world.y >= object.min.y && world.y <= object.max.y
+    return (
+      world.x >= object.min.x &&
+      world.x <= object.max.x &&
+      world.y >= object.min.y &&
+      world.y <= object.max.y
+    )
   }
-  if (object.kind === 'feature-line' && object.start && object.end) return distanceToSegment(world, object.start, object.end) <= tolerance
+  if (object.kind === 'feature-line' && object.start && object.end) {
+    return Math.sqrt(distToSegmentSq(world, object.start, object.end)) <= tolerance
+  }
   if (object.position) return dist(object.position, world) <= tolerance
   return false
-}
-
-function distanceToSegment(point: Pt, start: Pt, end: Pt) {
-  const length2 = (end.x - start.x) ** 2 + (end.y - start.y) ** 2
-  if (length2 === 0) return dist(point, start)
-  const t = Math.max(0, Math.min(1, ((point.x - start.x) * (end.x - start.x) + (point.y - start.y) * (end.y - start.y)) / length2))
-  return dist(point, { x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t })
 }
 
 function area(object: Sem) {
@@ -433,9 +822,19 @@ function longSideYaw(points: Pt[]) {
     const current = hull[index]
     const next = hull[(index + 1) % hull.length]
     const angle = Math.atan2(next.y - current.y, next.x - current.x)
-    const rotated = hull.map((point) => rotate(point, -angle))
-    const width = Math.max(...rotated.map((point) => point.x)) - Math.min(...rotated.map((point) => point.x))
-    const height = Math.max(...rotated.map((point) => point.y)) - Math.min(...rotated.map((point) => point.y))
+    let minX = Infinity
+    let maxX = -Infinity
+    let minY = Infinity
+    let maxY = -Infinity
+    for (let j = 0; j < hull.length; j += 1) {
+      const r = rotate(hull[j], -angle)
+      if (r.x < minX) minX = r.x
+      if (r.x > maxX) maxX = r.x
+      if (r.y < minY) minY = r.y
+      if (r.y > maxY) maxY = r.y
+    }
+    const width = maxX - minX
+    const height = maxY - minY
     if (width * height < bestArea) {
       bestArea = width * height
       bestAngle = angle
@@ -451,18 +850,29 @@ function longSideYaw(points: Pt[]) {
 }
 
 function convexHull(points: Pt[]): Pt[] {
-  const unique = [...new Map(points.map((point) => [`${point.x},${point.y}`, point])).values()]
-    .sort((left, right) => left.x === right.x ? left.y - right.y : left.x - right.x)
+  const uniqueMap = new Map<string, Pt>()
+  for (let i = 0; i < points.length; i += 1) {
+    const p = points[i]
+    const k = `${p.x},${p.y}`
+    if (!uniqueMap.has(k)) uniqueMap.set(k, p)
+  }
+  const unique = [...uniqueMap.values()].sort((left, right) =>
+    left.x === right.x ? left.y - right.y : left.x - right.x
+  )
   if (unique.length <= 2) return unique
   const lower: Pt[] = []
   const upper: Pt[] = []
   for (const point of unique) {
-    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], point) <= 0) lower.pop()
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], point) <= 0) {
+      lower.pop()
+    }
     lower.push(point)
   }
   for (let index = unique.length - 1; index >= 0; index -= 1) {
     const point = unique[index]
-    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], point) <= 0) upper.pop()
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], point) <= 0) {
+      upper.pop()
+    }
     upper.push(point)
   }
   lower.pop()

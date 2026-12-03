@@ -177,3 +177,166 @@ export async function runAdhoc(flow: Record<string, any>) {
   const { data } = await http.post('/hmi/run-adhoc', flow)
   return data as { succeed: boolean; flowId: string }
 }
+
+export interface VehicleMapItem {
+  name: string
+  displayName: string
+  sizeBytes: number
+  updatedAt: number
+  header: string
+  mapRes: number
+  unit: 'mm' | 'm'
+  widthM: number
+  heightM: number
+  numPoints: number
+  pointCount: number
+  pathPointCount: number
+  goalCount: number
+  dockCount: number
+  chargeCount: number
+  areaCount: number
+  valid: boolean
+  isConfigured: boolean
+  isLoaded: boolean
+  thumbUrl: string
+}
+
+export interface VehicleMapListResponse {
+  available: boolean
+  reason: string
+  dir: string
+  configuredName: string
+  loadedName: string
+  syncState: 'synced' | 'mismatch' | 'config_only' | 'partial' | 'unknown'
+  vehicleOnline: boolean
+  items: VehicleMapItem[]
+}
+
+export interface VehicleMapDocument {
+  name: string
+  displayName: string
+  updatedAt: number
+  sizeBytes: number
+  isConfigured: boolean
+  isLoaded: boolean
+  data: Record<string, any>
+}
+
+export interface VehicleMapActivation {
+  succeed: boolean
+  name?: string
+  reloaded: boolean
+  vehicleOnline?: boolean
+  sameMap?: boolean
+  needRelocalizeHint?: boolean
+  status?: 'reloaded' | 'saved_offline'
+  error?: string
+  message: string
+}
+
+export async function listVehicleMaps(): Promise<VehicleMapListResponse> {
+  const { data } = await http.get('/hmi/maps')
+  return data
+}
+
+export async function getVehicleMapDocument(name: string): Promise<VehicleMapDocument> {
+  const { data } = await http.get(`/hmi/maps/${encodeURIComponent(name)}`)
+  return data
+}
+
+export async function fetchVehicleMapThumbnailBlob(
+  name: string,
+  theme: 'light' | 'dark',
+  version?: string
+): Promise<Blob> {
+  const { data } = await http.get(`/hmi/maps/${encodeURIComponent(name)}/thumbnail`, {
+    params: version ? { theme, v: version } : { theme },
+    responseType: 'blob'
+  })
+  return data as Blob
+}
+
+export async function saveVehicleMap(
+  name: string,
+  mapData: Record<string, any>,
+  options: { reload?: boolean } = {}
+) {
+  const { data } = await http.put(
+    `/hmi/maps/${encodeURIComponent(name)}`,
+    { data: mapData, reload: !!options.reload },
+    { headers: unlockHeader() }
+  )
+  return data as {
+    succeed: boolean
+    name: string
+    displayName: string
+    updatedAt: number
+    sizeBytes: number
+    backupCreated: boolean
+    isActive: boolean
+    isConfigured: boolean
+    isLoaded: boolean
+    reloaded?: boolean
+    reloadError?: string
+    reloadMessage?: string
+    activation?: VehicleMapActivation
+  }
+}
+
+export async function saveVehicleMapAs(
+  name: string,
+  mapData: Record<string, any>,
+  options: { overwrite?: boolean; activate?: boolean } = {}
+) {
+  const { data } = await http.post(
+    '/hmi/maps',
+    {
+      name,
+      data: mapData,
+      overwrite: !!options.overwrite,
+      activate: !!options.activate
+    },
+    { headers: unlockHeader() }
+  )
+  return data as {
+    succeed: boolean
+    name: string
+    displayName: string
+    updatedAt: number
+    sizeBytes: number
+    isActive: boolean
+    isConfigured?: boolean
+    isLoaded?: boolean
+    reloaded?: boolean
+    reloadError?: string
+    reloadMessage?: string
+    activation?: VehicleMapActivation
+  }
+}
+
+export async function activateVehicleMap(name: string): Promise<VehicleMapActivation> {
+  const { data } = await http.post(
+    `/hmi/maps/${encodeURIComponent(name)}/activate`,
+    {},
+    { headers: unlockHeader() }
+  )
+  return data
+}
+
+export async function publishMappingDraft(body: {
+  draftId: string
+  targetName: string
+  overwrite?: boolean
+  activate?: boolean
+}) {
+  const { data } = await http.post('/hmi/maps/publish-draft', body, { headers: unlockHeader() })
+  return data as {
+    succeed: boolean
+    name: string
+    displayName: string
+    reloaded?: boolean
+    reloadError?: string
+    reloadMessage?: string
+    activation?: VehicleMapActivation
+  }
+}

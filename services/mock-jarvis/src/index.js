@@ -15,21 +15,77 @@ const HOST = process.env.MOCK_JARVIS_HOST || '127.0.0.1'
 const PORT = Number(process.env.MOCK_JARVIS_PORT || 8080)
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
-// 仿真专用地图（真车走 Jarvis 自身 /api/map，不读此文件）
+// 仿真专用地图目录（真车走 Jarvis 自身 /usr/local/urobot/params/map）
+const MAP_DIR = process.env.MOCK_MAP_DIR
+  ? path.resolve(process.env.MOCK_MAP_DIR)
+  : path.join(__dirname, '../maps')
 let mapData = null
-function loadMapData() {
-  const mapPath = process.env.MOCK_MAP_PATH
-    ? path.resolve(process.env.MOCK_MAP_PATH)
-    : path.join(__dirname, '../maps/umcl-map3.json')
+let activeMapFile = 'umcl-map3.json'
+let activeMapMd5 = ''
+
+function validateMapFileName(name) {
+  const s = String(name || '').trim()
+  if (!s || s.toLowerCase() === 'map.json' || !s.toLowerCase().endsWith('.json')) return ''
+  if (s.includes('/') || s.includes('\\') || s.includes('..') || s.startsWith('.')) return ''
+  return s
+}
+
+function loadMapFile(name) {
+  const clean = validateMapFileName(name)
+  if (!clean) return { ok: false, error: 'invalid_map_name', message: '地图文件名无效' }
+  const mapPath = path.join(MAP_DIR, clean)
+  if (!fs.existsSync(mapPath)) {
+    return { ok: false, error: 'map_not_found', message: '目标地图文件不存在' }
+  }
   try {
-    mapData = JSON.parse(fs.readFileSync(mapPath, 'utf8'))
-    console.log(`【mock车】已加载地图 ${mapPath} Header=${mapData?.Header || ''}`)
+    const raw = fs.readFileSync(mapPath, 'utf8')
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || !parsed.Header || parsed.MapRes === undefined) {
+      return { ok: false, error: 'invalid_map_file', message: '目标地图文件损坏或缺少必需字段' }
+    }
+    const md5 = crypto.createHash('md5').update(raw).digest('hex')
+    const changed = activeMapFile !== clean || activeMapMd5 !== md5
+    mapData = parsed
+    activeMapFile = clean
+    activeMapMd5 = md5
+    console.log(`【mock车】已加载地图 ${mapPath} Header=${mapData?.Header || ''} changed=${changed}`)
+    return { ok: true, name: clean, changed }
   } catch (e) {
-    mapData = null
     console.error(`【mock车】地图加载失败 ${mapPath}: ${e.message}`)
+    return { ok: false, error: 'invalid_map_file', message: e.message }
   }
 }
-loadMapData()
+
+function loadInitialMapData() {
+  if (process.env.MOCK_MAP_PATH) {
+    const mapPath = path.resolve(process.env.MOCK_MAP_PATH)
+    try {
+      const raw = fs.readFileSync(mapPath, 'utf8')
+      mapData = JSON.parse(raw)
+      activeMapFile = path.basename(mapPath)
+      activeMapMd5 = crypto.createHash('md5').update(raw).digest('hex')
+      console.log(`【mock车】已加载地图 ${mapPath} Header=${mapData?.Header || ''}`)
+      return
+    } catch (e) {
+      mapData = null
+      console.error(`【mock车】地图加载失败 ${mapPath}: ${e.message}`)
+      return
+    }
+  }
+  let target = 'umcl-map3.json'
+  try {
+    const cfgPath = path.join(MAP_DIR, 'map.json')
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
+      const clean = validateMapFileName(cfg?.name)
+      if (clean && fs.existsSync(path.join(MAP_DIR, clean))) target = clean
+    }
+  } catch {
+    /* ignore */
+  }
+  loadMapFile(target)
+}
+loadInitialMapData()
 
 let paramsInfo = {}
 let paramValues = {}
@@ -110,8 +166,15 @@ function paramsPayload() {
 }
 
 function isMoving() {
-  if (state.mode !== 'Idle' && state.mode !== 'Stopped') return true
-  if (Math.abs(state.vel[0]) > 10 || Math.abs(state.vel[1]) > 10) return true
+  const m = String(state.mode || '').toLowerCase()
+  if (m && m !== 'idle' && m !== 'stop' && m !== 'stopped') return true
+  if (
+    Math.abs(state.vel[0] || 0) > 10 ||
+    Math.abs(state.vel[1] || 0) > 10 ||
+    Math.abs(state.vel[2] || 0) > 0.05
+  ) {
+    return true
+  }
   return false
 }
 
@@ -143,7 +206,7 @@ const state = {
   // status = "mode,子状态" 组合串（JWebService.cpp:154）
   mode: 'Idle',
   substatus: 'Idle',
-  map_name: (mapData && mapData.Header) || 'demo-map',
+  map_name: activeMapFile || 'umcl-map3.json',
   score: 0.98,
   battery: 87,
   charing: false,
@@ -963,6 +1026,49 @@ function handleControl(action, payload) {
     case 'schedulerthis':
       console.log('【mock车】警告：schedulerthis 已废弃（真车 404），请用 /api/control/scheduler')
       break
+    case 'map': {
+      const target = String(p.name || '').trim()
+      if (!validateMapFileName(target)) {
+        return { succeed: false, error: 'invalid_map_name', message: '地图文件名无效', map_name: state.map_name }
+      }
+      if (isMoving()) {
+        return { succeed: false, error: 'robot_moving', message: '车辆运动中，禁止切换或重载地图', map_name: state.map_name }
+      }
+      if (currentRoutes.routes && currentRoutes.routes !== 'TEMP_DEFAULT') {
+        return { succeed: false, error: 'route_busy', message: '车端路线执行中，禁止切换或重载地图', map_name: state.map_name }
+      }
+      const prevName = state.map_name
+      const loaded = loadMapFile(target)
+      if (!loaded.ok) {
+        return { succeed: false, error: loaded.error, message: loaded.message, map_name: state.map_name }
+      }
+      state.map_name = loaded.name
+      try {
+        const cfgPath = path.join(MAP_DIR, 'map.json')
+        let existing = {}
+        if (fs.existsSync(cfgPath)) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) existing = parsed
+          } catch {
+            existing = {}
+          }
+        }
+        existing.name = loaded.name
+        const tmpPath = path.join(MAP_DIR, `.mock_map_tmp_${process.pid}_${Date.now()}.json`)
+        fs.writeFileSync(tmpPath, JSON.stringify(existing, null, 2) + '\n', 'utf8')
+        fs.renameSync(tmpPath, cfgPath)
+      } catch {
+        /* ignore if map dir is read-only */
+      }
+      return {
+        succeed: true,
+        map_name: state.map_name,
+        reloaded: true,
+        changed: loaded.changed,
+        need_relocalize: prevName !== loaded.name
+      }
+    }
     case 'localize': {
       if (p.target === 'pose') {
         const x = Number(p.poseX)
@@ -1033,6 +1139,11 @@ const server = http.createServer((req, res) => {
         /* ignore */
       }
       if (p.battery !== undefined) state.battery = Number(p.battery)
+      if (p.mode !== undefined) state.mode = String(p.mode)
+      if (p.substatus !== undefined) state.substatus = String(p.substatus)
+      if (Array.isArray(p.vel) && p.vel.length >= 3) {
+        state.vel = [Number(p.vel[0]) || 0, Number(p.vel[1]) || 0, Number(p.vel[2]) || 0]
+      }
       if (p.alarm !== undefined) {
         state.alarm = String(p.alarm)
         if (state.alarm === 'normal' && p.truck_state === undefined) {

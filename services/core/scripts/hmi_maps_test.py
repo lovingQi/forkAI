@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""车端正式地图管理（/api/hmi/maps）单元 + 联调验证脚本。
+
+模式：
+- 始终先运行纯本地单元测试（临时目录隔离，验证文件校验、缩略图 PNG、备份滚动、安全区保留、map.json 同步）
+- 当 mock-jarvis (:8080) 与 forkai-core (:19000) 在线时，自动追加端到端 HTTP/WS 联调测试
+  （加 --unit-only 仅跑单元测试）
+
+用法（services/core 目录下）：
+  .venv/bin/python scripts/hmi_maps_test.py
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+import httpx
+
+CORE_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(CORE_DIR))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from app.api.routes_hmi import _vehicle_busy_reason  # noqa: E402
+from app.hmi.maps import VehicleMapError, VehicleMapService, normalize_draft_umcl, normalize_map_name  # noqa: E402
+from _site_helper import clear_site_via_kiosk  # noqa: E402
+
+BASE = "http://127.0.0.1:19000"
+MOCK = "http://127.0.0.1:8080"
+RESULTS: list[tuple[str, bool]] = []
+
+
+def check(name: str, cond: bool, detail: str = "") -> None:
+    RESULTS.append((name, cond))
+    print(f"[HMI-MAPS] {'PASS' if cond else 'FAIL'}  {name}  {detail}", flush=True)
+
+
+def _sample_umcl(name_prefix: str = "p") -> dict:
+    return {
+        "Header": "umcl-map3",
+        "MapRes": 20,
+        "MinPose": "-5000 -4000",
+        "MaxPose": "5000 4000",
+        "NumLines": 0,
+        "NumPoints": 4,
+        "ObsPoints": [[-4000, -3000, 3000], [4000, -3000, 3000]],
+        "ObsLines": [],
+        "Objs": {
+            "AvoidArea": [{"name": "a1", "points": "-1000 -1000 1000 1000", "pose": "0 0 0"}],
+            "IOSheildArea": [{"name": "io1", "points": "-2000 500 -1200 1500", "pose": "-1600 1000 0"}],
+            "PathPoint": [
+                {
+                    "name": f"{name_prefix}1",
+                    "pose": "-2000 0 0",
+                    "connections": [{"name": f"{name_prefix}2", "cost": 4000, "posture": f"{name_prefix}2:F", "type": 0}],
+                },
+                {
+                    "name": f"{name_prefix}2",
+                    "pose": "2000 0 0",
+                    "connections": [],
+                },
+            ],
+            "Dock": [{"name": "d1", "pose": "3000 -2000 180"}],
+        },
+    }
+
+
+def run_unit_tests() -> None:
+    # 1. 文件名防穿越与保留名校验
+    bad_names = ["", "map.json", "MAP.JSON", "../a.json", "a/b.json", ".hidden.json", "foo.txt", "a\\b.json"]
+    bad_ok = True
+    for bn in bad_names:
+        try:
+            normalize_map_name(bn)
+            bad_ok = False
+        except VehicleMapError:
+            pass
+    check("U1.非法文件名与保留名拦截", bad_ok)
+    check(
+        "U2.合法中英文名与自动补后缀",
+        normalize_map_name("weiron.json") == "weiron.json"
+        and normalize_map_name("A区仓库", auto_suffix=True) == "A区仓库.json",
+    )
+
+    with tempfile.TemporaryDirectory(prefix="forkai-hmi-maps-unit-") as tmp:
+        root = Path(tmp)
+        missing_svc = VehicleMapService({"maps": {"jarvisMapDir": str(root / "missing")}}, data_root=root / "data")
+        missing_list = missing_svc.list_maps()
+        check("U3.缺失目录安全降级", missing_list["available"] is False and missing_list["reason"] == "map_dir_not_found")
+
+        map_dir = root / "map"
+        map_dir.mkdir()
+        (map_dir / "map.json").write_text(json.dumps({"name": "alpha.json", "suffix": "json"}), encoding="utf-8")
+        (map_dir / "alpha.json").write_text(json.dumps(_sample_umcl("a")), encoding="utf-8")
+        (map_dir / "beta.json").write_text(json.dumps(_sample_umcl("b")), encoding="utf-8")
+        (map_dir / ".hidden.json").write_text("{}", encoding="utf-8")
+
+        svc = VehicleMapService({"maps": {"jarvisMapDir": str(map_dir), "backupKeep": 3}}, data_root=root / "data")
+        listed = svc.list_maps(loaded_name="alpha.json", vehicle_online=True)
+        names = [i["name"] for i in listed["items"]]
+        check(
+            "U4.列表排除map.json与隐藏文件且置顶当前图",
+            listed["available"] is True
+            and listed["syncState"] == "synced"
+            and names == ["alpha.json", "beta.json"]
+            and listed["items"][0]["isConfigured"] is True
+            and listed["items"][0]["isLoaded"] is True
+            and listed["items"][0]["areaCount"] == 2
+            and listed["items"][0]["pointCount"] == 3,
+            f"names={names} item0={listed['items'][0]}",
+        )
+
+        # 缩略图 PNG 渲染与主题区分
+        png_dark = svc.render_thumbnail("alpha.json", theme="dark")
+        png_light = svc.render_thumbnail("alpha.json", theme="light")
+        check(
+            "U5.高对比度RGB8 PNG缩略图生成与双主题缓存",
+            png_dark.startswith(b"\x89PNG\r\n\x1a\n")
+            and png_light.startswith(b"\x89PNG\r\n\x1a\n")
+            and png_dark != png_light,
+            f"dark={len(png_dark)}B light={len(png_light)}B",
+        )
+
+        # map.json 写回保留扩展字段
+        svc.write_configured_map("beta.json")
+        raw_cfg = json.loads((map_dir / "map.json").read_text(encoding="utf-8"))
+        check("U6.更新map.json保留扩展字段", raw_cfg.get("name") == "beta.json" and raw_cfg.get("suffix") == "json", str(raw_cfg))
+
+        # 原地保存 + 独立目录滚动备份（不污染车端地图目录）
+        doc = svc.read_map_document("beta.json", loaded_name="beta.json")
+        doc["data"]["Objs"]["GoalWithHeading"] = [{"name": "G1", "pose": "100 200 90"}]
+        saved = svc.save_map("beta.json", doc["data"], create=False, loaded_name="beta.json")
+        backups = list((root / "data" / "hmi_map_backups" / "beta").glob("*.json"))
+        dir_files = sorted(p.name for p in map_dir.iterdir())
+        check(
+            "U7.原地保存自动备份且不污染车端地图目录",
+            saved["succeed"] is True
+            and saved["backupCreated"] is True
+            and saved["isActive"] is True
+            and len(backups) == 1
+            and "beta.json" in dir_files
+            and len([f for f in dir_files if f.endswith(".json")]) == 4,
+            f"backups={len(backups)} dir={dir_files}",
+        )
+
+        # 另存为重名拦截
+        dup_blocked = False
+        try:
+            svc.save_map("alpha.json", doc["data"], create=True, overwrite=False)
+        except VehicleMapError as exc:
+            dup_blocked = exc.code == "map_exists" and exc.status == 409
+        check("U8.另存为重名默认拒绝覆盖", dup_blocked)
+
+        created = svc.save_map("新仓库", doc["data"], create=True, overwrite=False)
+        check("U9.另存为自动补.json并写入成功", created["name"] == "新仓库.json" and (map_dir / "新仓库.json").is_file())
+
+        # 同毫秒连续保存备份防碰撞与 backupKeep=3 滚动清理
+        for idx in range(5):
+            doc["data"]["Objs"]["GoalWithHeading"] = [{"name": f"G{idx}", "pose": f"{idx * 100} 0 0"}]
+            svc.save_map("beta.json", doc["data"], create=False, loaded_name="beta.json")
+        kept_backups = list((root / "data" / "hmi_map_backups" / "beta").glob("*.json"))
+        check("U10.连续保存备份不碰撞且滚动保持backupKeep上限", len(kept_backups) == 3, f"kept={len(kept_backups)}")
+
+        # 建图草稿 MapRes=0.05 规范为 50mm 且物理尺寸始终按 mm/1000 计算
+        draft_doc = _sample_umcl("d")
+        draft_doc["MapRes"] = 0.05
+        normalized = normalize_draft_umcl(draft_doc)
+        (map_dir / "draft_res.json").write_text(json.dumps(draft_doc), encoding="utf-8")
+        draft_meta = next(i for i in svc.list_maps()["items"] if i["name"] == "draft_res.json")
+        check(
+            "U11.建图草稿MapRes=0.05转50mm且尺寸按mm/1000计算",
+            normalized["MapRes"] == 50 and draft_meta["widthM"] == 10.0 and draft_meta["heightM"] == 8.0,
+            f"normRes={normalized['MapRes']} dims={draft_meta['widthM']}x{draft_meta['heightM']}",
+        )
+
+    # 车端静止/忙碌门控口径单测（严格对齐真车 JCognitionBrain::StateJson 与 vel="v,w,vy" mm/s,deg/s,mm/s）
+    check(
+        "U12.安全门控口径：放行真车Stop与静止零漂，拦截运动/角速度/货叉/认知running与held/路线",
+        _vehicle_busy_reason({"mode": "Stop", "status": "Stop,Stopped", "vel": "0.50,0.20,0.50"}) is None
+        and _vehicle_busy_reason({"mode": "Idle", "vel": "0,0,0", "cognition": {"mission": {"status": "idle"}}}) is None
+        and _vehicle_busy_reason({"mode": "Stop", "vel": "0,0,0", "cognition": {"mission": {"status": "succeeded"}}}) is None
+        and _vehicle_busy_reason({"mode": "ModeFocklift", "vel": "0,0,0"}) is not None
+        and _vehicle_busy_reason({"mode": "Stop", "vel": "12.0,0,0"}) is not None
+        and _vehicle_busy_reason({"mode": "Stop", "vel": "0,1.5,0"}) is not None
+        and _vehicle_busy_reason({"mode": "Stop", "vel": "0,0,15.0"}) is not None
+        and _vehicle_busy_reason({"mode": "Idle", "vel": [0, 0, 0.35]}) is not None
+        and _vehicle_busy_reason({"mode": "Stop", "vel": "0,0,0", "cognition": {"mission": {"status": "running"}}}) is not None
+        and _vehicle_busy_reason({"mode": "Stop", "vel": "0,0,0", "cognition": {"mission": {"status": "held"}}}) is not None
+        and _vehicle_busy_reason({"mode": "Stop", "vel": "0,0,0", "cognition": {"pending_consult": {"id": "c1"}}}) is not None
+        and _vehicle_busy_reason({"mode": "Stop", "vel": "0,0,0", "current_routes": {"routes": "r1"}}) is not None,
+    )
+
+
+async def run_live_tests() -> None:
+    async with httpx.AsyncClient(timeout=20) as c:
+        try:
+            r = await c.get(f"{BASE}/api/health")
+            if r.status_code != 200:
+                print("[HMI-MAPS] SKIP 联调：forkai-core 未响应", flush=True)
+                return
+        except Exception:
+            print("[HMI-MAPS] SKIP 联调：forkai-core 未运行", flush=True)
+            return
+
+        # 远端客户端（无现场锁）与车载屏本机客户端（local=True）分别验证权限边界
+        code = (await c.post(f"{BASE}/api/pair/start")).json()["code"]
+        remote_token = (await c.post(f"{BASE}/api/pair/confirm", json={"code": code})).json()["pairToken"]
+        remote_h = {"Authorization": f"Bearer {remote_token}"}
+
+        kiosk_tok = (CORE_DIR / "data" / "console" / "kiosk.token").read_text(encoding="utf-8").strip()
+        local_token = (await c.post(f"{BASE}/api/pair/local", json={"kioskToken": kiosk_tok})).json()["pairToken"]
+        h = {"Authorization": f"Bearer {local_token}"}
+
+        await clear_site_via_kiosk(c)
+        await c.post(f"{BASE}/api/flow-engine/cancel", headers=h)
+        await c.post(f"{MOCK}/api/control/stop", json={})
+        await c.post(f"{MOCK}/api/control/idle", json={})
+
+        listed = (await c.get(f"{BASE}/api/hmi/maps", headers=h)).json()
+        if not listed.get("available"):
+            print(f"[HMI-MAPS] SKIP 联调：地图目录不可用 ({listed.get('dir')})", flush=True)
+            return
+
+        orig_active = listed.get("configuredName") or "umcl-map3.json"
+        item_names = [i["name"] for i in listed.get("items") or []]
+        check(
+            "L1.读取车端地图目录与当前配置",
+            listed["available"] is True and "umcl-map3.json" in item_names and "zone-b.json" in item_names,
+            f"dir={listed.get('dir')} items={item_names} sync={listed.get('syncState')}",
+        )
+
+        # 缩略图接口
+        th = await c.get(f"{BASE}/api/hmi/maps/umcl-map3.json/thumbnail?theme=dark", headers=h)
+        check(
+            "L2.缩略图接口返回PNG",
+            th.status_code == 200 and th.headers.get("content-type", "").startswith("image/png") and th.content.startswith(b"\x89PNG"),
+            f"status={th.status_code} bytes={len(th.content)}",
+        )
+
+        # 正式地图禁止删除 + 禁止 /api/control/map 旁路 + 远端无现场锁拦截 + draftId 防穿越
+        del_res = await c.delete(f"{BASE}/api/hmi/maps/zone-b.json", headers=h)
+        check("L3.正式地图不开放删除端点", del_res.status_code in (404, 405), f"status={del_res.status_code}")
+
+        bypass_res = await c.post(f"{BASE}/api/control/map", headers=h, json={"name": "zone-b.json"})
+        check(
+            "L3b.封堵/api/control/map直通旁路",
+            bypass_res.status_code == 403 and bypass_res.json().get("error") == "use_hmi_maps",
+            f"status={bypass_res.status_code} body={bypass_res.text}",
+        )
+
+        nosite_res = await c.post(f"{BASE}/api/hmi/maps/zone-b.json/activate", headers=remote_h)
+        check(
+            "L3c.远端无现场锁禁止切图",
+            nosite_res.status_code == 403 and nosite_res.json().get("error") == "no_site",
+            f"status={nosite_res.status_code} body={nosite_res.text}",
+        )
+
+        trav_res = await c.post(
+            f"{BASE}/api/hmi/maps/publish-draft",
+            headers=h,
+            json={"draftId": "../../etc/passwd", "targetName": "evil.json"},
+        )
+        check(
+            "L3d.发布草稿draftId路径穿越拦截",
+            trav_res.status_code == 400 and trav_res.json().get("error") == "invalid_draft_id",
+            f"status={trav_res.status_code} body={trav_res.text}",
+        )
+
+        try:
+            # 车辆运动中禁止切图，且禁止原地覆写当前活跃地图
+            await c.post(f"{MOCK}/api/control/drive", json={"trans": 300, "rot": 0, "speed": 50})
+            busy_res = await c.post(f"{BASE}/api/hmi/maps/zone-b.json/activate", headers=h)
+            cur_doc_raw = (await c.get(f"{BASE}/api/hmi/maps/{orig_active}", headers=h)).json()["data"]
+            busy_put = await c.put(
+                f"{BASE}/api/hmi/maps/{orig_active}",
+                headers=h,
+                json={"data": cur_doc_raw, "reload": False},
+            )
+            await c.post(f"{MOCK}/api/control/stop", json={})
+            await c.post(f"{MOCK}/api/control/idle", json={})
+            check(
+                "L4.车辆运动中拒绝切图与覆写活跃地图",
+                busy_res.status_code == 409
+                and busy_res.json().get("error") == "robot_moving"
+                and busy_put.status_code == 409
+                and busy_put.json().get("error") == "robot_moving",
+                f"act={busy_res.status_code}/{busy_res.text} put={busy_put.status_code}/{busy_put.text}",
+            )
+
+            # 原地角速度旋转也必须拦截
+            await c.post(f"{MOCK}/api/debug/state", json={"mode": "Stop", "substatus": "Stopped", "vel": [0, 0, 0.35]})
+            rot_res = await c.post(f"{BASE}/api/hmi/maps/zone-b.json/activate", headers=h)
+            check(
+                "L4b.原地旋转(角速度非零)拒绝切图",
+                rot_res.status_code == 409 and rot_res.json().get("error") == "robot_moving",
+                f"status={rot_res.status_code} body={rot_res.text}",
+            )
+
+            # 模拟真车默认静止模式 mode="Stop", status="Stop,Stopped", vel=0 -> 必须允许切图！
+            await c.post(f"{MOCK}/api/debug/state", json={"mode": "Stop", "substatus": "Stopped", "vel": [0, 0, 0]})
+            act = await c.post(f"{BASE}/api/hmi/maps/zone-b.json/activate", headers=h)
+            act_body = act.json()
+            st = (await c.get(f"{BASE}/api/state", headers=h)).json()
+            mp = (await c.get(f"{BASE}/api/map", headers=h)).json()
+            pp_names = [p.get("name") for p in ((mp.get("data") or {}).get("Objs") or {}).get("PathPoint") or []]
+            check(
+                "L5.真车默认Stop静止态切图联动车端重载与/api/state、/api/map同步",
+                act.status_code == 200
+                and act_body.get("reloaded") is True
+                and st.get("map_name") == "zone-b.json"
+                and mp.get("name") == "zone-b.json"
+                and "b1" in pp_names,
+                f"act={act_body} state.map={st.get('map_name')} pp={pp_names}",
+            )
+
+            # 编辑并原地保存当前地图（保留 AvoidArea/VelLimitArea）+ 触发同图重载
+            doc = (await c.get(f"{BASE}/api/hmi/maps/zone-b.json", headers=h)).json()
+            orig_doc = json.loads(json.dumps(doc["data"]))
+            edited_data = json.loads(json.dumps(doc["data"]))
+            edited_data.setdefault("Objs", {}).setdefault("GoalWithHeading", []).append(
+                {"name": "自动测试目标", "pose": "1000 1000 0"}
+            )
+            save_res = await c.put(
+                f"{BASE}/api/hmi/maps/zone-b.json",
+                headers=h,
+                json={"data": edited_data, "reload": True},
+            )
+            save_body = save_res.json()
+            mp2 = (await c.get(f"{BASE}/api/map", headers=h)).json()
+            goals2 = [g.get("name") for g in ((mp2.get("data") or {}).get("Objs") or {}).get("GoalWithHeading") or []]
+            areas2 = list(((mp2.get("data") or {}).get("Objs") or {}).get("AvoidArea") or [])
+            check(
+                "L6.原地保存当前图触发同图重载并无损保留安全区",
+                save_res.status_code == 200
+                and save_body.get("backupCreated") is True
+                and save_body.get("reloaded") is True
+                and "自动测试目标" in goals2
+                and len(areas2) >= 1,
+                f"save={save_body} goals={goals2}",
+            )
+
+            # 另存为勾选 activate=True 但运动中：落盘成功但如实回报 activation.succeed=False 与具体原因
+            await c.post(f"{MOCK}/api/debug/state", json={"mode": "ModeGoto", "vel": [200, 0, 0]})
+            save_as_busy = await c.post(
+                f"{BASE}/api/hmi/maps",
+                headers=h,
+                json={"name": "save-as-busy-test.json", "data": orig_doc, "overwrite": True, "activate": True},
+            )
+            sab_body = save_as_busy.json()
+            check(
+                "L7.另存为+激活失败时如实回报错误与reloaded=False",
+                save_as_busy.status_code == 200
+                and sab_body.get("succeed") is True
+                and sab_body.get("reloaded") is False
+                and sab_body.get("reloadError") == "robot_moving"
+                and (sab_body.get("activation") or {}).get("succeed") is False
+                and bool((sab_body.get("activation") or {}).get("message")),
+                f"body={sab_body}",
+            )
+
+            # 还原 zone-b.json 与静止态
+            await c.post(f"{MOCK}/api/debug/state", json={"mode": "Idle", "substatus": "Idle", "vel": [0, 0, 0]})
+            await c.put(f"{BASE}/api/hmi/maps/zone-b.json", headers=h, json={"data": orig_doc, "reload": True})
+        finally:
+            await c.post(f"{MOCK}/api/control/stop", json={})
+            await c.post(f"{MOCK}/api/control/idle", json={})
+            await c.post(f"{MOCK}/api/debug/state", json={"mode": "Idle", "substatus": "Idle", "vel": [0, 0, 0]})
+            await c.post(f"{BASE}/api/hmi/maps/{orig_active}/activate", headers=h)
+            # 清理临时测试目录中 L7 生成的 save-as-busy-test.json，避免污染后续 E2E 卡片数
+            map_dir_str = str(listed.get("dir") or "")
+            if map_dir_str.startswith("/tmp/"):
+                stale = Path(map_dir_str) / "save-as-busy-test.json"
+                if stale.is_file():
+                    stale.unlink()
+
+
+async def main() -> int:
+    run_unit_tests()
+    if "--unit-only" not in sys.argv:
+        await run_live_tests()
+    fails = [n for n, ok in RESULTS if not ok]
+    print(
+        f"[HMI-MAPS] ===== 汇总: {len(RESULTS) - len(fails)}/{len(RESULTS)} PASS"
+        + (f"，失败: {fails}" if fails else "，全部通过 ====="),
+        flush=True,
+    )
+    return 0 if not fails else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))

@@ -4,6 +4,7 @@
     <img v-if="src" :src="src" alt="地图预览" />
     <p>{{ createdAt }}</p>
     <p v-if="engineVersion">引擎 {{ engineVersion }}</p>
+    <button v-if="showPublish" type="button" data-testid="result-publish-map" @click="emit('publish')">发布到车端地图</button>
     <button type="button" @click="emit('export')">导出 ZIP</button>
     <button type="button" @click="emit('home')">返回建图首页</button>
   </div>
@@ -13,8 +14,8 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { http } from '@/api/http'
 
-const props = defineProps<{ projectId: string; name: string; createdAt?: string; engineVersion?: string }>()
-const emit = defineEmits<{ export: []; home: [] }>()
+const props = defineProps<{ projectId: string; name: string; createdAt?: string; engineVersion?: string; showPublish?: boolean }>()
+const emit = defineEmits<{ publish: []; export: []; home: [] }>()
 const src = ref('')
 
 async function loadPreview(projectId: string) {

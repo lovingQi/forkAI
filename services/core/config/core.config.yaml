@@ -165,3 +165,7 @@ mapping:
 network:
   jarvisParamsDir: ""
   wifiNetplanPath: /etc/netplan/60-forkai-wifi.yaml
+# 车端正式地图目录（真车为 /usr/local/urobot/params/map；开发机可用 FORKAI_JARVIS_MAP_DIR 覆盖）
+maps:
+  jarvisMapDir: /usr/local/urobot/params/map
+  backupKeep: 20

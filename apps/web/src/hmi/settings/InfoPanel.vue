@@ -8,20 +8,34 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { getHmiInfo } from '@/hmi/api/hmi'
+import { useRobotStore } from '@/stores/robot'
 
+const robot = useRobotStore()
 const info = ref<Record<string, any>>({})
 const rows = computed(() => [
   { label: '车辆编号', value: info.value.vehicleId || '-', mono: true },
-  { label: '车名', value: info.value.robot?.name || '-', mono: false },
-  { label: '车型', value: info.value.robot?.robotType || '-', mono: true },
-  { label: '车端地址', value: info.value.robot?.ip || '-', mono: true },
-  { label: '当前地图', value: info.value.robot?.mapName || '-', mono: false }
+  { label: '车名', value: robot.name || info.value.robot?.name || '-', mono: false },
+  { label: '车型', value: robot.robotType || info.value.robot?.robotType || '-', mono: true },
+  { label: '车端地址', value: robot.ip || info.value.robot?.ip || '-', mono: true },
+  { label: '当前地图', value: robot.mapName || info.value.robot?.mapName || '-', mono: false }
 ])
 
-onMounted(async () => {
-  info.value = await getHmiInfo()
+async function loadInfo() {
+  try {
+    info.value = await getHmiInfo()
+  } catch {
+    /* ignore */
+  }
+}
+
+watch(() => robot.mapVersion, () => {
+  void loadInfo()
+})
+
+onMounted(() => {
+  void loadInfo()
 })
 </script>
 

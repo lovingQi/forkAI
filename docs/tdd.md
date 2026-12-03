@@ -15,7 +15,7 @@ forkAI 部署在叉车车载工控机，外部实体：
 | 外部实体 | 交互方式 | 说明 |
 |---|---|---|
 | 现场操作员 | 浏览器（车载屏/手机扫码）+ PTT / 文本 / 车载麦克风 | 主要用户 |
-| jarvis 车端程序 | HTTP `/api/*` + WS `/ws/high|low`（:8080） | 真实车辆单机程序（C++/ROS），仓库 `/home/xbl/Desktop/jarvis-fork`；开发期用 mock-jarvis 模拟 |
+| jarvis 车端程序 | HTTP `/api/*` + WS `/ws/high|low`（:8080） | 真实车辆单机程序（C++/ROS），仓库 `/home/xbl/Desktop/learn/jarvis-fork`；开发期用 mock-jarvis 模拟 |
 | llama-server | HTTP OpenAI 兼容 `/v1/chat/completions`（:19002，仅本机回环） | llama.cpp 侧车，NLU 兜底 |
 | 车载音频设备 | ALSA 麦克风（服务端 cabin_listen，默认关闭）、扬声器（piper 直接播放或浏览器播放） | 真车音区待实测 |
 
@@ -213,7 +213,7 @@ POST /api/pair/start → 车载 GET /api/pair/pending 显示 6 位码
 
 ## 7. 车端协议映射（基于 jarvis-fork 源码核对）
 
-> 事实来源：`/home/xbl/Desktop/jarvis-fork` 当前源码（行号为 2026-08-11 核对值）。JRoutes/JMode 实现在 `ext/grm` 预编译库，仅有头文件；完成语义以头文件声明 + forkAI 侧反汇编注释 + Mock 对齐为据，**真车语义最终以上车实测为准**（plan 步骤 21 未关闭）。
+> 事实来源：`/home/xbl/Desktop/learn/jarvis-fork` 当前源码（行号为 2026-08-11 核对值）。JRoutes/JMode 实现在 `ext/grm` 预编译库，仅有头文件；完成语义以头文件声明 + forkAI 侧反汇编注释 + Mock 对齐为据，**真车语义最终以上车实测为准**（plan 步骤 21 未关闭）。
 
 ### 7.1 HTTP 路由注册事实（`src/service/JWebHttpServer.cpp:49-70`）
 
@@ -253,7 +253,8 @@ POST /api/pair/start → 车载 GET /api/pair/pending 显示 6 位码
 | routes | 见 7.2 | 命名 route |
 | localize（:824-875） | `{target,goal,poseX,poseY,poseTh}` | 重定位。forkAI 只转发 `target=pose` 的整数毫米和度。任务流 running 回 `flow_running`，paused 回 `flow_paused`，路线不是 `""` 或 `TEMP_DEFAULT` 回 `route_busy`，路线读不到回 `route_unknown`，均为 409 且不转发。位姿非法 400 `invalid_pose`。车端 `succeed:true` 只表示受理 |
 | motor / safe | `{flag}` | 电机使能 / 安全模式开关（影响 drive→safedrive） |
-| map / flap / ctrl / output | 参数见源码 | 切图、挡板、控制权、IO 输出 |
+| map（`JWebService::SetMap`） | `{name}` | 地图切换/同图热重载。独立 `mMapSwitchMutex` 避免阻塞急停与 WS 推送；强校验文件名/非符号链接/`realpath`/UMCL JSON，门控 `IsMoving()`（实时 `JRoutes` `mode`/`status` + `\|v\|>10`/`\|vy\|>10`/`\|w\|>1.0`）+ `mCognition->OccupiesLock()` + `mFltTask->Busy()` + 活跃路线；经 `JParams::Update/Reload` 触发全链路 `"map"` 回调（`JMapUmcl::Load` 锁外解析原子 swap + 同 MD5 兼容、`FltTask::OnMapReload` 刷新 `_pathPoints`、`JInfo::OnMapReload` 原子标记异步重载 `JInfoArea`/`JInfoIO` 消除 AB-BA 死锁、`JActSecure::HandleLaserShrink` 按地图 MD5 刷新 `LaserShrinkArea` 并 fail-safe、`SensorRos::PubMap` 发布 `/jmap`），同名原地编辑通过 MD5 校验确保重载，失败回滚 `map.json` 并返回 `{succeed, map_name, reloaded, changed, need_relocalize}`。`forkai-core` 封堵 `/api/control/map` 直通，由 `VehicleMapService`（`app/hmi/maps.py`）与 `/api/hmi/maps*` 统一管理缩略图/备份/门控/事件广播 |
+| flap / ctrl / output | 参数见源码 | 挡板、控制权、IO 输出 |
 
 cmd 与 JMode 处理者对应（源码 AddTask 注册）：`drive/safedrive`→JModeDrive_、`stop`→JModeStopWithSound、`goto`→JModeFltGoto/mg_mode_ros_goto、`auto_drive`→JModeAutoDrive、`focklift`→JModeFocklift、`get_pallet`→JModeAutoGetPallet、`follow_back`→JModeFollowBack、`charge`→JModeFltCharge/JModeCharge*。`head` 的处理者未在 `src/` 检索到（可能在预编译库），forkAI 注释记为 JModeHead——**标记：未确认，真车复核项**。
 

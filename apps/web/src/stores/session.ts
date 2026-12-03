@@ -16,6 +16,7 @@ import { EventWs } from '@/api/ws'
 import { joinByTicket, pairLocal } from '@/api/console'
 import { useConsoleStore } from '@/stores/console'
 import { useHmiStore } from '@/hmi/stores/hmi'
+import { useRobotStore } from '@/stores/robot'
 import { useTraceStore } from '@/stores/trace'
 import { ackFlowFailure, getEngineStatus, type EngineStatus } from '@/api/flows'
 import type { FlowFailure } from '@/utils/faults'
@@ -245,6 +246,14 @@ export const useSessionStore = defineStore('session', {
       }
       if (msg.type === 'hmi_settings') {
         useHmiStore().onEvent(msg.payload || {})
+      }
+      if (msg.type === 'map_changed') {
+        const robot = useRobotStore()
+        robot.bumpMapList()
+        if (msg.payload?.reloaded !== false) {
+          const name = typeof msg.payload?.name === 'string' ? msg.payload.name : ''
+          void robot.refreshMap(name || undefined)
+        }
       }
       if (msg.type === 'watchdog_stop') {
         this.pushLog('看门狗停车')

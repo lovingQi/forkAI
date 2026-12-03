@@ -19,7 +19,7 @@ description: 组织多角色开发团队完成叉车、AGV、机器人语音控�
 - 在制定计划、实施、测试或审查前读取 [quality-gates.md](references/quality-gates.md)。
 - 任务涉及 `/home/xbl/Desktop/learn/forkAI` 时读取 [forkai-project.md](references/forkai-project.md)。
 - 任务涉及 `/home/xbl/Desktop/learn/forkAI` 时，按 `.agents/skills/forkai-ledger/SKILL.md` 在任务简报时读取 `docs/project-ledger.md`，并在总收口时按其规范更新台账。
-- 任务涉及 `/home/xbl/Desktop/jarvis-fork`、车端协议或物理动作时读取 [jarvis-fork-project.md](references/jarvis-fork-project.md)。
+- 任务涉及 `/home/xbl/Desktop/learn/jarvis-fork`、车端协议或物理动作时读取 [jarvis-fork-project.md](references/jarvis-fork-project.md)。
 
 ## 分级任务
 

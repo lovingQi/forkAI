@@ -4,8 +4,10 @@
       v-if="step === 'home'"
       :capabilities="store.status?.capabilities"
       :maps="store.maps"
+      :show-publish="showPublish"
       @enter="onEnter"
       @edit="onEdit"
+      @publish="emit('publish', $event)"
       @export="onExport"
       @remove="onRemove"
     />
@@ -37,6 +39,8 @@
       :name="result.name"
       :created-at="result.createdAt"
       :engine-version="result.engineVersion"
+      :show-publish="showPublish"
+      @publish="emit('publish', result)"
       @export="onExport(result)"
       @home="step = 'home'"
     />
@@ -59,8 +63,10 @@ import { cancelMapping, deleteMappingMap, downloadMappingZip, editorDocument, fi
 import { useMappingStore } from '@/stores/mapping'
 import { useSessionStore } from '@/stores/session'
 
-const props = defineProps<{ touchUi?: boolean }>()
+const props = defineProps<{ touchUi?: boolean; showPublish?: boolean }>()
+const emit = defineEmits<{ publish: [map: { projectId: string; name: string }] }>()
 const touchUi = computed(() => !!props.touchUi)
+const showPublish = computed(() => !!props.showPublish)
 const store = useMappingStore()
 const session = useSessionStore()
 const step = ref<'home' | 'prepare' | 'running' | 'result' | 'edit'>('home')

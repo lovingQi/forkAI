@@ -14,7 +14,7 @@
 - 产品：全离线中文叉车语音控制、监控和任务流编排。
 - 唯一活跃栈：`apps/web` + `services/core` + `services/mock-jarvis` + `services/llm-sidecar`。
 - 冻结栈：`services/voice-gateway`、`services/speech` 和历史 `forkweb`。不得启动、修改或新增功能。
-- 真实车端：`/home/xbl/Desktop/jarvis-fork` 提供 HTTP `/api/*` 与 WS `/ws/high|low`。
+- 真实车端：`/home/xbl/Desktop/learn/jarvis-fork` 提供 HTTP `/api/*` 与 WS `/ws/high|low`（联调修改本仓库时有时需同步修改该车端仓库）。
 - 目标硬件：ARM RK3588、8 GB、Ubuntu 20.04；当前大量自动化结论来自 x86 + Mock。
 
 始终先读取仓库根 `AGENTS.md`，其内容优先于本参考。

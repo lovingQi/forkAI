@@ -1,11 +1,18 @@
-"""车载屏接口。全部需要已配对。设了密码后，写设置、改话术需要解锁凭证。"""
+"""车载屏接口。全部需要已配对。设了密码后，写设置、改话术、切换或保存正式地图需要解锁凭证。"""
+import asyncio
+import json
+import re
+from urllib.parse import quote
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
+from ..config import now_ms
 from ..faults import get_catalog
 from ..hmi.info import collect_info
+from ..hmi.maps import VehicleMapError, normalize_draft_umcl, normalize_map_name
 from ..hmi.network import NetError, reject_busy
 from ..hmi.utterances import editable_keys, scene_of, validate_override
+from ..jarvis.client import JarvisError
 from ..speak import OVERRIDES, TEMPLATES, set_override
 from ..taskflow.engine import FlowBusyError
 from ..taskflow.schema import validate
@@ -321,3 +328,433 @@ def _busy_response(request: Request):
     if not code:
         return None
     return JSONResponse(status_code=409, content={"succeed": False, "error": code})
+
+
+def _vmaps(request: Request):
+    return request.app.state.vehicle_maps
+
+
+def _map_err_response(exc: VehicleMapError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status,
+        content={"succeed": False, "error": exc.code, "message": exc.message},
+    )
+
+
+_DRAFT_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_STATIONARY_MODES = {"", "idle", "stop", "stopped"}
+
+
+def _need_map_write_access(request: Request, client_id: str) -> JSONResponse | None:
+    denied = _need_unlock(request)
+    if denied:
+        return denied
+    sessions = request.app.state.sessions
+    if not (sessions.is_local(client_id) or sessions.has_site(client_id)):
+        return JSONResponse(
+            status_code=403,
+            content={"succeed": False, "error": "no_site", "message": "远程客户端修改或切换车端地图需先获取现场锁"},
+        )
+    return None
+
+
+def _parse_vel(raw) -> tuple[float, float, float]:
+    if isinstance(raw, (list, tuple)):
+        vals = []
+        for idx in range(3):
+            try:
+                vals.append(float(raw[idx]) if len(raw) > idx else 0.0)
+            except (TypeError, ValueError):
+                vals.append(0.0)
+        return vals[0], vals[1], vals[2]
+    if isinstance(raw, str):
+        parts = [p.strip() for p in raw.split(",") if p.strip()]
+        vals = []
+        for idx in range(3):
+            try:
+                vals.append(float(parts[idx]) if len(parts) > idx else 0.0)
+            except ValueError:
+                vals.append(0.0)
+        return vals[0], vals[1], vals[2]
+    return 0.0, 0.0, 0.0
+
+
+def _vehicle_busy_reason(state: dict | None) -> tuple[str, str] | None:
+    if not isinstance(state, dict):
+        return None
+    mode_raw = str(state.get("mode") or "").strip()
+    if mode_raw.lower() not in _STATIONARY_MODES:
+        return "robot_moving", f"车辆当前处于 {mode_raw} 状态，禁止切换或重载地图"
+    raw_vel = state.get("vel")
+    v0, v1, v2 = _parse_vel(raw_vel)
+    if isinstance(raw_vel, (list, tuple)):
+        # Mock/结构化数组口径 [vx(mm/s), vy(mm/s), omega(rad/s)]
+        vel_busy = abs(v0) > 10.0 or abs(v1) > 10.0 or abs(v2) > 0.05
+    else:
+        # 真车 /api/state 字符串口径 "v,w,vy"（mm/s, deg/s, mm/s），与 JWebService::IsMoving() 一致
+        vel_busy = abs(v0) > 10.0 or abs(v1) > 1.0 or abs(v2) > 10.0
+    if vel_busy:
+        return "robot_moving", "车辆正在运动或旋转，禁止切换或重载地图"
+    cognition = state.get("cognition")
+    if isinstance(cognition, dict):
+        # 对齐 jarvis-fork JCognitionBrain::StateJson()（mission.status ∈ {running,held} 或 pending_consult 非空）
+        mission = cognition.get("mission")
+        mstatus = str(mission.get("status") or "").strip().lower() if isinstance(mission, dict) else ""
+        if mstatus in ("running", "held") or bool(cognition.get("pending_consult")):
+            return "mission_busy", "车端认知任务执行中，禁止切换或重载地图"
+    cur_routes = state.get("current_routes")
+    if isinstance(cur_routes, dict):
+        rname = str(cur_routes.get("routes") or "")
+        if rname and rname != "TEMP_DEFAULT":
+            return "route_busy", f"车端正在执行路线（{rname}），禁止切换或重载地图"
+    return None
+
+
+def _extract_error_payload(resp: JSONResponse) -> tuple[str, str]:
+    try:
+        err_obj = json.loads(resp.body.decode("utf-8", errors="ignore"))
+    except Exception:
+        err_obj = {}
+    code = str(err_obj.get("error") or "map_reload_failed")
+    msg = str(err_obj.get("message") or code)
+    return code, msg
+
+
+def _apply_activation_result(saved: dict, act: JSONResponse | dict) -> dict:
+    if isinstance(act, JSONResponse):
+        code, msg = _extract_error_payload(act)
+        saved["activation"] = {
+            "succeed": False,
+            "reloaded": False,
+            "error": code,
+            "message": msg,
+        }
+        saved["reloaded"] = False
+        saved["reloadError"] = code
+        saved["reloadMessage"] = msg
+        return saved
+    saved["activation"] = act
+    saved["reloaded"] = bool(act.get("reloaded"))
+    return saved
+
+
+def _check_active_map_write_gate(
+    request: Request,
+    target_name: str,
+    *,
+    auto_suffix: bool,
+    state: dict | None,
+    online: bool,
+) -> JSONResponse | None:
+    """覆写当前配置或当前车端已加载的活跃地图前，强制执行运动/任务流/路线/认知锁门控。"""
+    vmaps = _vmaps(request)
+    try:
+        clean = normalize_map_name(target_name, auto_suffix=auto_suffix)
+    except VehicleMapError as exc:
+        return _map_err_response(exc)
+    configured_name, _ = vmaps.read_configured_map()
+    loaded_name = str((state or {}).get("map_name") or "") if online else ""
+    if clean != configured_name and clean != loaded_name:
+        return None
+    if request.app.state.flow_engine.is_busy():
+        return JSONResponse(
+            status_code=409,
+            content={"succeed": False, "error": "flow_busy", "message": "任务流执行中，禁止修改当前生效地图"},
+        )
+    if online:
+        busy = _vehicle_busy_reason(state)
+        if busy:
+            return JSONResponse(
+                status_code=409,
+                content={"succeed": False, "error": busy[0], "message": f"{busy[1]}（禁止覆写当前生效地图）"},
+            )
+    return None
+
+
+async def _fetch_jarvis_state(request: Request) -> tuple[dict | None, bool]:
+    try:
+        st = await asyncio.wait_for(request.app.state.jarvis.get_state(), timeout=2.0)
+        return (st if isinstance(st, dict) else {}), True
+    except Exception:
+        return None, False
+
+
+async def _activate_vehicle_map(request: Request, raw_name: str) -> JSONResponse | dict:
+    vmaps = _vmaps(request)
+    try:
+        clean = normalize_map_name(raw_name)
+        # 确保目标文件存在且为有效 UMCL 地图
+        await asyncio.to_thread(vmaps.read_map_document, clean)
+    except VehicleMapError as exc:
+        return _map_err_response(exc)
+
+    if request.app.state.flow_engine.is_busy():
+        return JSONResponse(
+            status_code=409,
+            content={"succeed": False, "error": "flow_busy", "message": "任务流执行中，禁止切换或重载地图"},
+        )
+
+    state, online = await _fetch_jarvis_state(request)
+    prev_loaded = str((state or {}).get("map_name") or "")
+
+    if online:
+        busy = _vehicle_busy_reason(state)
+        if busy:
+            return JSONResponse(
+                status_code=409,
+                content={"succeed": False, "error": busy[0], "message": busy[1]},
+            )
+        try:
+            res = await request.app.state.jarvis.control("map", {"name": clean}, timeout=30.0)
+        except JarvisError as exc:
+            # 车端在线时通信超时/中断禁止静默回退到离线写 map.json，避免磁盘与内存分叉
+            is_timeout = "timed out" in str(exc).lower() or "timeout" in str(exc).lower()
+            return JSONResponse(
+                status_code=504 if is_timeout else 502,
+                content={
+                    "succeed": False,
+                    "error": "jarvis_reload_timeout" if is_timeout else "jarvis_reload_unreachable",
+                    "message": "车端地图重载超时或通信中断，未修改配置，请检查车端状态后重试",
+                },
+            )
+        if isinstance(res, dict) and res.get("succeed") is False:
+            err_code = str(res.get("error") or "map_reload_failed")
+            err_msg = str(res.get("message") or err_code)
+            status = 409 if err_code in {"robot_moving", "route_busy", "mission_busy", "scheduler_busy"} else 400
+            return JSONResponse(
+                status_code=status,
+                content={"succeed": False, "error": err_code, "message": err_msg},
+            )
+        # 仅当车端未写入同一目录的 map.json 时再由 core 补写，避免同机双写竞争
+        configured_now, _ = await asyncio.to_thread(vmaps.read_configured_map)
+        if configured_now != clean:
+            try:
+                await asyncio.to_thread(vmaps.write_configured_map, clean)
+            except VehicleMapError as exc:
+                return _map_err_response(exc)
+        request.app.state.jarvis.invalidate_map_cache()
+        same_map = bool(prev_loaded and prev_loaded == clean)
+        need_reloc = bool(prev_loaded and prev_loaded != clean)
+        request.app.state.bus.broadcast(
+            "map_changed",
+            {
+                "name": clean,
+                "reloaded": True,
+                "vehicleOnline": True,
+                "sameMap": same_map,
+                "needRelocalizeHint": need_reloc,
+                "ts": now_ms(),
+            },
+        )
+        return {
+            "succeed": True,
+            "name": clean,
+            "reloaded": True,
+            "vehicleOnline": True,
+            "sameMap": same_map,
+            "needRelocalizeHint": need_reloc,
+            "status": "reloaded",
+            "message": "已重载当前地图" if same_map else "已切换并重载地图，请确认或重新定位后再发车",
+        }
+
+    # 车端离线兜底：仅原子写 map.json 并明确提示
+    try:
+        await asyncio.to_thread(vmaps.write_configured_map, clean)
+    except VehicleMapError as exc:
+        return _map_err_response(exc)
+    request.app.state.jarvis.invalidate_map_cache()
+    request.app.state.bus.broadcast(
+        "map_changed",
+        {
+            "name": clean,
+            "reloaded": False,
+            "vehicleOnline": False,
+            "sameMap": False,
+            "needRelocalizeHint": True,
+            "ts": now_ms(),
+        },
+    )
+    return {
+        "succeed": True,
+        "name": clean,
+        "reloaded": False,
+        "vehicleOnline": False,
+        "sameMap": False,
+        "needRelocalizeHint": True,
+        "status": "saved_offline",
+        "message": "车端离线：已写入 map.json，车端上线或重启后生效",
+    }
+
+
+@router.get("/api/hmi/maps")
+async def hmi_list_maps(request: Request, _client_id: str = Depends(auth)):
+    state, online = await _fetch_jarvis_state(request)
+    loaded_name = str((state or {}).get("map_name") or "") if online else ""
+    return await asyncio.to_thread(_vmaps(request).list_maps, loaded_name, online)
+
+
+@router.post("/api/hmi/maps/publish-draft")
+async def hmi_publish_draft_map(request: Request, client_id: str = Depends(auth)):
+    denied = _need_map_write_access(request, client_id)
+    if denied:
+        return denied
+    body = await read_body(request)
+    draft_id = str(body.get("draftId") or "").strip()
+    target_name = str(body.get("targetName") or "").strip()
+    overwrite = bool(body.get("overwrite", False))
+    activate = bool(body.get("activate", False))
+    if not draft_id or not target_name:
+        return JSONResponse(
+            status_code=400,
+            content={"succeed": False, "error": "invalid_params", "message": "缺少草稿编号或目标地图名"},
+        )
+    if ".." in draft_id or not _DRAFT_ID_RE.match(draft_id):
+        return JSONResponse(
+            status_code=400,
+            content={"succeed": False, "error": "invalid_draft_id", "message": "建图草稿编号格式无效"},
+        )
+    state, online = await _fetch_jarvis_state(request)
+    if overwrite:
+        blocked = _check_active_map_write_gate(
+            request, target_name, auto_suffix=True, state=state, online=online
+        )
+        if blocked:
+            return blocked
+    mapping_cfg = request.app.state.cfg.get("mapping") or {}
+    base = str(mapping_cfg.get("baseUrl") or "").rstrip("/")
+    client = getattr(request.app.state, "mapping_http", None)
+    if not base or client is None:
+        return JSONResponse(
+            status_code=502,
+            content={"succeed": False, "error": "mapping_unavailable", "message": "建图服务不可用"},
+        )
+    try:
+        upstream = await client.get(f"{base}/api/v1/mapping/maps/{quote(draft_id, safe='')}/editor-document")
+    except Exception:
+        return JSONResponse(
+            status_code=502,
+            content={"succeed": False, "error": "mapping_unavailable", "message": "无法读取建图草稿"},
+        )
+    if upstream.status_code != 200:
+        return JSONResponse(
+            status_code=upstream.status_code,
+            content={"succeed": False, "error": "draft_not_found", "message": "建图草稿不存在或不支持 2D 导出"},
+        )
+    payload = upstream.json()
+    doc = payload.get("document") if isinstance(payload, dict) else None
+    if not isinstance(doc, dict):
+        return JSONResponse(
+            status_code=400,
+            content={"succeed": False, "error": "invalid_draft_document", "message": "建图草稿缺少有效 UMCL 地图数据"},
+        )
+    doc = normalize_draft_umcl(doc)
+    loaded_name = str((state or {}).get("map_name") or "") if online else ""
+    try:
+        saved = await asyncio.to_thread(
+            _vmaps(request).save_map,
+            target_name,
+            doc,
+            create=True,
+            overwrite=overwrite,
+            loaded_name=loaded_name,
+        )
+    except VehicleMapError as exc:
+        return _map_err_response(exc)
+    if activate:
+        act = await _activate_vehicle_map(request, saved["name"])
+        return _apply_activation_result(saved, act)
+    return saved
+
+
+@router.get("/api/hmi/maps/{name}/thumbnail")
+async def hmi_map_thumbnail(name: str, request: Request, theme: str = "dark", _client_id: str = Depends(auth)):
+    try:
+        png = await asyncio.to_thread(_vmaps(request).render_thumbnail, name, theme)
+    except VehicleMapError as exc:
+        return _map_err_response(exc)
+    return Response(
+        content=png,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=30"},
+    )
+
+
+@router.get("/api/hmi/maps/{name}")
+async def hmi_get_map(name: str, request: Request, _client_id: str = Depends(auth)):
+    state, online = await _fetch_jarvis_state(request)
+    loaded_name = str((state or {}).get("map_name") or "") if online else ""
+    try:
+        return await asyncio.to_thread(_vmaps(request).read_map_document, name, loaded_name)
+    except VehicleMapError as exc:
+        return _map_err_response(exc)
+
+
+@router.put("/api/hmi/maps/{name}")
+async def hmi_save_map(name: str, request: Request, client_id: str = Depends(auth)):
+    denied = _need_map_write_access(request, client_id)
+    if denied:
+        return denied
+    body = await read_body(request)
+    data = body.get("data")
+    reload_after = bool(body.get("reload", False))
+    state, online = await _fetch_jarvis_state(request)
+    blocked = _check_active_map_write_gate(request, name, auto_suffix=False, state=state, online=online)
+    if blocked:
+        return blocked
+    loaded_name = str((state or {}).get("map_name") or "") if online else ""
+    try:
+        saved = await asyncio.to_thread(
+            _vmaps(request).save_map,
+            name,
+            data,
+            create=False,
+            overwrite=True,
+            loaded_name=loaded_name,
+        )
+    except VehicleMapError as exc:
+        return _map_err_response(exc)
+    if reload_after:
+        act = await _activate_vehicle_map(request, saved["name"])
+        return _apply_activation_result(saved, act)
+    return saved
+
+
+@router.post("/api/hmi/maps")
+async def hmi_save_map_as(request: Request, client_id: str = Depends(auth)):
+    denied = _need_map_write_access(request, client_id)
+    if denied:
+        return denied
+    body = await read_body(request)
+    name = str(body.get("name") or "")
+    data = body.get("data")
+    overwrite = bool(body.get("overwrite", False))
+    activate = bool(body.get("activate", False))
+    state, online = await _fetch_jarvis_state(request)
+    if overwrite:
+        blocked = _check_active_map_write_gate(request, name, auto_suffix=True, state=state, online=online)
+        if blocked:
+            return blocked
+    loaded_name = str((state or {}).get("map_name") or "") if online else ""
+    try:
+        saved = await asyncio.to_thread(
+            _vmaps(request).save_map,
+            name,
+            data,
+            create=True,
+            overwrite=overwrite,
+            loaded_name=loaded_name,
+        )
+    except VehicleMapError as exc:
+        return _map_err_response(exc)
+    if activate:
+        act = await _activate_vehicle_map(request, saved["name"])
+        return _apply_activation_result(saved, act)
+    return saved
+
+
+@router.post("/api/hmi/maps/{name}/activate")
+async def hmi_activate_map(name: str, request: Request, client_id: str = Depends(auth)):
+    denied = _need_map_write_access(request, client_id)
+    if denied:
+        return denied
+    return await _activate_vehicle_map(request, name)

@@ -32,6 +32,8 @@ services/core/data/flows/*.json
 services/core/data/flows/.engine_state.json
 services/core/data/tts_cache/
 services/core/data/console/
+services/core/data/hmi_map_backups/
+services/core/data/hmi_map_thumbs/
 
 # forkAI V2: llama.cpp 源码树与编译产物
 services/llm-sidecar/bin/

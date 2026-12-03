@@ -41,6 +41,7 @@ function parsePointsString(s?: string): Point[] {
 }
 
 let wsClient: RobotWs | null = null
+let mapRefreshSeq = 0
 
 export const useRobotStore = defineStore('robot', {
   state: () => ({
@@ -51,6 +52,8 @@ export const useRobotStore = defineStore('robot', {
     mode: '',
     status: '',
     mapName: '',
+    mapVersion: 0,
+    mapListVersion: 0,
     score: 0,
     battery: 0,
     charging: false,
@@ -121,7 +124,14 @@ export const useRobotStore = defineStore('robot', {
       if (msg.robot_type !== undefined) this.robotType = msg.robot_type
       if (msg.mode !== undefined) this.mode = msg.mode
       if (msg.status !== undefined) this.status = msg.status
-      if (msg.map_name !== undefined) this.mapName = msg.map_name
+      if (msg.map_name !== undefined) {
+        const nextMapName = String(msg.map_name || '')
+        const prevMapName = this.mapName
+        this.mapName = nextMapName
+        if (nextMapName && ((prevMapName && prevMapName !== nextMapName) || (this.map.name && this.map.name !== nextMapName))) {
+          void this.refreshMap(nextMapName)
+        }
+      }
       if (msg.score !== undefined) this.score = msg.score
       if (msg.battery !== undefined) this.battery = msg.battery
       if (msg.charing !== undefined) this.charging = !!msg.charing
@@ -201,6 +211,24 @@ export const useRobotStore = defineStore('robot', {
       this.faultsKnown = false
     },
 
+    bumpMapList() {
+      this.mapListVersion += 1
+    },
+
+    async refreshMap(expectedName?: string) {
+      const seq = ++mapRefreshSeq
+      try {
+        const fresh = await getMap()
+        if (seq !== mapRefreshSeq) return
+        this.map = fresh
+        if (fresh?.name) this.mapName = fresh.name
+        else if (expectedName) this.mapName = expectedName
+        this.mapVersion += 1
+      } catch {
+        // 车端离线或取图失败时不覆写 robot.mapName，避免名实分裂
+      }
+    },
+
     async loadInitial() {
       try {
         const state = await getState()
@@ -208,11 +236,7 @@ export const useRobotStore = defineStore('robot', {
       } catch {
         /* ignore */
       }
-      try {
-        this.map = await getMap()
-      } catch {
-        /* ignore */
-      }
+      await this.refreshMap()
       try {
         this.paramsInfo = await getParamsInfo()
       } catch {

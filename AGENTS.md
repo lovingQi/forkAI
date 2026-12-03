@@ -56,7 +56,8 @@
 
 - 产品范围以 `docs/requirements-v2.md` 为准；实施状态以 `docs/implementation-plan-v2.md` 为准；验证状态以 `docs/acceptance-v2.md` 和实际测试输出为准。
 - 周期计划基线以 `docs/project-plan-v2.md`（已冻结）为准；执行状态（阶段/任务进度、测试日消耗、证据链接、风险状态）以 `docs/project-ledger.md` 为准，读写规范见 `.agents/skills/forkai-ledger/SKILL.md`。
-- ForkAI 的车端协议实现位于 `services/core/app/jarvis`，但真实协议以 `/home/xbl/Desktop/jarvis-fork` 当前源码和指定车型实测为最终依据。
+- 车端 `jarvis-fork` 工程目录位于 `/home/xbl/Desktop/learn/jarvis-fork`。修改本仓库程序涉及联调时，有时需要同步修改 `/home/xbl/Desktop/learn/jarvis-fork`（遵循该仓库根 `AGENTS.md`，并按本文件 L2/L3 审批与会签边界执行）。
+- ForkAI 的车端协议实现位于 `services/core/app/jarvis`，真实协议以 `/home/xbl/Desktop/learn/jarvis-fork` 当前源码和指定车型实测为最终依据。
 - 修改 Jarvis HTTP/WS、route、状态、单位或完成语义时，必须由系统架构部、车端协议部、应用工程部和质量与发布部会签；涉及物理动作时再加入功能安全部。
 - 同步检查 `JarvisClient`、`routes_builder`、`FlowEngine`、mock-jarvis、协议测试和相关文档，禁止只改协议一侧。
 

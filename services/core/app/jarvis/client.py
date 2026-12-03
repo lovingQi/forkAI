@@ -32,6 +32,8 @@ class JarvisClient:
         self._map_names_at = 0.0
         self._map_poses: dict | None = None
         self._map_poses_at = 0.0
+        self._map_cache_gen = 0
+        self._last_state_map_name = ""
 
     def _url(self, path: str) -> str:
         return f"{self._base}{path}"
@@ -46,7 +48,22 @@ class JarvisClient:
         return res.json()
 
     async def get_state(self):
-        return await self._get("/api/state", "state")
+        state = await self._get("/api/state", "state")
+        if isinstance(state, dict):
+            mname = str(state.get("map_name") or "").strip()
+            if mname:
+                if self._last_state_map_name and mname != self._last_state_map_name:
+                    self.invalidate_map_cache()
+                self._last_state_map_name = mname
+        return state
+
+    def invalidate_map_cache(self) -> None:
+        """切图或编辑当前地图重载后立即失效站点名与坐标缓存。"""
+        self._map_cache_gen += 1
+        self._map_names = None
+        self._map_names_at = 0.0
+        self._map_poses = None
+        self._map_poses_at = 0.0
 
     async def get_map(self):
         return await self._get("/api/map", "map")
@@ -56,10 +73,12 @@ class JarvisClient:
         now = time.monotonic()
         if self._map_names is not None and (now - self._map_names_at) < _MAP_NAMES_TTL_S:
             return self._map_names
+        gen = self._map_cache_gen
         try:
             names = extract_path_point_names(await self.get_map())
-            self._map_names = names
-            self._map_names_at = now
+            if self._map_cache_gen == gen:
+                self._map_names = names
+                self._map_names_at = time.monotonic()
             return names
         except Exception:
             return list(self._map_names or [])
@@ -69,13 +88,15 @@ class JarvisClient:
         now = time.monotonic()
         if self._map_poses is not None and (now - self._map_poses_at) < _MAP_NAMES_TTL_S:
             return self._map_poses
+        gen = self._map_cache_gen
         try:
             poses = extract_path_point_poses(await self.get_map())
-            self._map_poses = poses
-            self._map_poses_at = now
+            if self._map_cache_gen == gen:
+                self._map_poses = poses
+                self._map_poses_at = time.monotonic()
             return poses
         except Exception:
-            return dict(self._map_poses or {})
+            return dict(self._map_poses or [])
 
     async def get_params(self):
         return await self._get("/api/params", "params")
@@ -91,11 +112,12 @@ class JarvisClient:
         except Exception:
             return {}
 
-    async def control(self, action: str, payload: dict | None = None):
+    async def control(self, action: str, payload: dict | None = None, timeout: float | None = None):
         try:
-            res = await self._client.post(
-                self._url(f"/api/control/{action}"), json=payload or {}
-            )
+            kwargs: dict = {"json": payload or {}}
+            if timeout is not None:
+                kwargs["timeout"] = timeout
+            res = await self._client.post(self._url(f"/api/control/{action}"), **kwargs)
         except httpx.HTTPError as e:
             raise JarvisError(str(e) or f"jarvis control {action} unreachable") from e
         try:

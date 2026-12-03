@@ -8,6 +8,19 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOG=/tmp/forkai-v2
 mkdir -p "$LOG"
 
+# 开发机（无 /usr/local/urobot/params/map 时）为 mock-jarvis 和 forkai-core 准备隔离的可写地图副本，避免污染仓库
+if [ -z "${FORKAI_JARVIS_MAP_DIR:-}" ] && [ ! -d "/usr/local/urobot/params/map" ]; then
+  MOCK_MAP_WORK="$LOG/mock-maps"
+  mkdir -p "$MOCK_MAP_WORK"
+  for f in "$ROOT/services/mock-jarvis/maps/"*.json; do
+    [ -f "$f" ] || continue
+    base="$(basename "$f")"
+    [ -f "$MOCK_MAP_WORK/$base" ] || cp "$f" "$MOCK_MAP_WORK/$base"
+  done
+  export MOCK_MAP_DIR="${MOCK_MAP_DIR:-$MOCK_MAP_WORK}"
+  export FORKAI_JARVIS_MAP_DIR="$MOCK_MAP_WORK"
+fi
+
 echo "[start-v2] mock-jarvis :8080"
 curl -s -m 2 -o /dev/null http://127.0.0.1:8080/api/state || \
   (cd "$ROOT/services/mock-jarvis" && nohup node src/index.js > "$LOG/mock.log" 2>&1 &)

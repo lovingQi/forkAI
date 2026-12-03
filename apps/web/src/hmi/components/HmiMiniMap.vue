@@ -284,7 +284,7 @@ function drawObstacles() {
 }
 
 onMounted(drawObstacles)
-watch([() => robot.map?.data, viewport, () => hmi.settings.theme], drawObstacles)
+watch([() => robot.map?.data, () => robot.mapVersion, viewport, () => hmi.settings.theme], drawObstacles)
 </script>
 
 <style scoped>

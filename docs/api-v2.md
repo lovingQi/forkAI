@@ -238,6 +238,13 @@ core 把 `/api/mapping/{path}` 原样转到 `http://127.0.0.1:19010/api/v1/mappi
 | GET | /api/hmi/info | 车辆编号、core 版本、提交号、车端摘要、建图服务是否可用 |
 | GET | /api/hmi/history | `?limit=`，默认 50，上限 500。任务流终态记录；失败记录附加结构化 `failure`（同 `/api/flow-engine/status.lastFailure`） |
 | POST | /api/hmi/run-adhoc | 校验后写入隐藏任务 `hmi-adhoc` 并启动。占用 `409 already_running` |
+| GET | /api/hmi/maps | 读取车端正式地图目录（默认 `/usr/local/urobot/params/map`，可配 `maps.jarvisMapDir`/`FORKAI_JARVIS_MAP_DIR`）与 `map.json`，对比车端 `/api/state.map_name` 返回同步态与卡片元数据 |
+| GET | /api/hmi/maps/{name}/thumbnail | `?theme=dark\|light&v=`。返回按 `(path, mtime_ns, size, theme)` 缓存的 RGB8 PNG 缩略图 |
+| GET | /api/hmi/maps/{name} | 读取单张正式地图完整 UMCL JSON 文档（供编辑器无损加载） |
+| PUT | /api/hmi/maps/{name} | 原地保存正式地图（写入前在 core 数据目录做滚动备份，不污染车端地图目录）；`{data, reload?}`。需密码解锁 + 本机或现场锁（否则 `403 locked`/`no_site`）；覆写当前生效地图前强制执行任务流/车端运动/路线/认知锁门控（`409`） |
+| POST | /api/hmi/maps | 另存为新正式地图 `{name, data, overwrite?, activate?}`（默认重名 `409 map_exists`）。需密码解锁 + 本机或现场锁；`activate=true` 失败时如实返回 `activation.succeed=false` 与 `reloadError`/`reloadMessage` |
+| POST | /api/hmi/maps/{name}/activate | 切换或热重载当前地图：需密码解锁 + 本机或现场锁 + 任务流与车端静止/空闲门控；车端在线时调用 `jarvis /api/control/map`（30s 超时，通信失败返回 `502/504` 不静默写 `map.json`），成功后广播 `map_changed`；车端离线时仅原子写 `map.json` 并返回 `reloaded=false` |
+| POST | /api/hmi/maps/publish-draft | 将 2D 建图草稿 `{draftId, targetName, overwrite?, activate?}` 规范 `MapRes` 后发布为车端正式地图（严格校验 `draftId` 防路径穿越）。正式地图不开放 `DELETE` 端点 |
 
-`auto_drive` 路线节点为 `{"cmd":"auto_drive","start_name":"any","goal_name"}`。`wait` 为 `{"cmd":"wait","time"}`，`-1` 表示一直等待。完成判定见 `docs/requirements-v2.2-hmi.md`。事件 `hmi_settings` 在设置保存后广播。
+说明：`POST /api/control/map` 直通代理已封堵（返回 `403 use_hmi_maps`），统一收口至 `/api/hmi/maps/{name}/activate`。`auto_drive` 路线节点为 `{"cmd":"auto_drive","start_name":"any","goal_name"}`。`wait` 为 `{"cmd":"wait","time"}`，`-1` 表示一直等待。完成判定见 `docs/requirements-v2.2-hmi.md`。事件 `hmi_settings` 在设置保存后广播；事件 `map_changed`（`{name, reloaded, vehicleOnline, sameMap, needRelocalizeHint, ts}`）在切图或重载后广播，驱动全站地图视图与站点缓存同步刷新。
 

@@ -190,7 +190,7 @@ jarvis 车端（真实车辆程序）      llama-server（NLU 兜底侧车）
 
 | 依赖 | 说明 |
 |---|---|
-| jarvis 车端 | 真实协议以 `/home/xbl/Desktop/jarvis-fork` 源码与指定车型实测为准；开发用 `services/mock-jarvis` 模拟 |
+| jarvis 车端 | 真实协议以 `/home/xbl/Desktop/learn/jarvis-fork` 源码与指定车型实测为准；开发用 `services/mock-jarvis` 模拟 |
 | ASR 模型 | sherpa-onnx-streaming-zipformer-zh-14M int8（约 78M）+ 热词表 |
 | LLM 模型 | Qwen2-0.5B-Instruct Q4_K_M（约 380M）；格式守法但不稳，保留升 1.5B 选项 |
 | TTS 模型 | piper zh_CN-huayan-medium（约 63M）+ beep 提示音资产 |
