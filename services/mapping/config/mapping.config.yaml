@@ -25,3 +25,12 @@ engines:
     readyTimeoutMs: 20000
     stopTimeoutMs: 5000
     killTimeoutMs: 5000
+  traverse:
+    root: /home/ucore/easyfork/services/mapping/config/traverse-151
+    endpoint: 127.0.0.1:50052
+    imuAccelScale: 1
+    profilePath: /usr/local/urobot/params/jarvis/mapping/mapping_profile.json
+    urdf: /usr/local/urobot/generated/robot.urdf
+    inputs:
+      lidar: /lidar3d/front/points
+      imu: /lidar3d/front/imu

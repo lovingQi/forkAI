@@ -50,8 +50,8 @@ const visibleProfiles = computed(() => props.profiles.filter((item) => (item.dim
 const profileId = ref('')
 const ranges = ref<{ sensorId: string; topic: string }[]>([])
 const odometry = ref<{ topic: string } | null>(null)
-const lidarTopic = ref('/livox/lidar')
-const imuTopic = ref('/livox/imu')
+const lidarTopic = ref('/lidar3d/front/points')
+const imuTopic = ref('/lidar3d/front/imu')
 const name = ref('新地图')
 const robot = ref<any>(null)
 const checking = ref(false)
@@ -66,8 +66,8 @@ watch(visibleProfiles, (list) => {
 watch(profile, (item) => {
   const inputs = item?.inputs || {}
   if (dimension.value === '3d') {
-    lidarTopic.value = inputs.lidar?.topic || '/livox/lidar'
-    imuTopic.value = inputs.imu?.topic || '/livox/imu'
+    lidarTopic.value = inputs.lidar?.topic || '/lidar3d/front/points'
+    imuTopic.value = inputs.imu?.topic || '/lidar3d/front/imu'
   } else {
     ranges.value = (inputs.ranges || [{ sensorId: 'front-laser', topic: '/front/scan' }]).map((row: any) => ({ ...row }))
     odometry.value = inputs.odometry ? { topic: inputs.odometry.topic } : null

@@ -10,7 +10,12 @@ from .ros1_codec import decode
 
 LASER_SCHEMAS = {"sensor_msgs/LaserScan", "sensor_msgs/msg/LaserScan"}
 ODOM_SCHEMAS = {"nav_msgs/Odometry", "nav_msgs/msg/Odometry"}
-LIDAR_SCHEMAS = {"livox_ros_driver2/CustomMsg", "livox_ros_driver/CustomMsg"}
+LIDAR_SCHEMAS = {
+    "livox_ros_driver2/CustomMsg",
+    "livox_ros_driver/CustomMsg",
+    "sensor_msgs/PointCloud2",
+    "sensor_msgs/msg/PointCloud2",
+}
 IMU_SCHEMAS = {"sensor_msgs/Imu", "sensor_msgs/msg/Imu"}
 _SCHEMAS = {"range": LASER_SCHEMAS, "odometry": ODOM_SCHEMAS, "lidar": LIDAR_SCHEMAS, "imu": IMU_SCHEMAS}
 

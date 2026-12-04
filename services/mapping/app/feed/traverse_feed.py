@@ -19,7 +19,8 @@ def _chunks(messages: list[dict]) -> list[list[dict]]:
     current: list[dict] = []
     size = 0
     for item in messages:
-        item_size = len(item.get("data") or b"")
+        cloud = item.get("point_cloud") or {}
+        item_size = len(cloud.get("data") or item.get("data") or b"")
         if current and (len(current) >= _MAX_BATCH or size + item_size > _MAX_BATCH_BYTES):
             groups.append(current)
             current = []
@@ -79,7 +80,7 @@ async def run_online_traverse(url: str, inputs: dict, client, scale: float, on_s
             if topic in last and stamp < last[topic]:
                 raise MappingError("MAPPING_INPUT_INVALID", f"{topic} 时间回退")
             last[topic] = stamp
-            message = to_sensor_message(decoded, stamp, spec["sensorId"], scale)
+            message = to_sensor_message(decoded, stamp, spec["sensorId"], scale, spec["topic"])
             if message is None:
                 rejected += 1
                 on_stats(received, submitted, rejected)

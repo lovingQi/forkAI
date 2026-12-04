@@ -221,6 +221,8 @@ def decode_with_rosbags(schema_name: str, payload: bytes) -> dict:
         "nav_msgs/msg/Odometry": "nav_msgs/msg/Odometry",
         "sensor_msgs/Imu": "sensor_msgs/msg/Imu",
         "sensor_msgs/msg/Imu": "sensor_msgs/msg/Imu",
+        "sensor_msgs/PointCloud2": "sensor_msgs/msg/PointCloud2",
+        "sensor_msgs/msg/PointCloud2": "sensor_msgs/msg/PointCloud2",
     }.get(schema_name)
     if typename is None:
         raise MappingError("MAPPING_INPUT_INVALID", f"不支持的消息类型 {schema_name}")
@@ -243,6 +245,27 @@ def decode_with_rosbags(schema_name: str, payload: bytes) -> dict:
             "linear_acceleration": {
                 "x": float(msg.linear_acceleration.x), "y": float(msg.linear_acceleration.y), "z": float(msg.linear_acceleration.z),
             },
+        }
+    if "PointCloud2" in typename:
+        data = msg.data
+        raw = bytes(data) if not isinstance(data, (bytes, bytearray)) else bytes(data)
+        return {
+            "header": {
+                "seq": int(msg.header.seq),
+                "stamp": {"sec": int(msg.header.stamp.sec), "nsec": _nsec(msg.header.stamp)},
+                "frame_id": str(msg.header.frame_id),
+            },
+            "height": int(msg.height),
+            "width": int(msg.width),
+            "fields": [
+                {"name": str(field.name), "offset": int(field.offset), "datatype": int(field.datatype), "count": int(field.count)}
+                for field in msg.fields
+            ],
+            "is_bigendian": bool(msg.is_bigendian),
+            "point_step": int(msg.point_step),
+            "row_step": int(msg.row_step),
+            "data": raw,
+            "is_dense": bool(msg.is_dense),
         }
     if "LaserScan" in typename:
         return {

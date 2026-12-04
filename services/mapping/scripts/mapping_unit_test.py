@@ -239,6 +239,67 @@ def test_demo_codecs() -> None:
     check("UMCL 预览有占据像素", any(pixel == 0 for pixel in pixels) and any(pixel == 255 for pixel in pixels))
 
 
+def test_traverse_pointcloud_and_definition() -> None:
+    import tempfile
+    from app.engine.proto_loader import load_proto
+    from app.engine.traverse_client import TraverseClient
+    from app.engine.traverse_definition import build_session_definition, calibration_snapshot
+    from app.ingest.livox import to_sensor_message
+    root = ROOT / "devtools" / "vehicle-traverse-proto"
+    with tempfile.TemporaryDirectory() as tmp:
+        cache = Path(tmp) / "gen"
+        pb2, _grpc = load_proto(root, cache, "traverse/engine/v1/traverse_engine.proto", "traverse.engine.v1.traverse_engine_pb2")
+        client = TraverseClient.__new__(TraverseClient)
+        client.pb2 = pb2
+        client._sequence = 0
+        raw = b'{"schemaId":"robospace.mapping.lidar-inertial-3d"}'
+        _body, sha = profile_bytes_from(raw)
+        urdf = Path(tmp) / "robot.urdf"
+        urdf.write_text("""<robot name="r">
+          <link name="base_link"/>
+          <link name="front_up_lidar_link"/>
+          <joint name="lidar" type="fixed">
+            <parent link="base_link"/><child link="front_up_lidar_link"/>
+            <origin xyz="1.4 0 2.0" rpy="0 0 0"/>
+          </joint>
+        </robot>""", encoding="utf-8")
+        calibration = calibration_snapshot(urdf, "base_link", [("lidar", "front_up_lidar_link")])
+        definition = build_session_definition(
+            mode="online", map_id="task", profile=raw, profile_sha=sha,
+            lidar={"sensor_id": "lidar", "topic": "/lidar3d/front/points", "frame_id": "front_up_lidar_link"},
+            imu={"sensor_id": "imu", "topic": "/lidar3d/front/imu", "frame_id": "front_up_lidar_link"},
+            calibration=calibration,
+        )
+        request = pb2.ValidateSessionRequest()
+        client._fill_definition(request.definition, definition)
+        check("会话修订号是参数文件摘要", request.definition.profile_revision == sha and request.definition.configurations[0].sha256 == sha)
+        check("雷达外参来自 URDF", abs(request.definition.robot_calibration.mounts[0].base_from_sensor.translation.x - 1.4) < 1e-6)
+        cloud = to_sensor_message({
+            "header": {"frame_id": "front_up_lidar_link", "stamp": {"sec": 1, "nsec": 0}},
+            "height": 1, "width": 1,
+            "fields": [{"name": "x", "offset": 0, "datatype": 7, "count": 1}],
+            "is_bigendian": False, "point_step": 4, "row_step": 4, "data": b"\x00\x00\x80?", "is_dense": True,
+        }, 5, "lidar", 1.0, "/lidar3d/front/points")
+        batch = pb2.AddSensorDataBatchRequest()
+        client._fill_sensor(batch.sensor_data.add(), cloud)
+        sent = batch.sensor_data[0]
+        check("PointCloud2 原样进入点云载荷", sent.point_cloud.frame_id == "front_up_lidar_link" and sent.point_cloud.fields[0].name == "x" and sent.point_cloud.data == b"\x00\x00\x80?")
+        imu = to_sensor_message({
+            "header": {"frame_id": "front_lidar_imu_link", "stamp": {"sec": 1, "nsec": 0}},
+            "orientation": {"x": 0, "y": 0, "z": 0, "w": 1},
+            "orientation_covariance": [-1, 0, 0, 0, 0, 0, 0, 0, 0],
+            "angular_velocity": {"x": 0, "y": 0, "z": 0.2},
+            "linear_acceleration": {"x": 0, "y": 0, "z": 9.8},
+        }, 6, "imu", 1.0, "/lidar3d/front/imu")
+        client._fill_sensor(batch.sensor_data.add(), imu)
+        check("IMU 倍率 1 且姿态无效", abs(batch.sensor_data[1].imu.linear_acceleration.z - 9.8) < 1e-6 and batch.sensor_data[1].imu.orientation_valid is False)
+
+
+def profile_bytes_from(raw: bytes) -> tuple[bytes, str]:
+    import hashlib
+    return raw, hashlib.sha256(raw).hexdigest()
+
+
 def test_edit_revision() -> None:
     import tempfile
     from app.assets.map_store import MapStore
@@ -304,6 +365,7 @@ def main() -> int:
     test_compose()
     test_plan2d()
     test_demo_codecs()
+    test_traverse_pointcloud_and_definition()
     test_edit_revision()
     failed = RESULTS.count(False)
     print(f"[MAP-UNIT] {len(RESULTS) - failed}/{len(RESULTS)} passed", flush=True)

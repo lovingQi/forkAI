@@ -6,9 +6,11 @@ from pathlib import Path
 
 from ..engine.process import EngineProcess
 from ..engine.traverse_client import TraverseClient
+from ..engine.traverse_definition import build_session_definition, calibration_snapshot, profile_bytes
 from ..errors import MappingError
 from ..feed.traverse_feed import run_online_traverse
 from ..ingest.livox import to_sensor_message
+from ..ingest.observe import observe_topics
 from ..recording.reader import open_recording
 
 
@@ -70,15 +72,18 @@ class TraverseSession:
         objective = (self.task.objective or {}).get("kind")
         self.client.assert_compatible(info, self.task.mode, None if objective in (None, "create") else objective)
         self.task.snapshot = {"engineVersion": manifest.get("engineVersion") or "", "buildId": manifest.get("buildId") or ""}
-        definition = {
-            "clientId": "forkai",
-            "pipeline": "lidar-inertial-3d",
-            "mode": self.task.mode,
-            "profileRevision": manifest.get("profileRevision", "1"),
-            "mapId": self.task.id,
-            "inputs": self.task.inputs,
-            "objective": self.task.objective,
-        }
+        if self.client.uses_session_definition:
+            definition = await self._real_definition(cfg)
+        else:
+            definition = {
+                "clientId": "forkai",
+                "pipeline": "lidar-inertial-3d",
+                "mode": self.task.mode,
+                "profileRevision": manifest.get("profileRevision", "1"),
+                "mapId": self.task.id,
+                "inputs": self.task.inputs,
+                "objective": self.task.objective,
+            }
         await self.client.create(definition)
         self._set("running")
         if self.task.mode == "online" and (self.task.source or {}).get("kind") != "recording":
@@ -86,6 +91,37 @@ class TraverseSession:
             self.background.append(asyncio.create_task(self._snapshots()))
         else:
             self.background.append(asyncio.create_task(self._feed_recording()))
+
+    async def _real_definition(self, cfg: dict) -> dict:
+        profile_path = Path(str(cfg.get("profilePath") or ""))
+        raw, sha = profile_bytes(profile_path)
+        lidar = self.task.inputs["lidar"]
+        imu = self.task.inputs["imu"]
+        observed = await observe_topics(
+            self.ctx.cfg["foxglove"]["url"],
+            [{"topic": lidar["topic"], "kind": "lidar"}, {"topic": imu["topic"], "kind": "imu"}],
+            self.ctx.cfg["foxglove"]["startTimeoutMs"] / 1000,
+            None,
+            "base_link",
+        )
+        frames = cfg.get("frames") or {}
+        base = frames.get("base") or "base_link"
+        lidar_frame = frames.get("lidar") or observed[lidar["topic"]]["frame"]
+        imu_frame = frames.get("imu") or observed[imu["topic"]]["frame"]
+        urdf = Path(str(cfg.get("urdf") or self.ctx.urdf_path))
+        mounts = [
+            (lidar.get("sensorId") or "lidar", lidar_frame),
+            (imu.get("sensorId") or "imu", imu_frame),
+        ]
+        return build_session_definition(
+            mode=self.task.mode,
+            map_id=self.task.id,
+            profile=raw,
+            profile_sha=sha,
+            lidar={"sensor_id": mounts[0][0], "topic": lidar["topic"], "frame_id": lidar_frame},
+            imu={"sensor_id": mounts[1][0], "topic": imu["topic"], "frame_id": imu_frame},
+            calibration=calibration_snapshot(urdf, base, mounts),
+        )
 
     def _scale(self) -> float:
         return float(((self.ctx.cfg.get("engines") or {}).get("traverse") or {}).get("imuAccelScale") or 9.80665)
@@ -128,13 +164,13 @@ class TraverseSession:
             if self.closing or self.client is None:
                 return
             try:
-                rev, blob, count = await self.client.snapshot(30000, revision)
+                rev, blob, count, step = await self.client.snapshot(30000, revision)
             except Exception:
                 continue
             if count and rev != revision:
                 revision = rev
                 await self.ctx.live.publish_map(self.task.id, {
-                    "kind": "cloud", "revision": rev, "count": count, "pointStep": 16,
+                    "kind": "cloud", "revision": rev, "count": count, "pointStep": step,
                 }, blob)
             await self.ctx.live.publish_text(self.task.id, "state", {"type": "state", "task": self.task.to_dict()})
 
@@ -209,19 +245,37 @@ class TraverseSession:
         self._set("finishing")
         await self.client.finish()
         self._set("exporting")
-        await self.client.export()
+        manifest = await self.client.export()
         workspace = Path(self.ctx.cfg["dataDir"]) / "tasks" / self.task.id / "engine"
         staging = workspace.parent / "staging"
         if staging.exists():
             shutil.rmtree(staging)
         staging.mkdir()
-        for name in ("map_2d.json", "global.pcd"):
-            shutil.copy2(workspace / name, staging / name)
-        shutil.copytree(workspace / "map_project", staging / "map_project")
+        if manifest is None:
+            for name in ("map_2d.json", "global.pcd"):
+                shutil.copy2(workspace / name, staging / name)
+            shutil.copytree(workspace / "map_project", staging / "map_project")
+        else:
+            self._stage_results(workspace, staging, manifest)
         project_id = self.ctx.maps.commit_3d(self.task.to_dict(), staging, self.ctx.cfg["foxglove"]["url"], self.ctx.cfg["robot"]["resourceId"])
         self.task.projectId = project_id
         await self.client.delete()
         self._set("completed")
+
+    def _stage_results(self, workspace: Path, staging: Path, manifest: list[dict]) -> None:
+        root = workspace.resolve()
+        roles = {3: "map_2d.json", 2: "global.pcd", 1: "map_project"}
+        for item in manifest:
+            src = (workspace / item["relative_path"]).resolve()
+            if root != src and root not in src.parents:
+                continue
+            role = item["role"]
+            if role == 1 and src.is_dir():
+                shutil.copytree(src, staging / "map_project")
+                continue
+            name = roles.get(role)
+            if name and src.is_file():
+                shutil.copy2(src, staging / name)
 
     async def _fail(self, exc: MappingError) -> None:
         if self.task.status not in {"completed", "cancelled", "failed", "interrupted"}:
