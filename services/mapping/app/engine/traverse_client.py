@@ -85,6 +85,13 @@ class TraverseClient:
             item.media_type = artifact["media_type"]
             item.contents = artifact["contents"]
             item.sha256 = artifact["sha256"]
+        transform = definition.get("map_transform")
+        if transform:
+            message.map_transform.version = int(transform["version"])
+            pose = transform["map2d_from_localization"]
+            message.map_transform.map2d_from_localization.tx_mm = float(pose["tx_mm"])
+            message.map_transform.map2d_from_localization.ty_mm = float(pose["ty_mm"])
+            message.map_transform.map2d_from_localization.yaw_rad = float(pose["yaw_rad"])
         calibration = definition.get("robot_calibration")
         if not calibration:
             return
@@ -99,6 +106,8 @@ class TraverseClient:
             _rigid(item.base_from_sensor, mount["base_from_sensor"])
         provenance = calibration.get("provenance") or {}
         snap.provenance.source = provenance.get("source") or ""
+        snap.provenance.robot_profile_id = provenance.get("robot_profile_id") or ""
+        snap.provenance.robot_profile_revision = provenance.get("robot_profile_revision") or ""
         snap.provenance.urdf_sha256 = provenance.get("urdf_sha256") or ""
         snap.provenance.resolver_version = provenance.get("resolver_version") or ""
 
@@ -164,7 +173,11 @@ class TraverseClient:
             req = self.pb2.AddSensorDataBatchRequest(session_id=self.session_id, batch_sequence=sequence)
             for item in messages:
                 self._fill_sensor(req.sensor_data.add(), item)
-            resp = await self.stub.AddSensorDataBatch(req, timeout=30)
+            try:
+                resp = await self.stub.AddSensorDataBatch(req, timeout=30)
+            except grpc.RpcError as exc:
+                detail = exc.details() if hasattr(exc, "details") else str(exc)
+                raise MappingError("MAPPING_TASK_INTERRUPTED", f"3D 传感器中断：{detail}") from exc
         else:
             req = self.pb2.BatchRequest(session_id=self.session_id, batch_sequence=sequence, count=len(messages))
             for item in messages:

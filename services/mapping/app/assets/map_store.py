@@ -317,7 +317,7 @@ class MapStore:
         validate_project(project)
         try:
             umcl = json.loads((staging / "map_2d.json").read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise MappingError("MAPPING_RESULT_INVALID", "map_2d.json 不是合法 JSON") from exc
         if not is_umcl_json_map(umcl):
             raise MappingError("MAPPING_RESULT_INVALID", "map_2d.json 不是合法 UMCL 地图")

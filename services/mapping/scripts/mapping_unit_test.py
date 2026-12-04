@@ -273,6 +273,9 @@ def test_traverse_pointcloud_and_definition() -> None:
         request = pb2.ValidateSessionRequest()
         client._fill_definition(request.definition, definition)
         check("会话修订号是参数文件摘要", request.definition.profile_revision == sha and request.definition.configurations[0].sha256 == sha)
+        check("地图变换是单位版本", request.definition.map_transform.version == 1 and request.definition.map_transform.map2d_from_localization.yaw_rad == 0)
+        provenance = request.definition.robot_calibration.provenance
+        check("标定档案修订号已填写", provenance.robot_profile_id == "forklift" and provenance.robot_profile_revision == "1" and len(provenance.urdf_sha256) == 64)
         check("雷达外参来自 URDF", abs(request.definition.robot_calibration.mounts[0].base_from_sensor.translation.x - 1.4) < 1e-6)
         cloud = to_sensor_message({
             "header": {"frame_id": "front_up_lidar_link", "stamp": {"sec": 1, "nsec": 0}},
@@ -298,6 +301,48 @@ def test_traverse_pointcloud_and_definition() -> None:
 def profile_bytes_from(raw: bytes) -> tuple[bytes, str]:
     import hashlib
     return raw, hashlib.sha256(raw).hexdigest()
+
+
+def test_stage_3d_keeps_navigation_json() -> None:
+    import tempfile
+    from app.session.traverse_session import TraverseSession
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        workspace = root / "engine"
+        nav = workspace / "results" / "navigation_map_2d"
+        nav.mkdir(parents=True)
+        (nav / "map_2d.json").write_text('{"Header":"umcl-map3"}', encoding="utf-8")
+        (nav / "occupancy.pgm").write_bytes(b"P5\n1 1\n255\n\x00")
+        (workspace / "results").mkdir(exist_ok=True)
+        (workspace / "results" / "global.pcd").write_bytes(b"pcd")
+        project = workspace / "results" / "map_project"
+        project.mkdir()
+        (project / "current").write_text("v001\n", encoding="utf-8")
+        staging = root / "staging"
+        staging.mkdir()
+        TraverseSession._stage_results(None, workspace, staging, [
+            {"relative_path": "results/navigation_map_2d/map_2d.json", "role": 3},
+            {"relative_path": "results/navigation_map_2d/occupancy.pgm", "role": 3},
+            {"relative_path": "results/global.pcd", "role": 2},
+            {"relative_path": "results/map_project", "role": 1},
+        ])
+        check("二维图没有被占据栅格覆盖", (staging / "map_2d.json").read_text(encoding="utf-8").startswith("{"))
+        check("点云和工程目录都在", (staging / "global.pcd").read_bytes() == b"pcd" and (staging / "map_project" / "current").is_file())
+
+
+def test_traverse_time_order() -> None:
+    from app.feed.traverse_feed import take_ready
+    pending = [
+        {"stamp_ns": 180_000_000, "imu": {"x": 1}},
+        {"stamp_ns": 100_000_000, "imu": {"x": 1}},
+        {"stamp_ns": 90_000_000, "point_cloud": {"data": b"a"}},
+        {"stamp_ns": 250_000_000, "imu": {"x": 1}},
+    ]
+    ready = take_ready(pending, 300_000_000)
+    check("迟到点云排在同时段 IMU 前面", [item["stamp_ns"] for item in ready] == [90_000_000, 100_000_000])
+    check("未过保留窗的数据继续等待", [item["stamp_ns"] for item in pending] == [180_000_000, 250_000_000])
+    rest = take_ready(pending, 250_000_000, flush_all=True)
+    check("结束时按时间送出剩余数据", [item["stamp_ns"] for item in rest] == [180_000_000, 250_000_000])
 
 
 def test_edit_revision() -> None:
@@ -366,6 +411,8 @@ def main() -> int:
     test_plan2d()
     test_demo_codecs()
     test_traverse_pointcloud_and_definition()
+    test_stage_3d_keeps_navigation_json()
+    test_traverse_time_order()
     test_edit_revision()
     failed = RESULTS.count(False)
     print(f"[MAP-UNIT] {len(RESULTS) - failed}/{len(RESULTS)} passed", flush=True)

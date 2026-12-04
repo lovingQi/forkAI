@@ -7,11 +7,27 @@ from ..ingest.ros1_codec import decode
 
 _MAX_BATCH = 128
 _MAX_BATCH_BYTES = 8 * 1024 * 1024
+# 点云头时间是扫描起点，会比同时到达的 IMU 早约一个扫描周期。引擎要求全局时间不回退。
+_HOLD_NS = 200_000_000
 
 
 def _stamp_ns(decoded: dict) -> int:
     stamp = decoded["header"]["stamp"]
     return int(stamp["sec"]) * 1_000_000_000 + int(stamp.get("nsec") or 0)
+
+
+def take_ready(pending: list[dict], newest_ns: int, *, flush_all: bool = False) -> list[dict]:
+    if flush_all:
+        ready = pending[:]
+        pending.clear()
+    else:
+        cutoff = newest_ns - _HOLD_NS
+        ready = [item for item in pending if item["stamp_ns"] <= cutoff]
+        kept = [item for item in pending if item["stamp_ns"] > cutoff]
+        pending.clear()
+        pending.extend(kept)
+    ready.sort(key=lambda item: (item["stamp_ns"], 0 if item.get("imu") else 1))
+    return ready
 
 
 def _chunks(messages: list[dict]) -> list[list[dict]]:
@@ -53,14 +69,25 @@ async def run_online_traverse(url: str, inputs: dict, client, scale: float, on_s
         pending = []
         sequence = 0
         received = submitted = rejected = 0
+        newest = 0
         last: dict[str, int] = {}
+
+        async def submit(flush_all: bool) -> None:
+            nonlocal sequence, submitted
+            for chunk in _chunks(take_ready(pending, newest, flush_all=flush_all)):
+                sequence += 1
+                await client.add_batch(sequence, chunk)
+                submitted += len(chunk)
+
         while not stopped():
             event = await fox.next_message(0.3)
             if stopped():
+                await submit(True)
                 return "stopped"
             if event is None:
                 continue
             if event.get("kind") == "closed":
+                await submit(True)
                 return "bridge_disconnected"
             if event.get("kind") != "data":
                 continue
@@ -86,21 +113,11 @@ async def run_online_traverse(url: str, inputs: dict, client, scale: float, on_s
                 on_stats(received, submitted, rejected)
                 continue
             received += 1
-            if spec["kind"] == "imu":
-                pending.append(message)
-                if len(pending) < 120:
-                    on_stats(received, submitted, rejected)
-                    continue
-                batch = pending
-                pending = []
-            else:
-                batch = pending + [message]
-                pending = []
-            for chunk in _chunks(batch):
-                sequence += 1
-                await client.add_batch(sequence, chunk)
-                submitted += len(chunk)
+            newest = max(newest, stamp)
+            pending.append(message)
+            await submit(False)
             on_stats(received, submitted, rejected)
+        await submit(True)
         return "stopped"
     finally:
         await fox.close()

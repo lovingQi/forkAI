@@ -26,15 +26,19 @@ def calibration_snapshot(urdf_path: Path, base_frame: str, mounts: list[tuple[st
             "frame_id": frame,
             "base_from_sensor": transform(model, base_frame, frame),
         })
+    tracking = next((sensor_id for sensor_id, _frame in mounts if sensor_id == "imu"), mounts[0][0])
     return {
         "schema_version": 1,
         "base_frame": base_frame,
-        "tracking_sensor_id": mounts[0][0],
+        "tracking_sensor_id": tracking,
         "mounts": filled,
         "provenance": {
-            "source": "urdf",
+            "source": "robospace-urdf",
+            # 引擎在 schema 1 下要求这两项非空，缺了会误报成外参未覆盖传感器。
+            "robot_profile_id": "forklift",
+            "robot_profile_revision": "1",
             "urdf_sha256": model["sha256"],
-            "resolver_version": "forkai-1",
+            "resolver_version": "robospace-urdf-fixed-v1",
         },
     }
 
@@ -75,5 +79,9 @@ def build_session_definition(
             "contents": profile,
             "sha256": profile_sha,
         }],
+        "map_transform": {
+            "version": 1,
+            "map2d_from_localization": {"tx_mm": 0.0, "ty_mm": 0.0, "yaw_rad": 0.0},
+        },
         "robot_calibration": calibration,
     }

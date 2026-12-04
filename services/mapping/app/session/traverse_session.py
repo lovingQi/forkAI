@@ -264,18 +264,25 @@ class TraverseSession:
 
     def _stage_results(self, workspace: Path, staging: Path, manifest: list[dict]) -> None:
         root = workspace.resolve()
-        roles = {3: "map_2d.json", 2: "global.pcd", 1: "map_project"}
+        picked: dict[str, Path] = {}
         for item in manifest:
             src = (workspace / item["relative_path"]).resolve()
-            if root != src and root not in src.parents:
+            if root != src and root not in src.parents or not src.exists():
                 continue
-            role = item["role"]
-            if role == 1 and src.is_dir():
-                shutil.copytree(src, staging / "map_project")
-                continue
-            name = roles.get(role)
-            if name and src.is_file():
-                shutil.copy2(src, staging / name)
+            role = int(item["role"])
+            # 同一角色下还有占据栅格等附属文件，只能按文件名取导航图和点云。
+            if role == 1 and src.is_dir() and src.name == "map_project":
+                picked["map_project"] = src
+            elif src.is_file() and src.name == "map_2d.json" and "map_project" not in src.parts:
+                picked["map_2d.json"] = src
+            elif role == 2 and src.is_file() and src.name == "global.pcd" and "map_project" not in src.parts:
+                picked["global.pcd"] = src
+        missing = [name for name in ("map_2d.json", "global.pcd", "map_project") if name not in picked]
+        if missing:
+            raise MappingError("MAPPING_RESULT_INVALID", "3D 结果缺少 " + "、".join(missing))
+        shutil.copy2(picked["map_2d.json"], staging / "map_2d.json")
+        shutil.copy2(picked["global.pcd"], staging / "global.pcd")
+        shutil.copytree(picked["map_project"], staging / "map_project")
 
     async def _fail(self, exc: MappingError) -> None:
         if self.task.status not in {"completed", "cancelled", "failed", "interrupted"}:
