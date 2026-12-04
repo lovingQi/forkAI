@@ -59,12 +59,15 @@ class FoxgloveClient:
     async def close(self) -> None:
         if self._reader:
             self._reader.cancel()
+            self._reader = None
         if self._ws is not None:
+            socket = self._ws
+            self._ws = None
             try:
-                await self._ws.close()
+                # 点云还在推时，关闭握手可能一直等下一帧，预检会被拖过前端超时。
+                await asyncio.wait_for(socket.close(), timeout=1)
             except Exception:
                 pass
-            self._ws = None
 
     async def _read_loop(self) -> None:
         try:
