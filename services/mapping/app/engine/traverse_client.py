@@ -53,7 +53,7 @@ class TraverseClient:
             version = info.protocol_version
             major, minor = int(version.major), int(version.minor)
             modes = set(info.modes)
-            if major != 1 or minor < 5:
+            if major != 1 or minor != 9:
                 raise MappingError("MAPPING_ENGINE_INCOMPATIBLE", "Traverse 协议版本不兼容")
             if mode == "online" and "online" not in modes:
                 raise MappingError("MAPPING_ENGINE_INCOMPATIBLE", "引擎不支持在线 3D")

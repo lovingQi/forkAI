@@ -71,7 +71,10 @@ class TraverseSession:
         info = await self.client.server_info()
         objective = (self.task.objective or {}).get("kind")
         self.client.assert_compatible(info, self.task.mode, None if objective in (None, "create") else objective)
-        self.task.snapshot = {"engineVersion": manifest.get("engineVersion") or "", "buildId": manifest.get("buildId") or ""}
+        if self.client.uses_session_definition:
+            self.task.snapshot = {"engineVersion": str(info.engine_version or ""), "buildId": str(info.build_id or "")}
+        else:
+            self.task.snapshot = {"engineVersion": manifest.get("engineVersion") or "", "buildId": manifest.get("buildId") or ""}
         if self.client.uses_session_definition:
             definition = await self._real_definition(cfg)
         else:
@@ -252,9 +255,8 @@ class TraverseSession:
             shutil.rmtree(staging)
         staging.mkdir()
         if manifest is None:
-            for name in ("map_2d.json", "global.pcd"):
+            for name in ("map_2d.json", "global.pcd", "mapping_state.mcap"):
                 shutil.copy2(workspace / name, staging / name)
-            shutil.copytree(workspace / "map_project", staging / "map_project")
         else:
             self._stage_results(workspace, staging, manifest)
         project_id = self.ctx.maps.commit_3d(self.task.to_dict(), staging, self.ctx.cfg["foxglove"]["url"], self.ctx.cfg["robot"]["resourceId"])
@@ -270,19 +272,18 @@ class TraverseSession:
             if root != src and root not in src.parents or not src.exists():
                 continue
             role = int(item["role"])
-            # 同一角色下还有占据栅格等附属文件，只能按文件名取导航图和点云。
-            if role == 1 and src.is_dir() and src.name == "map_project":
-                picked["map_project"] = src
+            # 同一角色下还有占据栅格等附属文件，只能按文件名取导航图、点云和单文件状态。
+            if role == 1 and src.is_file() and src.name == "mapping_state.mcap":
+                picked["mapping_state.mcap"] = src
             elif src.is_file() and src.name == "map_2d.json" and "map_project" not in src.parts:
                 picked["map_2d.json"] = src
             elif role == 2 and src.is_file() and src.name == "global.pcd" and "map_project" not in src.parts:
                 picked["global.pcd"] = src
-        missing = [name for name in ("map_2d.json", "global.pcd", "map_project") if name not in picked]
+        missing = [name for name in ("map_2d.json", "global.pcd", "mapping_state.mcap") if name not in picked]
         if missing:
             raise MappingError("MAPPING_RESULT_INVALID", "3D 结果缺少 " + "、".join(missing))
-        shutil.copy2(picked["map_2d.json"], staging / "map_2d.json")
-        shutil.copy2(picked["global.pcd"], staging / "global.pcd")
-        shutil.copytree(picked["map_project"], staging / "map_project")
+        for name in ("map_2d.json", "global.pcd", "mapping_state.mcap"):
+            shutil.copy2(picked[name], staging / name)
 
     async def _fail(self, exc: MappingError) -> None:
         if self.task.status not in {"completed", "cancelled", "failed", "interrupted"}:

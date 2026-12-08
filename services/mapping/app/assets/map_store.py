@@ -15,6 +15,7 @@ from pathlib import Path
 
 from ..errors import MappingError
 from ..preview.png import encode_gray8, occupancy_gray
+from .traverse_state import read_traverse_localization
 from .umcl import is_umcl_json_map
 from .umcl_objects import normalize_umcl, validate_revision
 
@@ -106,6 +107,11 @@ def validate_project(project: dict) -> None:
     if ("engine-state", "engine-state") not in roles:
         raise MappingError("MAPPING_RESULT_INVALID", "工程缺少引擎状态")
     if any(item.get("role") == "localization-map-3d" for item in reps):
+        state = next((item for item in reps if item.get("role") == "engine-state"), None)
+        if project.get("schemaVersion") != 2 or not isinstance(project.get("localization"), dict):
+            raise MappingError("MAPPING_RESULT_INVALID", "三维工程必须是带定位身份的 schema 2")
+        if state is None or not str(state.get("path") or "").endswith(".mcap"):
+            raise MappingError("MAPPING_RESULT_INVALID", "三维工程状态必须是 mcap 文件")
         if len(reps) not in (3, 4):
             raise MappingError("MAPPING_RESULT_INVALID", "三维工程表示数量不符合导入规则")
         return
@@ -300,17 +306,22 @@ class MapStore:
         return path.read_bytes()
 
     def commit_3d(self, task: dict, staging: Path, endpoint: str, robot_resource_id: str) -> str:
+        state = staging / "mapping_state.mcap"
+        if not state.is_file():
+            raise MappingError("MAPPING_RESULT_INVALID", "3D 结果缺少 mapping_state.mcap")
+        localization = read_traverse_localization(state)
         project_id = str(uuid.uuid4())
         project = {
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "projectId": project_id,
             "name": task["name"],
+            "localization": localization,
             "representations": [
                 {"role": "navigation-map-2d", "kind": "localization-map-2d", "path": "map_2d.json"},
                 {"role": "localization-map-3d", "kind": "point-cloud", "path": "global.pcd"},
-                {"role": "engine-state", "kind": "engine-state", "path": "map_project"},
+                {"role": "engine-state", "kind": "engine-state", "path": "mapping_state.mcap"},
             ],
-            "map2dFromLocalization": {"txMm": 0, "tyMm": 0, "yawRad": 0},
+            "map2dFromLocalization": {"txMm": 0.0, "tyMm": 0.0, "yawRad": 0.0},
         }
         if endpoint:
             project["onlineSource"] = {"robotResourceId": robot_resource_id, "endpoint": endpoint}
@@ -326,9 +337,8 @@ class MapStore:
         if incoming.exists():
             shutil.rmtree(incoming)
         incoming.mkdir()
-        for name in ("map_2d.json", "global.pcd"):
+        for name in ("map_2d.json", "global.pcd", "mapping_state.mcap"):
             shutil.copy2(staging / name, incoming / name)
-        shutil.copytree(staging / "map_project", incoming / "map_project")
         (incoming / "project.json").write_text(json.dumps(project, ensure_ascii=False, indent=2), encoding="utf-8")
         (incoming / "preview.png").write_bytes(umcl_preview_png(umcl))
         meta = {

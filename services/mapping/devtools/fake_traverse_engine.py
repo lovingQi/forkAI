@@ -13,6 +13,7 @@ import grpc
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from app.assets.traverse_state import write_traverse_state
 from app.engine.proto_loader import load_proto
 
 PROTO = ROOT / "devtools" / "proto"
@@ -127,10 +128,12 @@ class Servicer:
         ]
         lines.extend(f"{x:.3f} {y:.3f} {z:.3f}" for x, y, z in cloud)
         (root / "global.pcd").write_text("\n".join(lines) + "\n", encoding="utf-8")
-        project = root / "map_project" / "v001"
-        project.mkdir(parents=True, exist_ok=True)
-        (project / "metadata.json").write_text(json.dumps({"map_id": "map-test"}), encoding="utf-8")
-        (root / "map_project" / "current").write_text("v001\n", encoding="utf-8")
+        write_traverse_state(root / "mapping_state.mcap", {
+            "format_version": 13,
+            "map_id": "map-test",
+            "version": 1,
+            "coordinate_frame": "map",
+        })
         return self.pb2.ExportResponse(session_id=request.session_id)
 
     def DeleteSession(self, request, context):

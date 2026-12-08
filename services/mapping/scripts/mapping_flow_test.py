@@ -406,7 +406,7 @@ async def scenario_3d(stack: Stack) -> None:
             return
         exported = await client.get(f"{stack.base}/maps/{done['projectId']}/export.zip")
         names = zipfile.ZipFile(BytesIO(exported.content)).namelist()
-        check("3D ZIP 含工程目录", "map_project/current" in names, str(names))
+        check("3D ZIP 是单文件状态工程", set(names) == {"project.json", "map_2d.json", "global.pcd", "mapping_state.mcap"}, str(names))
 
 
 async def scenario_3d_imu_missing(stack: Stack) -> None:

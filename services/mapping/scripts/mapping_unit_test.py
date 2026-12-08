@@ -313,21 +313,80 @@ def test_stage_3d_keeps_navigation_json() -> None:
         nav.mkdir(parents=True)
         (nav / "map_2d.json").write_text('{"Header":"umcl-map3"}', encoding="utf-8")
         (nav / "occupancy.pgm").write_bytes(b"P5\n1 1\n255\n\x00")
+        (nav / "occupancy.json").write_text("{}", encoding="utf-8")
         (workspace / "results").mkdir(exist_ok=True)
         (workspace / "results" / "global.pcd").write_bytes(b"pcd")
-        project = workspace / "results" / "map_project"
-        project.mkdir()
-        (project / "current").write_text("v001\n", encoding="utf-8")
+        from app.assets.traverse_state import write_traverse_state
+        write_traverse_state(workspace / "results" / "mapping_state.mcap", {
+            "format_version": 13, "map_id": "map-test", "version": 1, "coordinate_frame": "map",
+        })
+        old = workspace / "results" / "map_project"
+        old.mkdir()
+        (old / "current").write_text("v001\n", encoding="utf-8")
         staging = root / "staging"
         staging.mkdir()
         TraverseSession._stage_results(None, workspace, staging, [
             {"relative_path": "results/navigation_map_2d/map_2d.json", "role": 3},
             {"relative_path": "results/navigation_map_2d/occupancy.pgm", "role": 3},
+            {"relative_path": "results/navigation_map_2d/occupancy.json", "role": 3},
             {"relative_path": "results/global.pcd", "role": 2},
             {"relative_path": "results/map_project", "role": 1},
+            {"relative_path": "results/mapping_state.mcap", "role": 1},
         ])
         check("二维图没有被占据栅格覆盖", (staging / "map_2d.json").read_text(encoding="utf-8").startswith("{"))
-        check("点云和工程目录都在", (staging / "global.pcd").read_bytes() == b"pcd" and (staging / "map_project" / "current").is_file())
+        check("点云和单文件状态都在", (staging / "global.pcd").read_bytes() == b"pcd" and (staging / "mapping_state.mcap").is_file() and not (staging / "map_project").exists())
+
+
+def test_commit_3d_reads_state_identity() -> None:
+    import tempfile
+    from app.assets.map_store import MapStore
+    from app.assets.traverse_state import read_traverse_localization, write_traverse_state
+    from app.engine.traverse_client import TraverseClient
+    from app.errors import MappingError
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        staging = root / "staging"
+        staging.mkdir()
+        (staging / "map_2d.json").write_text(json.dumps({
+            "Header": "umcl-map", "MapRes": 0.05, "MinPose": "0 0", "MaxPose": "0 0",
+            "NumPoints": 1, "ObsPoints": [[0, 0]],
+        }), encoding="utf-8")
+        (staging / "global.pcd").write_bytes(b"pcd")
+        write_traverse_state(staging / "mapping_state.mcap", {
+            "format_version": 13, "map_id": "151-profile-validation", "version": 1, "coordinate_frame": "map",
+            "extra": "drop-me",
+        })
+        identity = read_traverse_localization(staging / "mapping_state.mcap")
+        check("定位身份只保留合同字段", identity == {
+            "format_version": 13, "map_id": "151-profile-validation", "version": 1, "coordinate_frame": "map",
+        })
+        store = MapStore(root / "maps")
+        project_id = store.commit_3d(
+            {"id": "task", "name": "新地图", "snapshot": {}}, staging, "ws://127.0.0.1:8765", "fork-01",
+        )
+        project = json.loads((root / "maps" / project_id / "project.json").read_text(encoding="utf-8"))
+        check("三维工程是 schema 2", project["schemaVersion"] == 2 and project["localization"]["map_id"] == "151-profile-validation")
+        check("状态文件按原样保存", (root / "maps" / project_id / "mapping_state.mcap").read_bytes() == (staging / "mapping_state.mcap").read_bytes())
+    client = TraverseClient.__new__(TraverseClient)
+    client.uses_session_definition = True
+
+    class Version:
+        def __init__(self, minor):
+            self.major = 1
+            self.minor = minor
+
+    class Info:
+        def __init__(self, minor):
+            self.protocol_version = Version(minor)
+            self.modes = ["online"]
+            self.incremental_objectives = []
+
+    client.assert_compatible(Info(9), "online", None)
+    try:
+        client.assert_compatible(Info(7), "online", None)
+        check("协议 1.7 被拒绝", False)
+    except MappingError:
+        check("协议 1.7 被拒绝", True)
 
 
 def test_traverse_time_order() -> None:
@@ -412,6 +471,7 @@ def main() -> int:
     test_demo_codecs()
     test_traverse_pointcloud_and_definition()
     test_stage_3d_keeps_navigation_json()
+    test_commit_3d_reads_state_identity()
     test_traverse_time_order()
     test_edit_revision()
     failed = RESULTS.count(False)
