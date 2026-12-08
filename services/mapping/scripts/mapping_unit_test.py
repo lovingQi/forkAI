@@ -367,6 +367,20 @@ def test_commit_3d_reads_state_identity() -> None:
         project = json.loads((root / "maps" / project_id / "project.json").read_text(encoding="utf-8"))
         check("三维工程是 schema 2", project["schemaVersion"] == 2 and project["localization"]["map_id"] == "151-profile-validation")
         check("状态文件按原样保存", (root / "maps" / project_id / "mapping_state.mcap").read_bytes() == (staging / "mapping_state.mcap").read_bytes())
+        document = store.editor_document(project_id)
+        edited = json.loads(json.dumps(document["map"]))
+        edited["ObsPoints"] = [[0, 0], [1000, 0]]
+        edited["NumPoints"] = 2
+        edited["MaxPose"] = "1000 0"
+        saved = store.commit_edit(project_id, "改过的三维图", edited, document["map2dFromLocalization"], [])
+        child = root / "maps" / saved["projectId"]
+        parent_dir = root / "maps" / project_id
+        same_state = (child / "mapping_state.mcap").read_bytes() == (parent_dir / "mapping_state.mcap").read_bytes()
+        same_cloud = (child / "global.pcd").read_bytes() == (parent_dir / "global.pcd").read_bytes()
+        child_project = json.loads((child / "project.json").read_text(encoding="utf-8"))
+        child_map = json.loads((child / "map_2d.json").read_text(encoding="utf-8"))
+        check("编辑三维图不改状态和点云", same_state and same_cloud and child_project["localization"] == project["localization"])
+        check("编辑只更新导航图", child_map["NumPoints"] == 2 and child_project["schemaVersion"] == 2)
     client = TraverseClient.__new__(TraverseClient)
     client.uses_session_definition = True
 

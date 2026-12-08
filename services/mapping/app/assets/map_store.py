@@ -92,11 +92,13 @@ def project_manifest(project_id: str, name: str, robot_resource_id: str, endpoin
     return project
 
 
-def _uses_map_json(project: dict) -> bool:
+def _navigation_name(project: dict) -> str | None:
     for item in project.get("representations") or []:
-        if item.get("role") == "navigation-map-2d" and item.get("path") == "map.json":
-            return True
-    return False
+        if item.get("role") == "navigation-map-2d" and item.get("kind") == "localization-map-2d":
+            name = str(item.get("path") or "")
+            if name in {"map.json", "map_2d.json"}:
+                return name
+    return None
 
 
 def validate_project(project: dict) -> None:
@@ -215,8 +217,9 @@ class MapStore:
     def editor_document(self, project_id: str) -> dict:
         path = self._dir(project_id)
         project = json.loads((path / "project.json").read_text(encoding="utf-8"))
-        map_path = path / "map.json"
-        if not map_path.is_file() or not _uses_map_json(project):
+        nav_name = _navigation_name(project)
+        map_path = path / nav_name if nav_name else None
+        if map_path is None or not map_path.is_file():
             raise MappingError("MAPPING_INPUT_INVALID", "这张地图不能编辑", status=404)
         try:
             umcl = json.loads(map_path.read_text(encoding="utf-8"))
@@ -246,10 +249,12 @@ class MapStore:
             raise MappingError("MAPPING_INPUT_INVALID", "地图变换无效")
         parent = self._dir(parent_id)
         project = json.loads((parent / "project.json").read_text(encoding="utf-8"))
-        if not _uses_map_json(project) or not (parent / "map.json").is_file():
+        nav_name = _navigation_name(project)
+        if nav_name is None or not (parent / nav_name).is_file():
             raise MappingError("MAPPING_INPUT_INVALID", "这张地图不能编辑", status=404)
         state = parent / "mapping_state.mcap"
-        if not state.is_file():
+        legacy_state = parent / "map_project"
+        if not state.is_file() and not (nav_name == "map_2d.json" and legacy_state.is_dir()):
             raise MappingError("MAPPING_RESULT_INVALID", "工程缺少引擎状态")
         parent_transform = project.get("map2dFromLocalization") or {}
         try:
@@ -266,33 +271,47 @@ class MapStore:
         if incoming.exists():
             shutil.rmtree(incoming)
         incoming.mkdir()
-        for filename in ("mapping_state.mcap", "mapping-profile.json", "online-input.json", "robot.urdf"):
+        for filename in ("mapping_state.mcap", "mapping-profile.json", "online-input.json", "robot.urdf", "global.pcd"):
             source = parent / filename
             if source.is_file():
                 shutil.copy2(source, incoming / filename)
-        if _sha256(incoming / "mapping_state.mcap") != _sha256(state):
+        if legacy_state.is_dir() and nav_name == "map_2d.json" and not state.is_file():
+            shutil.copytree(legacy_state, incoming / "map_project")
+        if state.is_file() and _sha256(incoming / "mapping_state.mcap") != _sha256(state):
             shutil.rmtree(incoming)
             raise MappingError("MAPPING_RESULT_INVALID", "引擎状态复制后不一致")
-        (incoming / "map.json").write_text(json.dumps(cleaned, ensure_ascii=False, indent=2), encoding="utf-8")
+        cloud = parent / "global.pcd"
+        if cloud.is_file() and _sha256(incoming / "global.pcd") != _sha256(cloud):
+            shutil.rmtree(incoming)
+            raise MappingError("MAPPING_RESULT_INVALID", "定位点云复制后不一致")
+        (incoming / nav_name).write_text(json.dumps(cleaned, ensure_ascii=False, indent=2), encoding="utf-8")
         (incoming / "preview.png").write_bytes(umcl_preview_png(cleaned))
-        child = project_manifest(
-            project_id,
-            name,
-            ((project.get("onlineSource") or {}).get("robotResourceId") or ""),
-            ((project.get("onlineSource") or {}).get("endpoint") or ""),
-            ((project.get("onlineSource") or {}).get("sourceStopReason")),
-        )
+        if nav_name == "map.json":
+            child = project_manifest(
+                project_id,
+                name,
+                ((project.get("onlineSource") or {}).get("robotResourceId") or ""),
+                ((project.get("onlineSource") or {}).get("endpoint") or ""),
+                ((project.get("onlineSource") or {}).get("sourceStopReason")),
+            )
+            dimension = "2d"
+        else:
+            child = json.loads(json.dumps(project))
+            child["projectId"] = project_id
+            child["name"] = name
+            dimension = "3d"
         child["map2dFromLocalization"] = {"txMm": tx, "tyMm": ty, "yawRad": next_yaw}
-        validate_project(child)
+        if dimension == "2d" or child.get("schemaVersion") == 2:
+            validate_project(child)
         (incoming / "project.json").write_text(json.dumps(child, ensure_ascii=False, indent=2), encoding="utf-8")
         (incoming / "edit-log.json").write_text(json.dumps(edit_log, ensure_ascii=False, indent=2), encoding="utf-8")
         meta = {
             "createdAt": datetime.now(timezone.utc).isoformat(),
             "parentProjectId": parent_id,
-            "parentMapSha256": _sha256(parent / "map.json"),
-            "parentStateSha256": _sha256(state),
+            "parentMapSha256": _sha256(parent / nav_name),
+            "parentStateSha256": _sha256(state) if state.is_file() else "",
             "editLog": edit_log,
-            "dimension": "2d",
+            "dimension": dimension,
         }
         (incoming / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         _fsync_tree(incoming)

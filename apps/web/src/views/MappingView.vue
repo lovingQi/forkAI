@@ -40,8 +40,10 @@
       :created-at="result.createdAt"
       :engine-version="result.engineVersion"
       :show-publish="showPublish"
+      :dimension="result.dimension"
       @publish="emit('publish', result)"
       @export="onExport(result)"
+      @edit="onEdit(result)"
       @home="step = 'home'"
     />
     <p v-else class="wait">建图服务未连接</p>
@@ -145,7 +147,7 @@ async function finishStep() {
     const name = task.name
     await store.refresh()
     const map = store.maps.find((item) => item.projectId === projectId)
-    result.value = map || { projectId, name, createdAt: task.createdAt }
+    result.value = map || { projectId, name, createdAt: task.createdAt, dimension: task.dimension }
     step.value = 'result'
   } else if (task.status === 'failed') {
     ElMessage.error(task.error?.message || '建图失败')

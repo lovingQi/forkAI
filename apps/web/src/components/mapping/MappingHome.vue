@@ -24,7 +24,7 @@
         <span>{{ map.name }}</span>
         <span class="meta">{{ map.dimension === '3d' ? '3D' : '2D' }}</span>
         <span class="meta">{{ map.createdAt || '' }}</span>
-        <button v-if="map.dimension !== '3d'" type="button" data-testid="edit-map" @click="emit('edit', map)">编辑</button>
+        <button type="button" data-testid="edit-map" @click="emit('edit', map)">编辑</button>
         <button v-if="showPublish && map.dimension !== '3d'" type="button" data-testid="publish-map" @click="emit('publish', map)">发布到车端</button>
         <button type="button" @click="emit('export', map)">导出 ZIP</button>
         <button type="button" @click="emit('remove', map)">删除</button>
