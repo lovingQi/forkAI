@@ -1,6 +1,7 @@
 """读取 Traverse 单文件建图状态里的定位身份。"""
 import json
 import math
+import struct
 from pathlib import Path
 
 from ..errors import MappingError
@@ -31,32 +32,70 @@ def _georeference_ok(value) -> bool:
     return True
 
 
-def read_traverse_localization(path: Path) -> dict:
-    from mcap.stream_reader import StreamReader
+def _text(data: bytes, offset: int) -> tuple[str, int]:
+    if offset + 4 > len(data):
+        raise MappingError("MAPPING_RESULT_INVALID", "建图状态记录被截断")
+    size = struct.unpack_from("<I", data, offset)[0]
+    offset += 4
+    if offset + size > len(data):
+        raise MappingError("MAPPING_RESULT_INVALID", "建图状态记录被截断")
+    return data[offset:offset + size].decode("utf-8"), offset + size
 
-    # 实车 MCAP 的消息 schema id 为 0，按索引遍历会漏掉记录。按记录顺序读第一条。
-    channels: dict[int, str] = {}
-    header_ok = False
-    record = None
-    with path.open("rb") as handle:
-        for item in StreamReader(handle).records:
-            kind = type(item).__name__
-            if kind == "Header":
-                if item.profile != _PROFILE:
-                    raise MappingError("MAPPING_RESULT_INVALID", "建图状态不是 Traverse 单文件格式")
-                header_ok = True
-            elif kind == "Channel":
-                channels[item.id] = item.topic
-            elif kind == "Message":
-                if not header_ok or channels.get(item.channel_id) != _TOPIC:
-                    raise MappingError("MAPPING_RESULT_INVALID", "建图状态缺少地图身份")
-                try:
-                    record = json.loads(bytes(item.data))
-                except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                    raise MappingError("MAPPING_RESULT_INVALID", "建图状态身份不是 JSON") from exc
-                break
-    if record is None:
+
+def _walk(data: bytes, channels: dict[int, str]) -> bytes | None:
+    offset = 0
+    while offset + 9 <= len(data):
+        opcode = data[offset]
+        size = struct.unpack_from("<Q", data, offset + 1)[0]
+        body = data[offset + 9:offset + 9 + size]
+        offset += 9 + size
+        if len(body) != size:
+            raise MappingError("MAPPING_RESULT_INVALID", "建图状态记录被截断")
+        if opcode == 0x01:
+            profile, _pos = _text(body, 0)
+            if profile != _PROFILE:
+                raise MappingError("MAPPING_RESULT_INVALID", "建图状态不是 Traverse 单文件格式")
+        elif opcode == 0x04:
+            if len(body) < 4:
+                raise MappingError("MAPPING_RESULT_INVALID", "建图状态记录被截断")
+            channel_id = struct.unpack_from("<H", body, 0)[0]
+            topic, _pos = _text(body, 4)
+            channels[channel_id] = topic
+        elif opcode == 0x05:
+            if len(body) < 2 + 4 + 8 + 8:
+                raise MappingError("MAPPING_RESULT_INVALID", "建图状态记录被截断")
+            channel_id = struct.unpack_from("<H", body, 0)[0]
+            if channels.get(channel_id) != _TOPIC:
+                raise MappingError("MAPPING_RESULT_INVALID", "建图状态缺少地图身份")
+            return body[22:]
+        elif opcode == 0x06:
+            pos = 8 + 8 + 8 + 4
+            compression, pos = _text(body, pos)
+            compressed_size = struct.unpack_from("<Q", body, pos)[0]
+            payload = body[pos + 8:pos + 8 + compressed_size]
+            if compression not in ("", "none"):
+                raise MappingError("MAPPING_RESULT_INVALID", "建图状态使用了不支持的压缩")
+            found = _walk(payload, channels)
+            if found is not None:
+                return found
+        elif opcode == 0x0F:
+            break
+    return None
+
+
+def read_traverse_localization(path: Path) -> dict:
+    # 不走 mcap 包：它在导入时加载 lz4，车上的 Python 3.14 会因此崩溃。
+    # 当前引擎写出的状态块没有压缩。
+    raw = path.read_bytes()
+    if not raw.startswith(b"\x89MCAP0\r\n"):
+        raise MappingError("MAPPING_RESULT_INVALID", "建图状态不是 MCAP")
+    payload = _walk(raw[8:-8] if raw.endswith(b"\x89MCAP0\r\n") else raw[8:], {})
+    if payload is None:
         raise MappingError("MAPPING_RESULT_INVALID", "建图状态是空的")
+    try:
+        record = json.loads(payload)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise MappingError("MAPPING_RESULT_INVALID", "建图状态身份不是 JSON") from exc
     value = record.get("value") if isinstance(record, dict) else None
     if not isinstance(record, dict) or record.get("kind") != "object" or record.get("section") != "metadata.json" or not isinstance(value, dict):
         raise MappingError("MAPPING_RESULT_INVALID", "建图状态缺少地图身份")
@@ -79,7 +118,7 @@ def read_traverse_localization(path: Path) -> dict:
 
 
 def write_traverse_state(path: Path, localization: dict) -> None:
-    from mcap.writer import Writer
+    from mcap.writer import CompressionType, Writer
 
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(
@@ -87,7 +126,7 @@ def write_traverse_state(path: Path, localization: dict) -> None:
         ensure_ascii=False,
     ).encode("utf-8")
     with path.open("wb") as handle:
-        writer = Writer(handle)
+        writer = Writer(handle, compression=CompressionType.NONE)
         writer.start(profile=_PROFILE)
         schema_id = writer.register_schema(name="json", encoding="json", data=b"")
         channel_id = writer.register_channel(topic=_TOPIC, message_encoding="json", schema_id=schema_id)

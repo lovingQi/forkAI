@@ -287,7 +287,10 @@ class TraverseSession:
 
     async def _fail(self, exc: MappingError) -> None:
         if self.task.status not in {"completed", "cancelled", "failed", "interrupted"}:
-            self.task.error = exc.body()["error"]
+            error = exc.body()["error"]
+            if exc.diagnostic and exc.diagnostic != exc.message:
+                error["diagnostic"] = exc.diagnostic
+            self.task.error = error
             self._set("failed")
 
     async def _teardown(self) -> None:
