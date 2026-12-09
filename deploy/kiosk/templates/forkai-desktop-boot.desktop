@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=forkAI Kiosk Desktop Boot
+Comment=Configure X11 display, select iFlytek mic, start always-on VNC and fullscreen Kiosk browser
+Exec=/usr/local/lib/forkai-kiosk/desktop-boot.sh
+OnlyShowIn=GNOME;Ubuntu;
+X-GNOME-Autostart-enabled=true
+NoDisplay=true

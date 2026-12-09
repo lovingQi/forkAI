@@ -44,3 +44,6 @@ services/llm-sidecar/llama-src.tar.gz
 tests/e2e/node_modules/
 tests/e2e/test-results/
 tests/e2e/artifacts/
+
+# 本地 Agent 敏感配置（含测试车 SSH 凭据等，不入库）
+.agents/rules/*.local.md

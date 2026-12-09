@@ -1,0 +1,9 @@
+[Unit]
+Description=forkAI Kiosk Always-On VNC Server (Vino)
+After=forkai-mic.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/forkai-kiosk/start-vnc.sh
+Restart=always
+RestartSec=3

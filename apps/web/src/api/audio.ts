@@ -10,6 +10,36 @@ import { config } from '@/config'
 export type PcmHandler = (pcm: ArrayBuffer) => void
 
 const TARGET_RATE = 16000
+const PREFERRED_MIC_KEY = 'forkai_preferred_mic'
+const DEFAULT_PREFERRED_MIC_PATTERNS = [/AIUI-USB-MC/i, /XF[_\s-]?AIUI/i, /iFLYTEK/i, /科大讯飞/]
+
+/** 优先匹配车载科大讯飞等外置麦克风，未命中或无权限标签时返回 undefined 回落系统默认源。 */
+async function resolvePreferredMicDeviceId(): Promise<string | undefined> {
+  if (!navigator.mediaDevices?.enumerateDevices) return undefined
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices()
+    const inputs = devices.filter((d) => d.kind === 'audioinput' && d.deviceId && d.label)
+    if (!inputs.length) return undefined
+
+    let custom = ''
+    try {
+      custom = (localStorage.getItem(PREFERRED_MIC_KEY) || '').trim().toLowerCase()
+    } catch {
+      /* ignore storage errors */
+    }
+    if (custom) {
+      const hit = inputs.find((d) => d.label.toLowerCase().includes(custom))
+      if (hit) return hit.deviceId
+    }
+    for (const pattern of DEFAULT_PREFERRED_MIC_PATTERNS) {
+      const hit = inputs.find((d) => pattern.test(d.label))
+      if (hit) return hit.deviceId
+    }
+  } catch {
+    /* enumerateDevices 不可用时平滑回落默认设备 */
+  }
+  return undefined
+}
 
 // 内联 worklet：把原始 float32 帧转交主线程（避免额外构建配置）
 const WORKLET_CODE = `
@@ -43,9 +73,14 @@ export class MicCapture {
   async start(onPcm: PcmHandler): Promise<void> {
     this.onPcm = onPcm
     if (this.running) return
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
-    })
+    const preferredDeviceId = await resolvePreferredMicDeviceId()
+    const audioConstraints: MediaTrackConstraints = {
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true,
+      ...(preferredDeviceId ? { deviceId: { ideal: preferredDeviceId } } : {})
+    }
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints })
     this.ctx = new AudioContext()
     if (this.ctx.state === 'suspended') await this.ctx.resume()
     this.srcRate = this.ctx.sampleRate

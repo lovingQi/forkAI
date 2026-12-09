@@ -1,0 +1,9 @@
+[Unit]
+Description=forkAI Fullscreen Kiosk Browser
+After=forkai-mic.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/forkai-kiosk/start-kiosk.sh
+Restart=always
+RestartSec=3

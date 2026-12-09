@@ -36,6 +36,16 @@
 - 改动 NLU 规则（`services/core/app/nlu/rules.py`）后必须跑 `nlu_corpus_test.py`。
 - 改动话术模板时同步两处：`services/core/config/utterances.zh-CN.json` 与 `docs/utterance-table.md`。
 
+## 真车测试环境与同步验证流程
+
+- 当前系统已部署至局域网测试车，部署目录为 `/home/ucore/easyfork`；SSH 连接信息（IP、用户名、密码）记录在已 gitignore 的 `.agents/rules/vehicle-test.local.md` 中，连接前先读取该文件。
+- 后续代码改动的标准流程：
+  1. 先在本地仓库完成代码改动。
+  2. 通过 SSH 在车端 `/home/ucore/easyfork` 上做相同改动并完成测试验证。
+  3. 测试完成后，必须将车端上的本次改动全部删除/还原，不残留任何临时修改或新增文件。
+  4. 后续由用户在本地自行提交代码再更新到车端。
+- 上述车端同步测试仅限已获准的代码改动验证；涉及启动或控制真车物理动作时，仍须遵守下方「变更分级与审批」安全红线。
+
 ## AI 研发工作室
 
 - 跨模块开发、车端协议、安全、真车或交付任务使用全局 Skill `$run-forklift-ai-studio` 组织；本文件的项目事实和更高优先级指令始终优先。

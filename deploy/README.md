@@ -124,3 +124,7 @@ cd /usr/local/forkai
 ## 建图引擎
 
 感知同事把 2D 引擎放到 `/opt/forkai-engines/mapping-engine-2d`（程序、proto、Lua、profiles）。3D 引擎目录以后再加。路径写在 `services/mapping/config/mapping.config.yaml`。没有这套文件时建图服务可以启动，但状态里引擎不可用。每台车的 URDF 替换 `services/mapping/config/robot.urdf`，link 名要和 Foxglove 消息的 frame_id 一致。Bridge 默认 `ws://127.0.0.1:8765`。
+
+## 车载屏开机自启（Kiosk + 讯飞麦克风 + VNC）
+
+带实体车载屏的工控机，可在部署完成后执行一次 `sudo bash deploy/kiosk/install-kiosk.sh && sudo reboot`，实现开机自动登录 X11 桌面、锁定科大讯飞麦克风、全网卡常驻 VNC、全屏拉起车载屏并保活。详见 [deploy/kiosk/README.md](./kiosk/README.md)。

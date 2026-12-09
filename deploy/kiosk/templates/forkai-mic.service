@@ -1,0 +1,8 @@
+[Unit]
+Description=forkAI Kiosk Microphone Selector (iFlytek USB Mic)
+After=pulseaudio.service sound.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/forkai-kiosk/select-kiosk-mic.sh --wait 20
+RemainAfterExit=yes

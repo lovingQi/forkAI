@@ -1,0 +1,62 @@
+# 车载屏开机自启方案（Kiosk + 讯飞麦克风 + VNC）
+
+本目录用于将车载工控机（Ubuntu 20.04 GNOME/GDM3 + X11）一键配置为：
+
+1. **开机免密自动登录**桌面用户（固定 X11 `:0`），并禁用息屏、锁屏与休眠；
+2. **自动锁定科大讯飞 USB 麦克风**为 PulseAudio 默认输入源（支持开机与热插拔自动恢复），并取消静音；
+3. **Vino VNC 开机常驻**（默认监听全部网卡 `:5900`，免本机确认弹窗，默认密码 `133233`）；
+4. **车载屏全屏 Kiosk 自动启动与保活**：等待 `forkai-core` `:19000/api/health` 就绪 → 通过受限只读 helper 动态读取 `kiosk.token` → 全屏打开车载屏（默认优先原生 Firefox `--kiosk`，免麦克风授权弹窗、允许 TTS 自动播放、禁崩溃恢复弹窗；同时兼容原生 Chromium）。
+
+## 一键安装（新车复用）
+
+在车上仓库目录执行：
+
+```bash
+sudo bash deploy/kiosk/install-kiosk.sh
+sudo reboot
+```
+
+支持通过环境变量覆盖默认配置：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `KIOSK_USER` | `$SUDO_USER`（回退 `ucore`） | 自动登录的桌面用户名 |
+| `FORKAI_DIR` | 脚本所在仓库根目录 | forkAI 部署目录（读取 `services/core/data/console/kiosk.token`） |
+| `FORKAI_PORT` | `19000` | `forkai-core` 监听端口 |
+| `VNC_PASSWORD` | `133233` | VNC 登录密码（1~8 位） |
+| `VNC_INTERFACE` | 空（全部网卡） | 指定网卡名则仅监听该网卡，留空监听全部网卡 |
+| `KIOSK_BROWSER` | `auto` | `auto`（优先原生 Firefox，其次原生 Chromium）\| `firefox` \| `chromium` |
+| `MIC_PATTERN` | `AIUI-USB-MC\|XF_AIUI\|usb-XF_\|iFLYTEK` | PulseAudio 输入源匹配正则（忽略 `.monitor`） |
+
+> 安装脚本会将运行时文件复制到 `/usr/local/lib/forkai-kiosk/` 与 `/usr/local/bin/forkai-read-kiosk-token`，独立于仓库工作区；后续仓库 `git pull` 或临时回滚不会破坏系统级自启配置。
+
+## 日常运维与现场调试
+
+SSH 登录后可直接管理用户级服务（先导出当前用户总线）：
+
+```bash
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+
+# 查看状态
+systemctl --user status forkai-kiosk forkai-vnc forkai-mic --no-pager
+
+# 查看日志
+journalctl --user -u forkai-kiosk -n 50 --no-pager
+journalctl --user -u forkai-vnc -n 50 --no-pager
+
+# 现场调试需要临时关闭全屏车载屏
+systemctl --user stop forkai-kiosk
+
+# 恢复全屏车载屏
+systemctl --user start forkai-kiosk
+```
+
+## 一键卸载 / 回滚
+
+```bash
+sudo bash deploy/kiosk/install-kiosk.sh --uninstall
+sudo reboot
+```
+
+卸载会停用用户服务、删除 `/usr/local/lib/forkai-kiosk/`、sudoers、udev 规则及 autostart，并从 `/etc/gdm3/custom.conf.forkai.bak` 还原 GDM3 配置。
