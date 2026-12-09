@@ -74,9 +74,20 @@ export async function cancelMapping(id: string) {
   return data as MappingTask
 }
 
+export type MappingMapSummary = {
+  projectId: string
+  name: string
+  createdAt: string
+  engineVersion?: string
+  dimension?: string
+  schemaVersion?: number
+  hasEngineState?: boolean
+  localization?: { map_id?: string; version?: number }
+}
+
 export async function mappingMaps() {
   const { data } = await http.get('/mapping/maps')
-  return data.maps as { projectId: string; name: string; createdAt: string; engineVersion: string; dimension?: string }[]
+  return data.maps as MappingMapSummary[]
 }
 
 export async function editorDocument(id: string) {
@@ -105,6 +116,40 @@ export async function downloadMappingZip(id: string, name: string) {
   link.download = `${name || id}.zip`
   link.click()
   URL.revokeObjectURL(url)
+}
+
+export async function downloadRuntimeZip(id: string, name: string) {
+  try {
+    const res = await http.get(`/mapping/maps/${id}/runtime.zip`, { responseType: 'blob', timeout: 60000 })
+    const url = URL.createObjectURL(res.data)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${name || id}-runtime.zip`
+    link.click()
+    URL.revokeObjectURL(url)
+  } catch (error: any) {
+    let message = '导出运行图失败'
+    const data = error?.response?.data
+    if (data instanceof Blob) {
+      try {
+        const parsed = JSON.parse(await data.text())
+        message = parsed?.error?.message || parsed?.message || message
+      } catch {
+        /* 保留默认错误文案 */
+      }
+    } else if (data?.error?.message || data?.message) {
+      message = data?.error?.message || data?.message
+    }
+    throw new Error(message)
+  }
+}
+
+export async function importMappingZip(file: File | Blob) {
+  const { data } = await http.post('/mapping/maps/import', file, {
+    headers: { 'Content-Type': 'application/zip' },
+    timeout: 120000
+  })
+  return data as MappingMapSummary
 }
 
 export function openMappingLive(

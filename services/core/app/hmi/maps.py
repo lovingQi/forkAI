@@ -10,14 +10,18 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import os
 import re
+import shutil
+import stat
 import struct
 import threading
 import time
 import uuid
+import zipfile
 import zlib
 from pathlib import Path
 from typing import Any
@@ -451,6 +455,11 @@ def _atomic_write_json(path: Path, payload: Any, max_bytes: int = 0) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
+        dfd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
     finally:
         if tmp.exists():
             try:
@@ -796,3 +805,336 @@ class VehicleMapService:
                 "isConfigured": clean == configured_name,
                 "isLoaded": bool(loaded_name) and clean == loaded_name,
             }
+
+
+_ASSET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_MAX_3D_RUNTIME_ZIP_BYTES = 512 * 1024 * 1024
+_MAX_3D_RUNTIME_EXTRACTED_BYTES = 1024 * 1024 * 1024
+_MAX_3D_PROJECT_JSON_BYTES = 1024 * 1024
+_MAX_3D_NAV_JSON_BYTES = 128 * 1024 * 1024
+
+
+def normalize_traverse_asset_id(raw: str) -> str:
+    value = str(raw or "").strip()
+    if not value or not _ASSET_ID_RE.fullmatch(value) or ".." in value or value.lower() == "map.json":
+        raise VehicleMapError("invalid_asset_id", "3D 地图部署编号无效（仅允许字母、数字、._-，长度 1~64）", 400)
+    return value
+
+
+def _safe_rel_path(rel: Any) -> bool:
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel or _CTRL_RE.search(rel):
+        return False
+    return all(part not in ("", ".", "..") for part in rel.split("/"))
+
+
+def _fsync_dir_tree(root: Path) -> None:
+    for base, _dirs, files in os.walk(root):
+        for fname in files:
+            fd = os.open(os.path.join(base, fname), os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        dfd = os.open(base, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+
+
+def _georeference_valid(value: Any) -> bool:
+    if not isinstance(value, dict) or value.get("status") not in {"unavailable", "diagnostic", "valid"}:
+        return False
+    origin = value.get("local_enu_origin")
+    matrix = value.get("T_earth_map")
+    if not isinstance(origin, list) or len(origin) != 3:
+        return False
+    if not isinstance(matrix, list) or len(matrix) != 16:
+        return False
+    return all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+        for v in (*origin, *matrix)
+    )
+
+
+def _validate_runtime_3d_project(project: Any) -> dict[str, Any]:
+    if not isinstance(project, dict) or type(project.get("schemaVersion")) is not int or project.get("schemaVersion") != 2:
+        raise VehicleMapError("invalid_3d_runtime", "3D 运行地图必须是 schemaVersion 2", 422)
+    allowed_top = {"schemaVersion", "projectId", "name", "localization", "representations", "map2dFromLocalization"}
+    if set(project.keys()) - allowed_top:
+        raise VehicleMapError("invalid_3d_runtime", "3D 运行地图 project.json 包含多余字段", 422)
+    if not isinstance(project.get("projectId"), str) or not project["projectId"].strip():
+        raise VehicleMapError("invalid_3d_runtime", "3D 运行地图缺少有效的 projectId", 422)
+    if not isinstance(project.get("name"), str) or not project["name"].strip():
+        raise VehicleMapError("invalid_3d_runtime", "3D 运行地图缺少有效的 name", 422)
+    loc = project.get("localization")
+    allowed_loc = {"format_version", "map_id", "version", "coordinate_frame", "georeference"}
+    if (
+        not isinstance(loc, dict)
+        or (set(loc.keys()) - allowed_loc)
+        or type(loc.get("format_version")) is not int
+        or loc.get("format_version") != 13
+        or not isinstance(loc.get("map_id"), str)
+        or not loc["map_id"].strip()
+        or type(loc.get("version")) is not int
+        or loc["version"] < 1
+        or loc.get("coordinate_frame") != "map"
+        or ("georeference" in loc and not _georeference_valid(loc["georeference"]))
+    ):
+        raise VehicleMapError("invalid_3d_runtime", "3D 运行地图缺少有效的 localization 身份", 422)
+    t = project.get("map2dFromLocalization")
+    if (
+        not isinstance(t, dict)
+        or set(t.keys()) != {"txMm", "tyMm", "yawRad"}
+        or not all(isinstance(t.get(k), (int, float)) and not isinstance(t.get(k), bool) and math.isfinite(float(t[k])) for k in ("txMm", "tyMm", "yawRad"))
+    ):
+        raise VehicleMapError("invalid_3d_runtime", "3D 运行地图 map2dFromLocalization 无效", 422)
+    reps = project.get("representations")
+    if not isinstance(reps, list) or len(reps) != 2:
+        raise VehicleMapError("invalid_3d_runtime", "3D 运行地图必须只包含二维导航图与三维点云（不能含 engine-state）", 422)
+    seen_roles: set[str] = set()
+    seen_paths: set[str] = set()
+    for item in reps:
+        if not isinstance(item, dict) or set(item.keys()) != {"role", "kind", "path"}:
+            raise VehicleMapError("invalid_3d_runtime", "3D 运行地图 representation 字段无效", 422)
+        if not _safe_rel_path(item["path"]) or item["role"] in seen_roles or item["path"] in seen_paths:
+            raise VehicleMapError("invalid_3d_runtime", "3D 运行地图 representation 路径或角色重复/非法", 422)
+        seen_roles.add(item["role"])
+        seen_paths.add(item["path"])
+    pairs = {(item["role"], item["kind"]) for item in reps}
+    if pairs != {("navigation-map-2d", "localization-map-2d"), ("localization-map-3d", "point-cloud")}:
+        raise VehicleMapError("invalid_3d_runtime", "3D 运行地图 representation 集合不符合部署合同", 422)
+    return project
+
+
+class TraverseMapDeployService:
+    """车端 3D 运行地图发布服务（projects/<asset-id>/ + 原子索引 projects/map.json）。
+
+    只发布不含 MCAP 的 schema 2 运行地图；不改动 localization.json 或 localization3d.enable。
+    """
+
+    def __init__(self, cfg: dict[str, Any]):
+        maps_cfg = cfg.get("maps") or {}
+        raw_dir = str(maps_cfg.get("traverseProjectsDir") or "/usr/local/urobot/maps/traverse/projects").strip()
+        self._dir = Path(raw_dir)
+        self._write_lock = threading.Lock()
+
+    @property
+    def projects_dir(self) -> Path:
+        return self._dir
+
+    def read_selected(self) -> tuple[str, bool]:
+        if not self._dir.is_dir():
+            return "", False
+        idx = self._dir / "map.json"
+        if not idx.is_file():
+            return "", False
+        try:
+            raw = json.loads(idx.read_text(encoding="utf-8"))
+        except Exception:
+            return "", False
+        if not isinstance(raw, dict):
+            return "", False
+        name = str(raw.get("name") or "").strip()
+        if not _safe_rel_path(name) or not name.endswith("/project.json"):
+            return "", False
+        return name, True
+
+    def list_deployed(self) -> dict[str, Any]:
+        selected_name, selected_valid = self.read_selected()
+        items: list[dict[str, Any]] = []
+        if self._dir.is_dir():
+            for child in sorted(self._dir.iterdir(), key=lambda p: p.name.lower()):
+                if child.name.startswith(".") or not child.is_dir():
+                    continue
+                proj_path = child / "project.json"
+                if not proj_path.is_file():
+                    continue
+                try:
+                    proj = json.loads(proj_path.read_text(encoding="utf-8"))
+                    _validate_runtime_3d_project(proj)
+                    st = proj_path.stat()
+                    rel_entry = f"{child.name}/project.json"
+                    items.append({
+                        "assetId": child.name,
+                        "name": proj["name"],
+                        "projectId": proj["projectId"],
+                        "projectFile": str(proj_path),
+                        "relativeEntry": rel_entry,
+                        "isSelected": selected_valid and selected_name == rel_entry,
+                        "updatedAt": int(st.st_mtime * 1000),
+                        "localization": proj["localization"],
+                    })
+                except Exception:
+                    continue
+        items.sort(key=lambda item: (0 if item["isSelected"] else 1, -int(item["updatedAt"]), item["assetId"]))
+        return {
+            "available": self._dir.is_dir(),
+            "dir": str(self._dir),
+            "indexFile": str(self._dir / "map.json"),
+            "selectedName": selected_name if selected_valid else "",
+            "items": items,
+        }
+
+    def preflight_deploy(self, asset_id: str, *, overwrite: bool = False) -> str:
+        """在向建图服务拉取大包前先做编号、冲突与当前选中不可覆写校验。"""
+        clean_id = normalize_traverse_asset_id(asset_id)
+        sel, sel_ok = self.read_selected()
+        if sel_ok and sel == f"{clean_id}/project.json":
+            raise VehicleMapError(
+                "active_map_immutable",
+                f"不能原地覆盖当前已选中的 3D 运行地图 {clean_id}，请使用新编号发布以原子切换",
+                409,
+            )
+        if self._dir.is_dir():
+            final_dir = (self._dir.resolve() / clean_id).resolve()
+            if final_dir.parent != self._dir.resolve():
+                raise VehicleMapError("invalid_asset_id", "部署路径越界", 400)
+            if final_dir.exists() and not overwrite:
+                raise VehicleMapError("map_exists", f"3D 运行地图 {clean_id} 已存在，请更换编号或允许覆盖", 409)
+        return clean_id
+
+    def deploy_runtime_zip(
+        self,
+        asset_id: str,
+        zip_bytes: bytes,
+        *,
+        overwrite: bool = False,
+        activate: bool = False,
+    ) -> dict[str, Any]:
+        clean_id = normalize_traverse_asset_id(asset_id)
+        if not zip_bytes or len(zip_bytes) > _MAX_3D_RUNTIME_ZIP_BYTES:
+            raise VehicleMapError("invalid_3d_runtime", "3D 运行地图 ZIP 为空或超出上限", 400)
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(zip_bytes), "r")
+        except zipfile.BadZipFile as exc:
+            raise VehicleMapError("invalid_3d_runtime", "3D 运行地图不是合法 ZIP", 422) from exc
+
+        with self._write_lock:
+            sel, sel_ok = self.read_selected()
+            if sel_ok and sel == f"{clean_id}/project.json":
+                raise VehicleMapError(
+                    "active_map_immutable",
+                    f"不能原地覆盖当前已选中的 3D 运行地图 {clean_id}，请使用新编号发布以原子切换",
+                    409,
+                )
+            try:
+                self._dir.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise VehicleMapError("deploy_dir_error", f"无法创建 3D 部署目录：{exc}", 503) from exc
+
+            root_resolved = self._dir.resolve()
+            final_dir = (root_resolved / clean_id).resolve()
+            if final_dir.parent != root_resolved:
+                raise VehicleMapError("invalid_asset_id", "部署路径越界", 400)
+            if final_dir.exists() and not overwrite:
+                raise VehicleMapError("map_exists", f"3D 运行地图 {clean_id} 已存在，请更换编号或允许覆盖", 409)
+
+            staging = root_resolved / f".staging-{clean_id}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+            staging.mkdir(parents=True, exist_ok=False)
+            backup_old: Path | None = None
+            try:
+                try:
+                    with zf:
+                        infos = zf.infolist()
+                        if not infos or len(infos) > 16:
+                            raise VehicleMapError("invalid_3d_runtime", "3D 运行地图 ZIP 文件数量无效", 422)
+                        seen: set[str] = set()
+                        total_bytes = 0
+                        for info in infos:
+                            fname = info.filename
+                            if info.is_dir() or fname.endswith("/") or stat.S_ISLNK(info.external_attr >> 16):
+                                raise VehicleMapError("invalid_3d_runtime", "3D 运行地图 ZIP 包含目录或符号链接", 422)
+                            if not _safe_rel_path(fname) or fname in seen:
+                                raise VehicleMapError("invalid_3d_runtime", f"3D 运行地图 ZIP 包含非法或重复路径：{fname}", 422)
+                            seen.add(fname)
+                            dst = (staging / fname).resolve()
+                            if staging.resolve() not in dst.parents:
+                                raise VehicleMapError("invalid_3d_runtime", "3D 运行地图 ZIP 路径越界", 422)
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            with zf.open(info, "r") as src, open(dst, "wb") as out:
+                                while True:
+                                    chunk = src.read(1 << 20)
+                                    if not chunk:
+                                        break
+                                    total_bytes += len(chunk)
+                                    if total_bytes > _MAX_3D_RUNTIME_EXTRACTED_BYTES:
+                                        raise VehicleMapError("invalid_3d_runtime", "3D 运行地图解压体积超限", 413)
+                                    out.write(chunk)
+                except (zipfile.BadZipFile, zlib.error, FileExistsError, IsADirectoryError) as exc:
+                    raise VehicleMapError("invalid_3d_runtime", "3D 运行地图 ZIP 解压失败或已损坏", 422) from exc
+
+                proj_path = staging / "project.json"
+                if not proj_path.is_file() or proj_path.stat().st_size > _MAX_3D_PROJECT_JSON_BYTES:
+                    raise VehicleMapError("invalid_3d_runtime", "3D 运行地图缺少有效的 project.json", 422)
+                try:
+                    proj = json.loads(proj_path.read_text(encoding="utf-8"))
+                except Exception as exc:
+                    raise VehicleMapError("invalid_3d_runtime", "project.json 解析失败", 422) from exc
+                _validate_runtime_3d_project(proj)
+
+                expected = {"project.json"} | {item["path"] for item in proj["representations"]}
+                if seen != expected:
+                    raise VehicleMapError("invalid_3d_runtime", "3D 运行地图文件清单与 project.json 不一致", 422)
+
+                nav_rep = next(item for item in proj["representations"] if item["role"] == "navigation-map-2d")
+                cloud_rep = next(item for item in proj["representations"] if item["role"] == "localization-map-3d")
+                nav_file = staging / nav_rep["path"]
+                if nav_file.stat().st_size > _MAX_3D_NAV_JSON_BYTES:
+                    raise VehicleMapError("invalid_3d_runtime", "3D 运行地图中的二维导航图超出体积上限", 413)
+                try:
+                    validate_umcl_data(json.loads(nav_file.read_text(encoding="utf-8")))
+                except VehicleMapError:
+                    raise
+                except Exception as exc:
+                    raise VehicleMapError("invalid_3d_runtime", "3D 运行地图中的二维导航图无效", 422) from exc
+                if (staging / cloud_rep["path"]).stat().st_size <= 0:
+                    raise VehicleMapError("invalid_3d_runtime", "3D 运行地图中的点云文件为空", 422)
+
+                _fsync_dir_tree(staging)
+
+                # 先完整发布运行地图目录，再（可选）原子更新选择索引 projects/map.json
+                if final_dir.exists():
+                    backup_old = root_resolved / f".old-{clean_id}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
+                    os.rename(final_dir, backup_old)
+                try:
+                    os.rename(staging, final_dir)
+                except Exception:
+                    if backup_old is not None and backup_old.exists() and not final_dir.exists():
+                        os.rename(backup_old, final_dir)
+                    raise
+                if backup_old is not None and backup_old.exists():
+                    shutil.rmtree(backup_old, ignore_errors=True)
+
+                dfd = os.open(str(root_resolved), os.O_RDONLY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+
+                rel_entry = f"{clean_id}/project.json"
+                if activate:
+                    if not (final_dir / "project.json").is_file():
+                        raise VehicleMapError("deploy_failed", "发布目录缺少 project.json，拒绝更新索引", 500)
+                    _atomic_write_json(root_resolved / "map.json", {"name": rel_entry})
+                    selected_name = rel_entry
+                else:
+                    sel, ok = self.read_selected()
+                    selected_name = sel if ok else ""
+
+                return {
+                    "succeed": True,
+                    "assetId": clean_id,
+                    "name": proj["name"],
+                    "projectId": proj["projectId"],
+                    "projectFile": str(final_dir / "project.json"),
+                    "indexFile": str(root_resolved / "map.json"),
+                    "relativeEntry": rel_entry,
+                    "activated": bool(activate),
+                    "selectedName": selected_name,
+                    "localization": proj["localization"],
+                    "files": sorted(expected),
+                }
+            finally:
+                if staging.exists():
+                    shutil.rmtree(staging, ignore_errors=True)

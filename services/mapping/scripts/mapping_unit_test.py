@@ -224,13 +224,24 @@ def test_demo_codecs() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "project.json").write_text(json.dumps({
-            "representations": [{"role": "engine-state", "kind": "engine-state", "path": "map_project"}],
+            "schemaVersion": 2,
+            "projectId": "bad-dir",
+            "name": "bad",
+            "representations": [
+                {"role": "navigation-map-2d", "kind": "localization-map-2d", "path": "map_2d.json"},
+                {"role": "engine-state", "kind": "engine-state", "path": "map_project"},
+            ],
+            "map2dFromLocalization": {"txMm": 0, "tyMm": 0, "yawRad": 0},
         }), encoding="utf-8")
         folder = root / "map_project"
         folder.mkdir()
         (folder / "current").write_text("v001\n", encoding="utf-8")
-        names = __import__("zipfile").ZipFile(__import__("io").BytesIO(export_zip(root))).namelist()
-        check("目录产物写入 ZIP", "map_project/current" in names, str(names))
+        rejected_dir = False
+        try:
+            export_zip(root)
+        except Exception:
+            rejected_dir = True
+        check("旧目录产物不再写入 ZIP", rejected_dir)
     preview = umcl_preview_png({
         "Header": "umcl-map", "MapRes": 0.05, "MinPose": "0 0", "MaxPose": "1000 0",
         "NumPoints": 2, "ObsPoints": [[0, 0], [1000, 0]],
@@ -325,16 +336,38 @@ def test_stage_3d_keeps_navigation_json() -> None:
         (old / "current").write_text("v001\n", encoding="utf-8")
         staging = root / "staging"
         staging.mkdir()
+        def _entry(rel: str, role: int, entry_type: int = 1) -> dict:
+            p = workspace / rel
+            return {"relative_path": rel, "role": role, "entry_type": entry_type, "size_bytes": p.stat().st_size if p.is_file() else 0}
         TraverseSession._stage_results(None, workspace, staging, [
-            {"relative_path": "results/navigation_map_2d/map_2d.json", "role": 3},
-            {"relative_path": "results/navigation_map_2d/occupancy.pgm", "role": 3},
-            {"relative_path": "results/navigation_map_2d/occupancy.json", "role": 3},
-            {"relative_path": "results/global.pcd", "role": 2},
-            {"relative_path": "results/map_project", "role": 1},
-            {"relative_path": "results/mapping_state.mcap", "role": 1},
+            _entry("results/navigation_map_2d/map_2d.json", 3),
+            _entry("results/navigation_map_2d/occupancy.pgm", 3),
+            _entry("results/navigation_map_2d/occupancy.json", 3),
+            _entry("results/global.pcd", 2),
+            _entry("results/mapping_state.mcap", 1),
         ])
         check("二维图没有被占据栅格覆盖", (staging / "map_2d.json").read_text(encoding="utf-8").startswith("{"))
         check("点云和单文件状态都在", (staging / "global.pcd").read_bytes() == b"pcd" and (staging / "mapping_state.mcap").is_file() and not (staging / "map_project").exists())
+        rejected_old_dir = False
+        try:
+            TraverseSession._stage_results(None, workspace, staging, [
+                _entry("results/map_project", 1, entry_type=2),
+            ])
+        except Exception:
+            rejected_old_dir = True
+        check("旧目录 entry_type=2 被拒绝", rejected_old_dir)
+        rejected_bad_size = False
+        try:
+            bad = _entry("results/global.pcd", 2)
+            bad["size_bytes"] = 999
+            TraverseSession._stage_results(None, workspace, staging, [
+                _entry("results/navigation_map_2d/map_2d.json", 3),
+                bad,
+                _entry("results/mapping_state.mcap", 1),
+            ])
+        except Exception:
+            rejected_bad_size = True
+        check("产物大小与清单不一致被拒绝", rejected_bad_size)
 
 
 def test_commit_3d_reads_state_identity() -> None:
@@ -464,10 +497,178 @@ def test_edit_revision() -> None:
         child = root / saved["projectId"]
         check("父地图文件未改", (parent / "map.json").read_bytes() == before_map and (parent / "mapping_state.mcap").read_bytes() == before_state)
         check("新版本状态与父文件相同", (child / "mapping_state.mcap").read_bytes() == before_state)
-        edited = json.loads((child / "map.json").read_text(encoding="utf-8"))
+        edited = json.loads((child / "map_2d.json").read_text(encoding="utf-8"))
         check("新版本含路径连接", edited["Objs"]["PathPoint"][0]["connections"][0]["x1"] == 10)
         project = json.loads((child / "project.json").read_text(encoding="utf-8"))
-        check("新版本不覆盖工程编号", project["projectId"] == saved["projectId"] and "editedFrom" not in project)
+        check("新版本升级为 schema 2 且不覆盖工程编号", project["schemaVersion"] == 2 and project["projectId"] == saved["projectId"] and "editedFrom" not in project)
+
+
+def test_p0_state_runtime_and_import() -> None:
+    import io
+    import tempfile
+    import zipfile
+    from app.assets.map_store import MapStore
+    from app.assets.traverse_state import read_traverse_localization, write_traverse_state
+    from app.assets.zip_export import export_runtime_zip, export_zip
+    from app.errors import MappingError
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        staging = root / "staging"
+        staging.mkdir()
+        umcl = {
+            "Header": "umcl-map", "MapRes": 0.05, "MinPose": "0 0", "MaxPose": "1000 0",
+            "NumPoints": 2, "ObsPoints": [[0, 0], [1000, 0]],
+        }
+        (staging / "map_2d.json").write_text(json.dumps(umcl), encoding="utf-8")
+        (staging / "global.pcd").write_text("VERSION 0.7\nPOINTS 1\nDATA ascii\n0 0 0\n", encoding="utf-8")
+        loc = {"format_version": 13, "map_id": "151-p0-check", "version": 2, "coordinate_frame": "map"}
+        state_path = staging / "mapping_state.mcap"
+        write_traverse_state(state_path, loc)
+
+        # 1. 完整 MCAP 校验 + 截断拦截
+        parsed = read_traverse_localization(state_path, validate_complete=True)
+        check("完整 MCAP 状态校验通过", parsed == loc)
+        truncated = root / "truncated.mcap"
+        truncated.write_bytes(state_path.read_bytes()[:-12])
+        trunc_failed = False
+        try:
+            read_traverse_localization(truncated, validate_complete=True)
+        except MappingError:
+            trunc_failed = True
+        check("截断 MCAP 被完整校验拦截", trunc_failed)
+
+        # 2. 提交 3D 工程 -> 导出完整 ZIP 与运行图 ZIP
+        store = MapStore(root / "maps")
+        pid = store.commit_3d({"id": "t3d", "name": "车间3D", "snapshot": {}}, staging, "ws://127.0.0.1:8765", "fork-01")
+        full_zip = export_zip(store.directory(pid))
+        runtime_zip = export_runtime_zip(store.directory(pid))
+        with zipfile.ZipFile(io.BytesIO(full_zip), "r") as zf:
+            full_names = set(zf.namelist())
+        with zipfile.ZipFile(io.BytesIO(runtime_zip), "r") as zf:
+            runtime_names = set(zf.namelist())
+            rt_proj = json.loads(zf.read("project.json").decode("utf-8"))
+        check("完整工程 ZIP 根目录含 4 文件", full_names == {"project.json", "map_2d.json", "global.pcd", "mapping_state.mcap"}, str(full_names))
+        check(
+            "运行地图 ZIP 不含 MCAP 且移除 engine-state",
+            runtime_names == {"project.json", "map_2d.json", "global.pcd"}
+            and rt_proj["schemaVersion"] == 2
+            and rt_proj["localization"] == loc
+            and all(r["role"] != "engine-state" for r in rt_proj["representations"]),
+            str(runtime_names),
+        )
+
+        # 3. 重新导入完整工程 ZIP 与运行地图 ZIP
+        imp_full = store.import_zip(full_zip)
+        imp_rt = store.import_zip(runtime_zip)
+        check("完整工程 ZIP 重导成功且保留身份", imp_full["projectId"] != pid and imp_full["hasEngineState"] is True and imp_full["localization"]["map_id"] == "151-p0-check")
+        check("运行地图 ZIP 导入成功且标记无状态", imp_rt["projectId"] != pid and imp_rt["hasEngineState"] is False and imp_rt["localization"]["version"] == 2)
+
+        # 4. 运行地图编辑后仍保持 schema 2 且不伪造 MCAP
+        doc = store.editor_document(imp_rt["projectId"])
+        edited_rt = store.commit_edit(imp_rt["projectId"], "运行图修订", doc["map"], {"txMm": 100.0, "tyMm": 200.0, "yawRad": 0.0}, [])
+        edited_proj = json.loads((store.directory(edited_rt["projectId"]) / "project.json").read_text(encoding="utf-8"))
+        check(
+            "运行地图编辑保存变换且不伪造 MCAP",
+            edited_proj["map2dFromLocalization"]["txMm"] == 100.0
+            and not (store.directory(edited_rt["projectId"]) / "mapping_state.mcap").exists(),
+        )
+
+        # 5. 拒绝 schema 1、未声明文件、身份不匹配
+        def _repack(mutator) -> bytes:
+            buf = io.BytesIO()
+            with zipfile.ZipFile(io.BytesIO(full_zip), "r") as src, zipfile.ZipFile(buf, "w") as dst:
+                items = {name: src.read(name) for name in src.namelist()}
+                mutator(items)
+                for name, data in items.items():
+                    dst.writestr(name, data)
+            return buf.getvalue()
+
+        for label, mutator in [
+            ("拒绝 schema 1 ZIP", lambda d: d.__setitem__("project.json", json.dumps({**json.loads(d["project.json"]), "schemaVersion": 1}).encode())),
+            ("拒绝含未声明文件 ZIP", lambda d: d.__setitem__("meta.json", b"{}")),
+            ("拒绝身份与 MCAP 不一致 ZIP", lambda d: d.__setitem__("project.json", json.dumps({**json.loads(d["project.json"]), "localization": {**loc, "version": 99}}).encode())),
+        ]:
+            rejected = False
+            try:
+                store.import_zip(_repack(mutator))
+            except MappingError:
+                rejected = True
+            check(label, rejected)
+
+        # 6. MCAP 恶意边界：Chunk 内伪 Footer、嵌套 Chunk、缺失 DataEnd、Chunk CRC 损坏、多 Chunk 含 keyframes
+        import struct
+        import zlib
+        from app.assets.traverse_state import _MAGIC, _mcap_record, _mcap_str
+
+        def _pack_chunk(inner: bytes, *, bad_crc: bool = False) -> bytes:
+            crc = (zlib.crc32(inner) & 0xFFFFFFFF) ^ (0x12345678 if bad_crc else 0)
+            body = struct.pack("<QQQI", 1, 1, len(inner), crc) + _mcap_str("") + struct.pack("<Q", len(inner)) + inner
+            return _mcap_record(0x06, body)
+
+        valid_raw = state_path.read_bytes()
+        # 构造带 Chunk + /state/keyframes 的合法 MCAP
+        ch_rec = _mcap_record(0x04, struct.pack("<HH", 1, 1) + _mcap_str("/state/records") + _mcap_str("json") + struct.pack("<I", 0))
+        ch_kf = _mcap_record(0x04, struct.pack("<HH", 2, 1) + _mcap_str("/state/keyframes") + _mcap_str("bin") + struct.pack("<I", 0))
+        ordered_secs = [
+            "metadata.json", "runtime_configuration.json", "update_regions.json", "trajectories/metadata.json",
+            "calibration.json", "graph/metadata.json", "graph/nodes.json", "graph/constraints.json",
+            "graph/absolute_position_constraints.json", "graph/absolute_yaw_constraints.json", "configuration/metadata.json",
+        ]
+        msg_bytes = [
+            _mcap_record(0x05, struct.pack("<HIQQ", 1, 1, 1, 1) + json.dumps({"kind": "object", "section": "metadata.json", "value": loc}).encode()),
+            *(_mcap_record(0x05, struct.pack("<HIQQ", 1, i + 2, i + 2, i + 2) + json.dumps({"kind": "object", "section": s, "value": {}}).encode()) for i, s in enumerate(ordered_secs[1:])),
+            _mcap_record(0x05, struct.pack("<HIQQ", 2, 12, 12, 12) + b"kf-bin"),
+            _mcap_record(0x05, struct.pack("<HIQQ", 1, 13, 13, 13) + json.dumps({"kind": "complete", "records": 12}).encode()),
+        ]
+        hdr = _mcap_record(0x01, _mcap_str("traverse.mapping-state.v1") + _mcap_str("test"))
+        data_end = _mcap_record(0x0F, struct.pack("<I", 0))
+        footer = _mcap_record(0x02, struct.pack("<QQI", 0, 0, 0))
+        chunked_ok = root / "chunked_ok.mcap"
+        chunked_ok.write_bytes(_MAGIC + hdr + _pack_chunk(ch_rec + ch_kf + b"".join(msg_bytes[:6])) + _pack_chunk(b"".join(msg_bytes[6:])) + data_end + footer + _MAGIC)
+        check("多 Chunk 含 keyframes 的 MCAP 完整校验通过", read_traverse_localization(chunked_ok, validate_complete=True) == loc)
+
+        # Chunk 内伪 Footer 绕过攻击必须被拒
+        fake_footer_chunk = root / "fake_footer.mcap"
+        fake_footer_chunk.write_bytes(_MAGIC + hdr + _pack_chunk(ch_rec + ch_kf + b"".join(msg_bytes) + footer) + data_end + footer + _MAGIC)
+        # 嵌套 Chunk 必须被拒
+        nested_chunk = root / "nested_chunk.mcap"
+        nested_chunk.write_bytes(_MAGIC + hdr + _pack_chunk(_pack_chunk(ch_rec)) + data_end + footer + _MAGIC)
+        # 缺 DataEnd 必须被拒
+        no_data_end = root / "no_data_end.mcap"
+        no_data_end.write_bytes(_MAGIC + hdr + _pack_chunk(ch_rec + ch_kf + b"".join(msg_bytes)) + footer + _MAGIC)
+        # Chunk CRC 损坏必须被拒
+        bad_crc_mcap = root / "bad_crc.mcap"
+        bad_crc_mcap.write_bytes(_MAGIC + hdr + _pack_chunk(ch_rec + ch_kf + b"".join(msg_bytes), bad_crc=True) + data_end + footer + _MAGIC)
+        for label, bad_path in [
+            ("拒绝 Chunk 内伪造 Footer", fake_footer_chunk),
+            ("拒绝嵌套 Chunk", nested_chunk),
+            ("拒绝缺失 DataEnd", no_data_end),
+            ("拒绝 Chunk CRC 篡改", bad_crc_mcap),
+        ]:
+            rejected = False
+            try:
+                read_traverse_localization(bad_path, validate_complete=True)
+            except MappingError:
+                rejected = True
+            check(label, rejected)
+
+        # 7. 符号链接在 resolve 前被拦截
+        sym_dir = root / "sym_proj"
+        sym_dir.mkdir()
+        (sym_dir / "real.json").write_text(json.dumps(umcl), encoding="utf-8")
+        (sym_dir / "map_2d.json").symlink_to(sym_dir / "real.json")
+        (sym_dir / "project.json").write_text(json.dumps({
+            "schemaVersion": 2, "projectId": "sym", "name": "sym",
+            "representations": [{"role": "navigation-map-2d", "kind": "localization-map-2d", "path": "map_2d.json"}],
+            "map2dFromLocalization": {"txMm": 0, "tyMm": 0, "yawRad": 0},
+        }), encoding="utf-8")
+        sym_rejected = False
+        try:
+            export_zip(sym_dir)
+        except MappingError:
+            sym_rejected = True
+        check("导出 ZIP 拦截目录内符号链接", sym_rejected)
 
 
 def main() -> int:
@@ -488,6 +689,7 @@ def main() -> int:
     test_commit_3d_reads_state_identity()
     test_traverse_time_order()
     test_edit_revision()
+    test_p0_state_runtime_and_import()
     failed = RESULTS.count(False)
     print(f"[MAP-UNIT] {len(RESULTS) - failed}/{len(RESULTS)} passed", flush=True)
     return 1 if failed else 0

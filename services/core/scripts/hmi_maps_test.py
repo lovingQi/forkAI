@@ -24,7 +24,13 @@ sys.path.insert(0, str(CORE_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from app.api.routes_hmi import _vehicle_busy_reason  # noqa: E402
-from app.hmi.maps import VehicleMapError, VehicleMapService, normalize_draft_umcl, normalize_map_name  # noqa: E402
+from app.hmi.maps import (  # noqa: E402
+    TraverseMapDeployService,
+    VehicleMapError,
+    VehicleMapService,
+    normalize_draft_umcl,
+    normalize_map_name,
+)
 from _site_helper import clear_site_via_kiosk  # noqa: E402
 
 BASE = "http://127.0.0.1:19000"
@@ -191,6 +197,84 @@ def run_unit_tests() -> None:
         and _vehicle_busy_reason({"mode": "Stop", "vel": "0,0,0", "cognition": {"pending_consult": {"id": "c1"}}}) is not None
         and _vehicle_busy_reason({"mode": "Stop", "vel": "0,0,0", "current_routes": {"routes": "r1"}}) is not None,
     )
+
+    # 3D 运行地图原子部署与选择索引（文档第 7 节）
+    import io
+    import zipfile
+    with tempfile.TemporaryDirectory(prefix="forkai-traverse-deploy-unit-") as tmp3:
+        troot = Path(tmp3) / "projects"
+        tsvc = TraverseMapDeployService({"maps": {"traverseProjectsDir": str(troot)}})
+
+        def _make_runtime_zip(*, include_state: bool = False, schema_ver: int = 2, extra_file: str | None = None) -> bytes:
+            reps = [
+                {"role": "navigation-map-2d", "kind": "localization-map-2d", "path": "map_2d.json"},
+                {"role": "localization-map-3d", "kind": "point-cloud", "path": "global.pcd"},
+            ]
+            if include_state:
+                reps.append({"role": "engine-state", "kind": "engine-state", "path": "mapping_state.mcap"})
+            proj = {
+                "schemaVersion": schema_ver,
+                "projectId": "probe-151",
+                "name": "3D试跑",
+                "localization": {"format_version": 13, "map_id": "map-151", "version": 1, "coordinate_frame": "map"},
+                "representations": reps,
+                "map2dFromLocalization": {"txMm": 0.0, "tyMm": 0.0, "yawRad": 0.0},
+            }
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("project.json", json.dumps(proj))
+                zf.writestr("map_2d.json", json.dumps(_sample_umcl("t")))
+                zf.writestr("global.pcd", "VERSION 0.7\nPOINTS 1\nDATA ascii\n0 0 0\n")
+                if include_state:
+                    zf.writestr("mapping_state.mcap", b"\x89MCAP0\r\n")
+                if extra_file:
+                    zf.writestr(extra_file, b"{}")
+            return buf.getvalue()
+
+        dep1 = tsvc.deploy_runtime_zip("yard-3d-v1", _make_runtime_zip(), overwrite=False, activate=False)
+        check(
+            "U13.3D运行地图原子发布但不写索引时map.json不存在",
+            dep1["succeed"] is True
+            and (troot / "yard-3d-v1" / "project.json").is_file()
+            and not (troot / "yard-3d-v1" / "mapping_state.mcap").exists()
+            and not (troot / "map.json").exists(),
+        )
+        dep2 = tsvc.deploy_runtime_zip("yard-3d-v2", _make_runtime_zip(), overwrite=False, activate=True)
+        idx_content = json.loads((troot / "map.json").read_text(encoding="utf-8"))
+        listed3 = tsvc.list_deployed()
+        check(
+            "U14.3D运行地图发布并原子更新projects/map.json选择索引",
+            dep2["activated"] is True
+            and idx_content == {"name": "yard-3d-v2/project.json"}
+            and listed3["selectedName"] == "yard-3d-v2/project.json"
+            and listed3["items"][0]["assetId"] == "yard-3d-v2"
+            and listed3["items"][0]["isSelected"] is True,
+            f"idx={idx_content}",
+        )
+        # 允许覆写非活跃 3D 目录（yard-3d-v1），但禁止原地覆写当前已选中的活跃 3D 目录（yard-3d-v2）
+        dep_ow = tsvc.deploy_runtime_zip("yard-3d-v1", _make_runtime_zip(), overwrite=True, activate=False)
+        active_ow_blocked = False
+        try:
+            tsvc.deploy_runtime_zip("yard-3d-v2", _make_runtime_zip(), overwrite=True, activate=False)
+        except VehicleMapError as exc:
+            active_ow_blocked = exc.code == "active_map_immutable" and exc.status == 409
+        check("U16.允许覆写非活跃3D目录且禁止原地覆写当前已选中3D目录(409)", dep_ow["succeed"] is True and active_ow_blocked)
+
+        # 禁止重复覆盖（overwrite=False）、禁止含 MCAP、禁止 schema 1、禁止多余文件
+        rejects_ok = True
+        for bad_call in [
+            lambda: tsvc.deploy_runtime_zip("yard-3d-v1", _make_runtime_zip(), overwrite=False),
+            lambda: tsvc.deploy_runtime_zip("bad-mcap", _make_runtime_zip(include_state=True)),
+            lambda: tsvc.deploy_runtime_zip("bad-s1", _make_runtime_zip(schema_ver=1)),
+            lambda: tsvc.deploy_runtime_zip("bad-extra", _make_runtime_zip(extra_file="meta.json")),
+            lambda: tsvc.deploy_runtime_zip("../evil", _make_runtime_zip()),
+        ]:
+            try:
+                bad_call()
+                rejects_ok = False
+            except VehicleMapError:
+                pass
+        check("U15.3D部署拦截覆盖冲突、含MCAP、schema1、多余文件与非法ID", rejects_ok)
 
 
 async def run_live_tests() -> None:

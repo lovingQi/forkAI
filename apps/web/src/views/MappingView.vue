@@ -5,10 +5,14 @@
       :capabilities="store.status?.capabilities"
       :maps="store.maps"
       :show-publish="showPublish"
+      :can-write="session.iAmHolder"
       @enter="onEnter"
       @edit="onEdit"
       @publish="emit('publish', $event)"
       @export="onExport"
+      @export-runtime="onExportRuntime"
+      @import="onImport"
+      @import-denied="onImportDenied"
       @remove="onRemove"
     />
     <MappingPrepare
@@ -43,6 +47,7 @@
       :dimension="result.dimension"
       @publish="emit('publish', result)"
       @export="onExport(result)"
+      @export-runtime="onExportRuntime(result)"
       @edit="onEdit(result)"
       @home="step = 'home'"
     />
@@ -61,12 +66,12 @@ import MapEditor from '@/components/mapping/MapEditor.vue'
 import LiveMap2D from '@/components/mapping/LiveMap2D.vue'
 import LiveMap3D from '@/components/mapping/LiveMap3D.vue'
 import { consoleDriveStop } from '@/api/console'
-import { cancelMapping, deleteMappingMap, downloadMappingZip, editorDocument, finishMapping, openMappingLive, startMapping } from '@/api/mapping'
+import { cancelMapping, deleteMappingMap, downloadMappingZip, downloadRuntimeZip, editorDocument, finishMapping, importMappingZip, openMappingLive, startMapping } from '@/api/mapping'
 import { useMappingStore } from '@/stores/mapping'
 import { useSessionStore } from '@/stores/session'
 
 const props = defineProps<{ touchUi?: boolean; showPublish?: boolean }>()
-const emit = defineEmits<{ publish: [map: { projectId: string; name: string }] }>()
+const emit = defineEmits<{ publish: [map: { projectId: string; name: string; dimension?: string }] }>()
 const touchUi = computed(() => !!props.touchUi)
 const showPublish = computed(() => !!props.showPublish)
 const store = useMappingStore()
@@ -190,6 +195,27 @@ async function onEdited() {
 }
 async function onExport(map: any) {
   try { await downloadMappingZip(map.projectId, map.name) } catch { ElMessage.error('导出失败') }
+}
+async function onExportRuntime(map: any) {
+  try { await downloadRuntimeZip(map.projectId, map.name) } catch (error: any) {
+    ElMessage.error(error?.message || '导出运行图失败')
+  }
+}
+function onImportDenied() {
+  ElMessage.warning('导入地图工程需要现场控制权')
+}
+async function onImport(file: File) {
+  if (!session.iAmHolder) {
+    ElMessage.warning('导入地图工程需要现场控制权')
+    return
+  }
+  try {
+    const imported = await importMappingZip(file)
+    await store.refresh()
+    ElMessage.success(`已导入「${imported.name}」`)
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.error?.message || error?.response?.data?.error || '导入地图工程失败')
+  }
 }
 async function onRemove(map: any) {
   if (!session.iAmHolder) {

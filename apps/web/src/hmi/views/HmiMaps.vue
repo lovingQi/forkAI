@@ -32,9 +32,13 @@
         </button>
         <div class="sub-title">
           <strong>新建地图与建图草稿</strong>
-          <span>建图完成后可将 2D 草稿一键发布到车端正式地图目录</span>
+          <span>建图完成后可将 2D 草稿发布到车端正式地图，或将 3D 工程以运行地图发布到车端 projects 目录</span>
         </div>
       </header>
+      <div v-if="banner.text" class="notice-bar" :class="banner.tone" data-testid="mapping-status-banner">
+        <span>{{ banner.text }}</span>
+        <button type="button" class="banner-close" @click="banner.text = ''">×</button>
+      </div>
       <div class="mapping-body">
         <MappingView touch-ui show-publish @publish="openPublishModal" />
       </div>
@@ -233,23 +237,32 @@
       </div>
     </div>
 
-    <!-- 建图草稿一键发布到车端地图弹窗 -->
+    <!-- 建图草稿一键发布到车端地图弹窗（2D UMCL / 3D 运行地图） -->
     <div v-if="publishDraft" class="modal-mask" @click.self="publishDraft = null">
       <div class="modal-card hmi-card" data-testid="publish-draft-modal">
-        <h3>发布草稿到车端正式地图</h3>
-        <p class="modal-sub">
+        <h3>{{ publishDraft.dimension === '3d' ? '发布 3D 运行地图到车端' : '发布草稿到车端正式地图' }}</h3>
+        <p v-if="publishDraft.dimension === '3d'" class="modal-sub">
+          将 3D 工程「{{ publishDraft.name }}」以不含 MCAP 的 schema 2 运行地图写入车端 projects 目录（不改动定位开关）。
+        </p>
+        <p v-else class="modal-sub">
           将 2D 建图草稿「{{ publishDraft.name }}」导出为 UMCL 正式地图文件并写入车端目录。
         </p>
         <label class="field">
-          <span>目标地图文件名（自动补齐 .json）</span>
-          <input data-testid="publish-target-name" v-model="publishTargetName" placeholder="例如 warehouse-new.json" />
+          <span>{{ publishDraft.dimension === '3d' ? '部署资产目录名（字母、数字、._-）' : '目标地图文件名（自动补齐 .json）' }}</span>
+          <input
+            data-testid="publish-target-name"
+            v-model="publishTargetName"
+            :placeholder="publishDraft.dimension === '3d' ? '例如 warehouse-3d-v1' : '例如 warehouse-new.json'"
+            @input="publishError = ''"
+          />
         </label>
         <label class="check-line">
           <input type="checkbox" v-model="publishActivate" />
-          <span>发布后立即设为当前地图并刷新车端缓存</span>
+          <span>{{ publishDraft.dimension === '3d' ? '发布后原子更新 projects/map.json 选择索引' : '发布后立即设为当前地图并刷新车端缓存' }}</span>
         </label>
+        <p v-if="publishError" class="modal-err" data-testid="publish-draft-error">{{ publishError }}</p>
         <div class="modal-foot">
-          <button type="button" class="hmi-btn ghost" @click="publishDraft = null">取消</button>
+          <button type="button" class="hmi-btn ghost" @click="publishDraft = null; publishError = ''">取消</button>
           <button
             type="button"
             class="hmi-btn primary"
@@ -282,7 +295,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import MappingView from '@/views/MappingView.vue'
 import MapEditor from '@/components/mapping/MapEditor.vue'
 import HmiPasswordPad from '@/hmi/components/HmiPasswordPad.vue'
@@ -292,6 +305,7 @@ import {
   fetchVehicleMapThumbnailBlob,
   getVehicleMapDocument,
   listVehicleMaps,
+  publish3dMappingDraft,
   publishMappingDraft,
   type VehicleMapDocument,
   type VehicleMapItem,
@@ -321,10 +335,11 @@ const openingEditorName = ref('')
 const editingDoc = ref<VehicleMapDocument | null>(null)
 const banner = reactive<{ text: string; tone: 'ok' | 'warn' | 'danger' }>({ text: '', tone: 'ok' })
 
-const publishDraft = ref<{ projectId: string; name: string } | null>(null)
+const publishDraft = ref<{ projectId: string; name: string; dimension?: string } | null>(null)
 const publishTargetName = ref('')
 const publishActivate = ref(false)
 const publishing = ref(false)
+const publishError = ref('')
 
 // 缩略图 Blob URL 缓存（带签名防过期，带代次防并发竞态，卸载时统一 revoke）
 const thumbUrls = reactive<Record<string, string>>({})
@@ -521,17 +536,48 @@ function closeVehicleEditor() {
   void refreshVehicleMaps()
 }
 
-function openPublishModal(draft: { projectId: string; name: string }) {
+function openPublishModal(draft: { projectId: string; name: string; dimension?: string }) {
   publishDraft.value = draft
-  const safeBase = draft.name.replace(/[\\/]+/g, '_').replace(/\.json$/i, '').trim() || draft.projectId
-  publishTargetName.value = `${safeBase}.json`
+  publishError.value = ''
+  if (draft.dimension === '3d') {
+    const cleaned = draft.name
+      .replace(/[^A-Za-z0-9._-]+/g, '-')
+      .replace(/\.{2,}/g, '-')
+      .replace(/^[^A-Za-z0-9]+/, '')
+      .replace(/-+$/g, '')
+      .slice(0, 64)
+    const valid =
+      /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(cleaned) &&
+      !cleaned.includes('..') &&
+      cleaned.toLowerCase() !== 'map.json'
+    publishTargetName.value = valid ? cleaned : draft.projectId
+  } else {
+    const safeBase = draft.name.replace(/[\\/]+/g, '_').replace(/\.json$/i, '').trim() || draft.projectId
+    publishTargetName.value = `${safeBase}.json`
+  }
   publishActivate.value = false
 }
 
 async function confirmPublishDraft() {
   if (!publishDraft.value || !publishTargetName.value.trim()) return
   publishing.value = true
+  publishError.value = ''
   try {
+    if (publishDraft.value.dimension === '3d') {
+      const res = await publish3dMappingDraft({
+        draftId: publishDraft.value.projectId,
+        assetId: publishTargetName.value.trim(),
+        overwrite: false,
+        activate: publishActivate.value
+      })
+      publishDraft.value = null
+      banner.tone = 'ok'
+      banner.text = res.activated
+        ? `已发布 3D 运行地图「${res.assetId}」并更新选择索引 ${res.relativeEntry}`
+        : `已发布 3D 运行地图「${res.assetId}」到车端 projects 目录`
+      ElMessage.success(banner.text)
+      return
+    }
     const res = await publishMappingDraft({
       draftId: publishDraft.value.projectId,
       targetName: publishTargetName.value.trim(),
@@ -557,8 +603,10 @@ async function confirmPublishDraft() {
       await robot.refreshMap(res.name)
     }
   } catch (err: any) {
+    const msg = err?.response?.data?.message || err?.response?.data?.error || '发布草稿失败'
+    publishError.value = msg
     banner.tone = 'danger'
-    banner.text = err?.response?.data?.message || err?.response?.data?.error || '发布草稿失败'
+    banner.text = msg
   } finally {
     publishing.value = false
   }
@@ -1107,6 +1155,16 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
+}
+.modal-err {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #f87171;
+  font-size: 14px;
+  line-height: 1.4;
 }
 
 .lock,

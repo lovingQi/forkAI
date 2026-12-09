@@ -1,10 +1,13 @@
 """产品 REST。只监听本机，鉴权由 forkai-core 负责。"""
+import asyncio
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
+
+from ..assets.map_store import MAX_IMPORT_ZIP_BYTES
 
 from ..domain.draft import parse_draft
 from ..domain.task import TERMINAL, MappingTask
@@ -232,6 +235,30 @@ async def maps(request: Request):
     return {"maps": _ctx(request).maps.list_maps()}
 
 
+@router.post("/maps/import")
+async def map_import(request: Request):
+    content_type = (request.headers.get("content-type") or "").lower()
+    raw: bytes
+    if "multipart/form-data" in content_type:
+        try:
+            form = await request.form()
+            uploaded = form.get("file")
+            raw = await uploaded.read() if uploaded is not None and hasattr(uploaded, "read") else b""
+        except Exception as exc:
+            raise MappingError("MAPPING_INPUT_INVALID", "无法解析上传的地图工程文件") from exc
+        if len(raw) > MAX_IMPORT_ZIP_BYTES:
+            raise MappingError("MAPPING_INPUT_INVALID", "地图工程 ZIP 超出体积上限", status=413)
+    else:
+        chunks = bytearray()
+        async for chunk in request.stream():
+            chunks.extend(chunk)
+            if len(chunks) > MAX_IMPORT_ZIP_BYTES:
+                raise MappingError("MAPPING_INPUT_INVALID", "地图工程 ZIP 超出体积上限", status=413)
+        raw = bytes(chunks)
+    saved = await asyncio.to_thread(_ctx(request).maps.import_zip, raw)
+    return JSONResponse(status_code=201, content=saved)
+
+
 @router.get("/maps/{project_id}")
 async def map_detail(project_id: str, request: Request):
     return _ctx(request).maps.get(project_id)
@@ -268,7 +295,16 @@ async def map_preview(project_id: str, request: Request):
 @router.get("/maps/{project_id}/export.zip")
 async def map_export(project_id: str, request: Request):
     from ..assets.zip_export import export_zip
-    blob = export_zip(_ctx(request).maps.directory(project_id))
+    directory = _ctx(request).maps.directory(project_id)
+    blob = await asyncio.to_thread(export_zip, directory)
+    return Response(content=blob, media_type="application/zip")
+
+
+@router.get("/maps/{project_id}/runtime.zip")
+async def map_runtime_export(project_id: str, request: Request):
+    from ..assets.zip_export import export_runtime_zip
+    directory = _ctx(request).maps.directory(project_id)
+    blob = await asyncio.to_thread(export_runtime_zip, directory)
     return Response(content=blob, media_type="application/zip")
 
 

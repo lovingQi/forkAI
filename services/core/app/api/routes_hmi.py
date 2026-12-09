@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse, Response
 from ..config import now_ms
 from ..faults import get_catalog
 from ..hmi.info import collect_info
-from ..hmi.maps import VehicleMapError, normalize_draft_umcl, normalize_map_name
+from ..hmi.maps import TraverseMapDeployService, VehicleMapError, normalize_draft_umcl, normalize_map_name
 from ..hmi.network import NetError, reject_busy
 from ..hmi.utterances import editable_keys, scene_of, validate_override
 from ..jarvis.client import JarvisError
@@ -334,6 +334,14 @@ def _vmaps(request: Request):
     return request.app.state.vehicle_maps
 
 
+def _tmaps(request: Request) -> TraverseMapDeployService:
+    svc = getattr(request.app.state, "traverse_maps", None)
+    if svc is None:
+        svc = TraverseMapDeployService(request.app.state.cfg)
+        request.app.state.traverse_maps = svc
+    return svc
+
+
 def _map_err_response(exc: VehicleMapError) -> JSONResponse:
     return JSONResponse(
         status_code=exc.status,
@@ -629,7 +637,7 @@ async def hmi_publish_draft_map(request: Request, client_id: str = Depends(auth)
             content={"succeed": False, "error": "mapping_unavailable", "message": "建图服务不可用"},
         )
     try:
-        upstream = await client.get(f"{base}/api/v1/mapping/maps/{quote(draft_id, safe='')}/editor-document")
+        upstream = await client.get(f"{base}/api/v1/mapping/maps/{quote(draft_id, safe='')}/editor")
     except Exception:
         return JSONResponse(
             status_code=502,
@@ -641,7 +649,7 @@ async def hmi_publish_draft_map(request: Request, client_id: str = Depends(auth)
             content={"succeed": False, "error": "draft_not_found", "message": "建图草稿不存在或不支持 2D 导出"},
         )
     payload = upstream.json()
-    doc = payload.get("document") if isinstance(payload, dict) else None
+    doc = (payload.get("map") or payload.get("document")) if isinstance(payload, dict) else None
     if not isinstance(doc, dict):
         return JSONResponse(
             status_code=400,
@@ -664,6 +672,98 @@ async def hmi_publish_draft_map(request: Request, client_id: str = Depends(auth)
         act = await _activate_vehicle_map(request, saved["name"])
         return _apply_activation_result(saved, act)
     return saved
+
+
+@router.get("/api/hmi/maps/3d")
+async def hmi_list_3d_maps(request: Request, _client_id: str = Depends(auth)):
+    return await asyncio.to_thread(_tmaps(request).list_deployed)
+
+
+async def _check_3d_publish_busy_gate(request: Request) -> JSONResponse | None:
+    if request.app.state.flow_engine.is_busy():
+        return JSONResponse(
+            status_code=409,
+            content={"succeed": False, "error": "flow_busy", "message": "任务流执行中，禁止更新 3D 地图索引"},
+        )
+    state, online = await _fetch_jarvis_state(request)
+    if online:
+        busy = _vehicle_busy_reason(state)
+        if busy:
+            return JSONResponse(
+                status_code=409,
+                content={"succeed": False, "error": busy[0], "message": f"{busy[1]}（禁止更新 3D 地图索引）"},
+            )
+    return None
+
+
+@router.post("/api/hmi/maps/publish-3d")
+async def hmi_publish_3d_map(request: Request, client_id: str = Depends(auth)):
+    """将 3D 建图工程以不含 MCAP 的运行地图形式原子发布到车端 projects/<asset-id>/。"""
+    denied = _need_map_write_access(request, client_id)
+    if denied:
+        return denied
+    body = await read_body(request)
+    draft_id = str(body.get("draftId") or "").strip()
+    asset_id = str(body.get("assetId") or draft_id).strip()
+    overwrite = bool(body.get("overwrite", False))
+    activate = bool(body.get("activate", False))
+    if not draft_id or ".." in draft_id or not _DRAFT_ID_RE.match(draft_id):
+        return JSONResponse(
+            status_code=400,
+            content={"succeed": False, "error": "invalid_draft_id", "message": "3D 建图工程编号格式无效"},
+        )
+    tmaps = _tmaps(request)
+    # 1. 拉取大包前先做编号合法性、重名冲突与当前已选不可覆写校验
+    try:
+        clean_asset_id = await asyncio.to_thread(tmaps.preflight_deploy, asset_id, overwrite=overwrite)
+    except VehicleMapError as exc:
+        return _map_err_response(exc)
+    if activate:
+        blocked = await _check_3d_publish_busy_gate(request)
+        if blocked:
+            return blocked
+    mapping_cfg = request.app.state.cfg.get("mapping") or {}
+    base = str(mapping_cfg.get("baseUrl") or "").rstrip("/")
+    client = getattr(request.app.state, "mapping_http", None)
+    if not base or client is None:
+        return JSONResponse(
+            status_code=502,
+            content={"succeed": False, "error": "mapping_unavailable", "message": "建图服务不可用"},
+        )
+    try:
+        upstream = await client.get(f"{base}/api/v1/mapping/maps/{quote(draft_id, safe='')}/runtime.zip", timeout=120.0)
+    except Exception:
+        return JSONResponse(
+            status_code=502,
+            content={"succeed": False, "error": "mapping_unavailable", "message": "无法导出 3D 运行地图"},
+        )
+    if upstream.status_code != 200:
+        msg = "无法导出 3D 运行地图"
+        try:
+            err = upstream.json()
+            if isinstance(err, dict) and isinstance(err.get("error"), dict) and err["error"].get("message"):
+                msg = str(err["error"]["message"])
+        except Exception:
+            pass
+        return JSONResponse(
+            status_code=upstream.status_code,
+            content={"succeed": False, "error": "runtime_export_failed", "message": msg},
+        )
+    # 2. 落盘并写索引前二次复核车辆静止/任务流空闲，消除下载窗口 TOCTOU
+    if activate:
+        blocked = await _check_3d_publish_busy_gate(request)
+        if blocked:
+            return blocked
+    try:
+        return await asyncio.to_thread(
+            tmaps.deploy_runtime_zip,
+            clean_asset_id,
+            upstream.content,
+            overwrite=overwrite,
+            activate=activate,
+        )
+    except VehicleMapError as exc:
+        return _map_err_response(exc)
 
 
 @router.get("/api/hmi/maps/{name}/thumbnail")

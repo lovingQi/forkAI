@@ -24,7 +24,7 @@ from .console.store import ConsoleStore
 from .events import EventBus
 from .executor import IntentExecutor
 from .hmi.history import FlowHistory
-from .hmi.maps import VehicleMapService
+from .hmi.maps import TraverseMapDeployService, VehicleMapService
 from .hmi.network import NetworkService
 from .hmi.store import HmiStore
 from .speak import load_overrides
@@ -86,6 +86,7 @@ state_observer = StateObserver(cfg, jarvis, tracer)
 console_store = ConsoleStore(cfg)
 hmi_store = HmiStore(cfg)
 vehicle_maps = VehicleMapService(cfg)
+traverse_maps = TraverseMapDeployService(cfg)
 network = NetworkService(cfg, console_store.root)
 load_overrides(console_store.root / "utterance_overrides.json")
 console = ConsoleController(cfg, sessions, jarvis, watchdog, bus, flow_engine)
@@ -104,6 +105,7 @@ app.state.tracer = tracer
 app.state.console_store = console_store
 app.state.hmi_store = hmi_store
 app.state.vehicle_maps = vehicle_maps
+app.state.traverse_maps = traverse_maps
 app.state.network = network
 app.state.flow_history = flow_history
 app.state.console = console

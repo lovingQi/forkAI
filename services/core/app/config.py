@@ -51,6 +51,8 @@ def load_config() -> dict:
         cfg["vehicleId"] = os.environ["VEHICLE_ID"]
     if os.environ.get("FORKAI_JARVIS_MAP_DIR"):
         cfg.setdefault("maps", {})["jarvisMapDir"] = os.environ["FORKAI_JARVIS_MAP_DIR"]
+    if os.environ.get("FORKAI_TRAVERSE_PROJECTS_DIR"):
+        cfg.setdefault("maps", {})["traverseProjectsDir"] = os.environ["FORKAI_TRAVERSE_PROJECTS_DIR"]
     _merge_runtime_models(cfg)
     return cfg
 

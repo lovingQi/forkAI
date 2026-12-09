@@ -4,6 +4,7 @@ import json
 import shutil
 from pathlib import Path
 
+from ..assets.map_store import is_safe_portable_path
 from ..engine.process import EngineProcess
 from ..engine.traverse_client import TraverseClient
 from ..engine.traverse_definition import build_session_definition, calibration_snapshot, profile_bytes
@@ -262,23 +263,59 @@ class TraverseSession:
         project_id = self.ctx.maps.commit_3d(self.task.to_dict(), staging, self.ctx.cfg["foxglove"]["url"], self.ctx.cfg["robot"]["resourceId"])
         self.task.projectId = project_id
         await self.client.delete()
+        shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(workspace, ignore_errors=True)
         self._set("completed")
 
     def _stage_results(self, workspace: Path, staging: Path, manifest: list[dict]) -> None:
         root = workspace.resolve()
         picked: dict[str, Path] = {}
+        seen_paths: set[str] = set()
         for item in manifest:
-            src = (workspace / item["relative_path"]).resolve()
-            if root != src and root not in src.parents or not src.exists():
-                continue
+            rel = str(item.get("relative_path") or "")
+            if not is_safe_portable_path(rel) or rel in seen_paths:
+                raise MappingError("MAPPING_RESULT_INVALID", "3D 导出清单包含非法或重复路径")
+            seen_paths.add(rel)
+            entry_type = item.get("entry_type")
+            if entry_type is None or int(entry_type) != 1:
+                raise MappingError("MAPPING_RESULT_INVALID", "3D 导出产物必须是普通文件")
+            cursor = root
+            for part in rel.split("/"):
+                cursor = cursor / part
+                if cursor.is_symlink():
+                    raise MappingError("MAPPING_RESULT_INVALID", f"3D 导出产物不允许符号链接：{rel}")
+            src = cursor.resolve()
+            if (root != src and root not in src.parents) or not src.is_file():
+                raise MappingError("MAPPING_RESULT_INVALID", f"3D 导出文件不存在或类型无效：{rel}")
+            size_bytes = item.get("size_bytes")
+            if size_bytes is None or src.stat().st_size != int(size_bytes):
+                raise MappingError("MAPPING_RESULT_INVALID", f"3D 导出文件大小与清单不一致：{rel}")
             role = int(item["role"])
-            # 同一角色下还有占据栅格等附属文件，只能按文件名取导航图、点云和单文件状态。
-            if role == 1 and src.is_file() and src.name == "mapping_state.mcap":
+            # 按 RPC role 与文件名共同选择核心产物，忽略栅格/投影等辅助产物。
+            if role == 1:
+                if src.name != "mapping_state.mcap":
+                    raise MappingError("MAPPING_RESULT_INVALID", f"3D 状态产物不是单文件 MCAP：{rel}")
+                if "mapping_state.mcap" in picked:
+                    raise MappingError("MAPPING_RESULT_INVALID", "3D 导出清单包含多个状态文件")
                 picked["mapping_state.mcap"] = src
-            elif src.is_file() and src.name == "map_2d.json" and "map_project" not in src.parts:
-                picked["map_2d.json"] = src
-            elif role == 2 and src.is_file() and src.name == "global.pcd" and "map_project" not in src.parts:
+            elif role == 2:
+                if src.name != "global.pcd":
+                    raise MappingError("MAPPING_RESULT_INVALID", f"当前最小交付不支持非 global.pcd 的三维产物：{rel}")
+                if "global.pcd" in picked:
+                    raise MappingError("MAPPING_RESULT_INVALID", "3D 导出清单包含多个全局点云")
                 picked["global.pcd"] = src
+            elif role == 3:
+                if src.name == "map_2d.json":
+                    if "map_2d.json" in picked:
+                        raise MappingError("MAPPING_RESULT_INVALID", "3D 导出清单包含多个二维导航图")
+                    picked["map_2d.json"] = src
+                elif src.name not in ("occupancy.pgm", "occupancy.json"):
+                    raise MappingError("MAPPING_RESULT_INVALID", f"未知二维导航产物：{rel}")
+            elif role in (4, 5):
+                # 辅助投影（NAVIGATION_MAP_2D_SUPPORT）或诊断产物，最小工程不收录
+                continue
+            else:
+                raise MappingError("MAPPING_RESULT_INVALID", f"未知 3D 产物角色：{role}")
         missing = [name for name in ("map_2d.json", "global.pcd", "mapping_state.mcap") if name not in picked]
         if missing:
             raise MappingError("MAPPING_RESULT_INVALID", "3D 结果缺少 " + "、".join(missing))
@@ -301,6 +338,9 @@ class TraverseSession:
             await self.client.close()
         if self.engine:
             await self.engine.stop()
+        task_dir = Path(self.ctx.cfg["dataDir"]) / "tasks" / self.task.id
+        shutil.rmtree(task_dir / "staging", ignore_errors=True)
+        shutil.rmtree(task_dir / "engine", ignore_errors=True)
 
     def _set(self, status: str) -> None:
         self.task.status = status

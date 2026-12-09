@@ -190,8 +190,10 @@ async def scenario_happy(stack: Stack) -> None:
         again = await client.post(f"{stack.base}/tasks/{task_id}/finish")
         check("重复完成被拒绝", again.status_code == 409, str(again.status_code))
         exported = await client.get(f"{stack.base}/maps/{done['projectId']}/export.zip")
-        names = zipfile.ZipFile(BytesIO(exported.content)).namelist()
-        check("ZIP 只有工程清单和两份产物", set(names) == {"project.json", "map.json", "mapping_state.mcap"}, str(names))
+        zf = zipfile.ZipFile(BytesIO(exported.content))
+        names = zf.namelist()
+        proj_2d = json.loads(zf.read("project.json").decode("utf-8"))
+        check("2D ZIP 是 schema 2 且含两份产物", set(names) == {"project.json", "map_2d.json", "mapping_state.mcap"} and proj_2d.get("schemaVersion") == 2, str(names))
         preview = await client.get(f"{stack.base}/maps/{done['projectId']}/preview.png")
         sys.path.insert(0, str(ROOT))
         from app.preview.png import decode_gray8
@@ -407,6 +409,21 @@ async def scenario_3d(stack: Stack) -> None:
         exported = await client.get(f"{stack.base}/maps/{done['projectId']}/export.zip")
         names = zipfile.ZipFile(BytesIO(exported.content)).namelist()
         check("3D ZIP 是单文件状态工程", set(names) == {"project.json", "map_2d.json", "global.pcd", "mapping_state.mcap"}, str(names))
+        rt = await client.get(f"{stack.base}/maps/{done['projectId']}/runtime.zip")
+        rt_zf = zipfile.ZipFile(BytesIO(rt.content))
+        rt_names = set(rt_zf.namelist())
+        rt_proj = json.loads(rt_zf.read("project.json").decode("utf-8"))
+        check(
+            "3D 运行图 ZIP 不含 MCAP 且符合 schema 2",
+            rt.status_code == 200
+            and rt_names == {"project.json", "map_2d.json", "global.pcd"}
+            and rt_proj.get("schemaVersion") == 2
+            and all(r.get("role") != "engine-state" for r in rt_proj.get("representations") or []),
+            str(rt_names),
+        )
+        imp_full = await client.post(f"{stack.base}/maps/import", content=exported.content, headers={"Content-Type": "application/zip"})
+        imp_rt = await client.post(f"{stack.base}/maps/import", content=rt.content, headers={"Content-Type": "application/zip"})
+        check("3D 完整工程与运行图均可重新导入", imp_full.status_code == 201 and imp_rt.status_code == 201 and imp_full.json().get("hasEngineState") is True and imp_rt.json().get("hasEngineState") is False, f"{imp_full.status_code}/{imp_rt.status_code}")
 
 
 async def scenario_3d_imu_missing(stack: Stack) -> None:

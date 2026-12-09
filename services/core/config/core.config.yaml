@@ -166,6 +166,8 @@ network:
   jarvisParamsDir: ""
   wifiNetplanPath: /etc/netplan/60-forkai-wifi.yaml
 # 车端正式地图目录（真车为 /usr/local/urobot/params/map；开发机可用 FORKAI_JARVIS_MAP_DIR 覆盖）
+# 3D 运行地图索引布局目录（文档第 7 节；可用 FORKAI_TRAVERSE_PROJECTS_DIR 覆盖）
 maps:
   jarvisMapDir: /usr/local/urobot/params/map
+  traverseProjectsDir: /usr/local/urobot/maps/traverse/projects
   backupKeep: 20

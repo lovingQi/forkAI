@@ -4,7 +4,11 @@
 用法（services/core 目录下）：.venv/bin/python scripts/mapping_proxy_test.py
 """
 import asyncio
+import io
+import json
 import sys
+import tempfile
+import zipfile
 from pathlib import Path
 
 import httpx
@@ -32,6 +36,51 @@ def fake_mapping_app() -> FastAPI:
     @app.post("/api/v1/mapping/tasks")
     async def start():
         return {"id": "t1", "status": "starting"}
+
+    @app.post("/api/v1/mapping/maps/import")
+    async def import_map():
+        return {"projectId": "p-imp", "name": "imported"}
+
+    @app.get("/api/v1/mapping/maps/{project_id}/editor")
+    async def editor_doc(project_id: str):
+        return {
+            "projectId": project_id,
+            "name": "草稿2D",
+            "map": {
+                "Header": "umcl-map",
+                "MapRes": 0.05,
+                "MinPose": "0 0",
+                "MaxPose": "1000 1000",
+                "NumPoints": 2,
+                "ObsPoints": [[0, 0], [1000, 1000]],
+            },
+            "map2dFromLocalization": {"txMm": 0, "tyMm": 0, "yawRad": 0},
+        }
+
+    @app.get("/api/v1/mapping/maps/{project_id}/runtime.zip")
+    async def runtime_zip(project_id: str):
+        from fastapi.responses import Response
+        buf = io.BytesIO()
+        proj = {
+            "schemaVersion": 2,
+            "projectId": project_id,
+            "name": "草稿3D",
+            "localization": {"format_version": 13, "map_id": "m-proxy-151", "version": 1, "coordinate_frame": "map"},
+            "representations": [
+                {"role": "navigation-map-2d", "kind": "localization-map-2d", "path": "map_2d.json"},
+                {"role": "localization-map-3d", "kind": "point-cloud", "path": "global.pcd"},
+            ],
+            "map2dFromLocalization": {"txMm": 0.0, "tyMm": 0.0, "yawRad": 0.0},
+        }
+        umcl = {
+            "Header": "umcl-map", "MapRes": 0.05, "MinPose": "0 0", "MaxPose": "1000 0",
+            "NumPoints": 2, "ObsPoints": [[0, 0], [1000, 0]],
+        }
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("project.json", json.dumps(proj))
+            zf.writestr("map_2d.json", json.dumps(umcl))
+            zf.writestr("global.pcd", "VERSION 0.7\nPOINTS 1\nDATA ascii\n0 0 0\n")
+        return Response(content=buf.getvalue(), media_type="application/zip")
 
     @app.websocket("/api/v1/mapping/tasks/{task_id}/live")
     async def live(ws: WebSocket, task_id: str):
@@ -64,10 +113,78 @@ async def main() -> int:
             check("没有现场锁不能开始", denied.status_code == 403 and denied.json().get("error") == "no_site", denied.text[:180])
             revision = await client.post("/api/mapping/maps/parent/revisions", headers=headers, json={})
             check("没有现场锁不能另存地图", revision.status_code == 403 and revision.json().get("error") == "no_site", revision.text[:180])
+            imp_denied = await client.post("/api/mapping/maps/import", headers=headers, content=b"PK\x05\x06" + b"\x00" * 18)
+            check("没有现场锁不能导入地图工程", imp_denied.status_code == 403 and imp_denied.json().get("error") == "no_site", imp_denied.text[:180])
             site = (await client.get("/api/site", headers=headers)).json()
             await client.post("/api/site/unlock", headers=headers, json={"code": site["code"]})
             allowed = await client.post("/api/mapping/tasks", headers=headers, json={})
             check("持有现场锁可以开始", allowed.status_code == 200, allowed.text[:180])
+            imp_ok = await client.post("/api/mapping/maps/import", headers=headers, content=b"PK\x05\x06" + b"\x00" * 18)
+            check("持有现场锁可以导入地图工程", imp_ok.status_code == 200 and imp_ok.json().get("projectId") == "p-imp", imp_ok.text[:180])
+
+            # 验证 2D 草稿发布走 /editor（修复历史 /editor-document 不匹配）以及 3D 运行地图发布走 /runtime.zip
+            from app.hmi.maps import TraverseMapDeployService, VehicleMapService
+            orig_vmaps = core_app.state.vehicle_maps
+            orig_tmaps = core_app.state.traverse_maps
+            with tempfile.TemporaryDirectory(prefix="forkai-proxy-publish-") as tmp_pub:
+                tmp_root = Path(tmp_pub)
+                vdir = tmp_root / "vmaps"
+                vdir.mkdir()
+                tdir = tmp_root / "projects"
+                core_app.state.vehicle_maps = VehicleMapService({"maps": {"jarvisMapDir": str(vdir)}}, data_root=tmp_root / "data")
+                core_app.state.traverse_maps = TraverseMapDeployService({"maps": {"traverseProjectsDir": str(tdir)}})
+                try:
+                    pub2d = await client.post(
+                        "/api/hmi/maps/publish-draft",
+                        headers=headers,
+                        json={"draftId": "d2d", "targetName": "published-2d", "overwrite": True, "activate": False},
+                    )
+                    check(
+                        "2D 草稿发布走 /editor 且生成车端 UMCL 文件",
+                        pub2d.status_code == 200 and pub2d.json().get("name") == "published-2d.json" and (vdir / "published-2d.json").is_file(),
+                        f"status={pub2d.status_code} body={pub2d.text[:180]}",
+                    )
+                    pub3d = await client.post(
+                        "/api/hmi/maps/publish-3d",
+                        headers=headers,
+                        json={"draftId": "d3d", "assetId": "yard-3d-01", "overwrite": True, "activate": True},
+                    )
+                    idx_file = tdir / "map.json"
+                    list3d = await client.get("/api/hmi/maps/3d", headers=headers)
+                    check(
+                        "3D 运行地图发布走 /runtime.zip 并原子更新 projects/map.json",
+                        pub3d.status_code == 200
+                        and (tdir / "yard-3d-01" / "project.json").is_file()
+                        and not (tdir / "yard-3d-01" / "mapping_state.mcap").exists()
+                        and json.loads(idx_file.read_text(encoding="utf-8")) == {"name": "yard-3d-01/project.json"}
+                        and list3d.status_code == 200
+                        and list3d.json().get("selectedName") == "yard-3d-01/project.json",
+                        f"status={pub3d.status_code} body={pub3d.text[:180]}",
+                    )
+                    # 负向门控：覆写已选活跃 3D 图(409)、重名不覆写(409)、无现场锁(403)
+                    pub3d_active_ow = await client.post(
+                        "/api/hmi/maps/publish-3d",
+                        headers=headers,
+                        json={"draftId": "d3d", "assetId": "yard-3d-01", "overwrite": True, "activate": False},
+                    )
+                    code2 = (await client.post("/api/pair/start")).json()["code"]
+                    tok2 = (await client.post("/api/pair/confirm", json={"code": code2})).json()["pairToken"]
+                    pub3d_nosite = await client.post(
+                        "/api/hmi/maps/publish-3d",
+                        headers={"Authorization": f"Bearer {tok2}"},
+                        json={"draftId": "d3d", "assetId": "yard-3d-02", "overwrite": False, "activate": False},
+                    )
+                    check(
+                        "3D 发布门控拦截覆写活跃图(409)与远端无现场锁(403)",
+                        pub3d_active_ow.status_code == 409
+                        and pub3d_active_ow.json().get("error") == "active_map_immutable"
+                        and pub3d_nosite.status_code == 403
+                        and pub3d_nosite.json().get("error") == "no_site",
+                        f"ow={pub3d_active_ow.status_code} nosite={pub3d_nosite.status_code}",
+                    )
+                finally:
+                    core_app.state.vehicle_maps = orig_vmaps
+                    core_app.state.traverse_maps = orig_tmaps
         core_app.state.cfg["mapping"]["baseUrl"] = "http://127.0.0.1:59999"
         async with httpx.AsyncClient(transport=transport, base_url="http://core") as client:
             code = (await client.post("/api/pair/start")).json()["code"]

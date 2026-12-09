@@ -7,7 +7,8 @@
     <p>{{ createdAt }}</p>
     <p v-if="engineVersion">引擎 {{ engineVersion }}</p>
     <button v-if="dimension === '3d'" type="button" @click="emit('edit')">编辑导航图</button>
-    <button v-if="showPublish && dimension !== '3d'" type="button" data-testid="result-publish-map" @click="emit('publish')">发布到车端地图</button>
+    <button v-if="showPublish" type="button" data-testid="result-publish-map" @click="emit('publish')">发布到车端地图</button>
+    <button type="button" data-testid="result-export-runtime" @click="emit('export-runtime')">导出运行图</button>
     <button type="button" @click="emit('export')">导出 ZIP</button>
     <button type="button" @click="emit('home')">返回建图首页</button>
   </div>
@@ -20,7 +21,7 @@ import { editorDocument } from '@/api/mapping'
 import NavigationMap from '@/components/mapping/NavigationMap.vue'
 
 const props = defineProps<{ projectId: string; name: string; createdAt?: string; engineVersion?: string; showPublish?: boolean; dimension?: string }>()
-const emit = defineEmits<{ publish: []; export: []; home: []; edit: [] }>()
+const emit = defineEmits<{ publish: []; export: []; 'export-runtime': []; home: []; edit: [] }>()
 const src = ref('')
 const navigation = ref<Record<string, any> | null>(null)
 

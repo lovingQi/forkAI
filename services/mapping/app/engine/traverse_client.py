@@ -211,7 +211,15 @@ class TraverseClient:
             await self.stub.ExportResult(self.pb2.SessionId(session_id=self.session_id), timeout=None)
             return None
         resp = await self.stub.ExportResult(self.pb2.ExportResultRequest(session_id=self.session_id), timeout=None)
-        return [{"relative_path": item.relative_path, "role": int(item.role), "entry_type": int(item.entry_type)} for item in resp.artifacts]
+        return [{
+            "relative_path": item.relative_path,
+            "role": int(item.role),
+            "entry_type": int(item.entry_type),
+            "size_bytes": int(item.size_bytes),
+            "representation": str(item.representation or ""),
+            "media_type": str(item.media_type or ""),
+            "sha256": str(item.sha256 or ""),
+        } for item in resp.artifacts]
 
     async def align(self, confirm: bool) -> str:
         if self.uses_session_definition:

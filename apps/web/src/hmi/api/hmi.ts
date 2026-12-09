@@ -340,3 +340,44 @@ export async function publishMappingDraft(body: {
     activation?: VehicleMapActivation
   }
 }
+
+export async function publish3dMappingDraft(body: {
+  draftId: string
+  assetId?: string
+  overwrite?: boolean
+  activate?: boolean
+}) {
+  const { data } = await http.post('/hmi/maps/publish-3d', body, { headers: unlockHeader(), timeout: 60000 })
+  return data as {
+    succeed: boolean
+    assetId: string
+    name: string
+    projectId: string
+    projectFile: string
+    indexFile: string
+    relativeEntry: string
+    activated: boolean
+    selectedName: string
+    localization: { format_version: number; map_id: string; version: number; coordinate_frame: string }
+    files: string[]
+  }
+}
+
+export async function listDeployed3dMaps() {
+  const { data } = await http.get('/hmi/maps/3d')
+  return data as {
+    available: boolean
+    dir: string
+    indexFile: string
+    selectedName: string
+    items: Array<{
+      assetId: string
+      name: string
+      projectId: string
+      projectFile: string
+      relativeEntry: string
+      isSelected: boolean
+      updatedAt: number
+    }>
+  }
+}

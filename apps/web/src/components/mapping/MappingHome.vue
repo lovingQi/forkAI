@@ -17,16 +17,37 @@
         <span>{{ item.enabled ? item.group : '页面未完成' }}</span>
       </button>
     </div>
-    <h2>已保存的地图</h2>
+    <div class="list-head">
+      <h2>已保存的地图</h2>
+      <button type="button" data-testid="import-map-zip" @click="triggerImport">导入工程 ZIP</button>
+      <input ref="fileInput" type="file" accept=".zip,application/zip" class="sr-only" @change="onFilePicked" />
+    </div>
     <p v-if="!maps.length" class="empty">还没有地图</p>
     <ul>
       <li v-for="map in maps" :key="map.projectId">
         <span>{{ map.name }}</span>
         <span class="meta">{{ map.dimension === '3d' ? '3D' : '2D' }}</span>
+        <span v-if="map.hasEngineState === false" class="meta">运行图</span>
         <span class="meta">{{ map.createdAt || '' }}</span>
         <button type="button" data-testid="edit-map" @click="emit('edit', map)">编辑</button>
-        <button v-if="showPublish && map.dimension !== '3d'" type="button" data-testid="publish-map" @click="emit('publish', map)">发布到车端</button>
-        <button type="button" @click="emit('export', map)">导出 ZIP</button>
+        <button
+          v-if="showPublish && (map.dimension !== '3d' || map.schemaVersion === 2)"
+          type="button"
+          data-testid="publish-map"
+          @click="emit('publish', map)"
+        >发布到车端</button>
+        <button
+          v-if="map.schemaVersion === 2"
+          type="button"
+          data-testid="export-runtime-map"
+          @click="emit('export-runtime', map)"
+        >导出运行图</button>
+        <button
+          v-if="map.hasEngineState !== false"
+          type="button"
+          data-testid="export-full-map"
+          @click="emit('export', map)"
+        >导出 ZIP</button>
         <button type="button" @click="emit('remove', map)">删除</button>
       </li>
     </ul>
@@ -36,8 +57,22 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 
-const props = defineProps<{ capabilities: any; maps: { projectId: string; name: string; createdAt: string; dimension?: string }[]; showPublish?: boolean }>()
-const emit = defineEmits<{ enter: [payload: { id: string; dimension: '2d' | '3d' }]; edit: [map: any]; publish: [map: any]; export: [map: any]; remove: [map: any] }>()
+const props = defineProps<{ capabilities: any; maps: { projectId: string; name: string; createdAt: string; dimension?: string; schemaVersion?: number; hasEngineState?: boolean }[]; showPublish?: boolean; canWrite?: boolean }>()
+const emit = defineEmits<{ enter: [payload: { id: string; dimension: '2d' | '3d' }]; edit: [map: any]; publish: [map: any]; export: [map: any]; 'export-runtime': [map: any]; import: [file: File]; 'import-denied': []; remove: [map: any] }>()
+const fileInput = ref<HTMLInputElement | null>(null)
+function triggerImport() {
+  if (props.canWrite === false) {
+    emit('import-denied')
+    return
+  }
+  fileInput.value?.click()
+}
+function onFilePicked(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (file) emit('import', file)
+}
 const dimension = ref<'2d' | '3d'>('2d')
 const entries = computed(() => {
   const cap = props.capabilities?.[dimension.value] || {}
@@ -66,9 +101,13 @@ const maps = computed(() => props.maps || [])
 .card:disabled { opacity: 0.4; }
 .card span, .meta, .empty { color: var(--hud-muted, #7f8f84); font-size: 12px; }
 ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
-li { display: flex; gap: 8px; align-items: center; }
+li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 li span:first-child { flex: 1; }
 h2 { font-size: 16px; margin: 24px 0 8px; }
+.list-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 24px 0 8px; }
+.list-head h2 { margin: 0; }
+.list-head button { border: 1px solid var(--hud-line, rgba(182, 255, 59, 0.22)); background: #101712; color: var(--hud-text, #e8f5e1); padding: 6px 12px; }
+.sr-only { display: none; }
 
 /* 车载屏座舱主题适配 */
 </style>
@@ -85,6 +124,7 @@ html[data-hmi-theme] .forkai-mapping-home .tabs {
 }
 html[data-hmi-theme] .forkai-mapping-home .tabs button,
 html[data-hmi-theme] .forkai-mapping-home .card,
+html[data-hmi-theme] .forkai-mapping-home .list-head button,
 html[data-hmi-theme] .forkai-mapping-home li button {
   border: 1px solid var(--hmi-line);
   border-radius: 16px;
@@ -92,6 +132,12 @@ html[data-hmi-theme] .forkai-mapping-home li button {
   color: var(--hmi-text);
   box-shadow: var(--hmi-chamfer), var(--hmi-shadow);
   cursor: pointer;
+}
+html[data-hmi-theme] .forkai-mapping-home .list-head button {
+  min-height: 52px;
+  padding: 0 18px;
+  font-size: 16px;
+  font-weight: 700;
 }
 html[data-hmi-theme] .forkai-mapping-home .tabs button {
   width: 96px;
