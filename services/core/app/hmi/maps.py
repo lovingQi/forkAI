@@ -32,7 +32,19 @@ from ..config import CORE_ROOT
 THUMB_W = 420
 THUMB_H = 260
 THUMB_PAD = 14
-_MAX_MAP_NAME_LEN = 120
+_MAX_MAP_NAME_LEN = 128
+_DIR_LOCKS_GUARD = threading.Lock()
+_DIR_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _dir_lock_for(directory: Path) -> threading.Lock:
+    key = str(directory.resolve(strict=False))
+    with _DIR_LOCKS_GUARD:
+        lock = _DIR_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _DIR_LOCKS[key] = lock
+        return lock
 _MAX_META_CACHE = 256
 _MAX_THUMB_FILES = 200
 _MAX_MAP_JSON_BYTES = 50 * 1024 * 1024
@@ -74,6 +86,17 @@ class VehicleMapError(Exception):
         self.status = status
 
 
+_RESERVED_MAP_FILES = {"map.json", "map_mode.json"}
+_VALID_LOCALIZATION_MODES = {"2d", "3d"}
+
+
+def normalize_localization_mode(raw: Any) -> str:
+    mode = str(raw or "").strip().lower()
+    if mode not in _VALID_LOCALIZATION_MODES:
+        raise VehicleMapError("invalid_localization_mode", "定位模式仅支持 2d 或 3d", 400)
+    return mode
+
+
 def normalize_map_name(raw: str, auto_suffix: bool = False) -> str:
     name = str(raw or "").strip()
     if auto_suffix and name and not name.lower().endswith(".json"):
@@ -84,8 +107,8 @@ def normalize_map_name(raw: str, auto_suffix: bool = False) -> str:
         raise VehicleMapError("invalid_map_name", "地图文件名包含非法字符", 400)
     if "/" in name or "\\" in name or ".." in name or name.startswith("."):
         raise VehicleMapError("invalid_map_name", "地图文件名不允许包含路径或隐藏前缀", 400)
-    if name.lower() == "map.json":
-        raise VehicleMapError("invalid_map_name", "不能使用保留配置文件名 map.json", 400)
+    if name.lower() in _RESERVED_MAP_FILES:
+        raise VehicleMapError("invalid_map_name", f"不能使用保留配置文件名 {name}", 400)
     if not name.lower().endswith(".json"):
         raise VehicleMapError("invalid_map_name", "地图文件必须以 .json 结尾", 400)
     return name
@@ -483,7 +506,7 @@ class VehicleMapService:
         self._thumb_dir = base_data / "hmi_map_thumbs"
         self._backup_dir = base_data / "hmi_map_backups"
         self._meta_cache: dict[str, tuple[int, int, dict[str, Any]]] = {}
-        self._write_lock = threading.Lock()
+        self._write_lock = _dir_lock_for(self._dir)
 
     @property
     def map_dir(self) -> Path:
@@ -504,17 +527,125 @@ class VehicleMapService:
     def _resolve_map_path(self, name: str, *, auto_suffix: bool = False) -> tuple[str, Path]:
         clean = normalize_map_name(name, auto_suffix=auto_suffix)
         root = self._ensure_dir().resolve()
-        target = (root / clean).resolve()
+        raw_target = root / clean
+        if raw_target.is_symlink():
+            raise VehicleMapError("invalid_map_name", "禁止加载符号链接地图文件", 400)
+        target = raw_target.resolve()
         if target.parent != root:
             raise VehicleMapError("invalid_map_name", "地图路径越界", 400)
         return clean, target
 
+    def _inspect_3d_package_dir(self, root: Path, asset_id: str) -> dict[str, Any]:
+        pkg_raw = root / asset_id
+        if pkg_raw.is_symlink() or not pkg_raw.is_dir():
+            raise VehicleMapError("map_not_found", f"3D 地图包不存在：{asset_id}", 404)
+        pkg_dir = pkg_raw.resolve()
+        if pkg_dir.parent != root:
+            raise VehicleMapError("invalid_asset_id", "地图包路径越界", 400)
+        proj_raw = pkg_dir / "project.json"
+        if proj_raw.is_symlink() or not proj_raw.is_file():
+            raise VehicleMapError("map_not_found", f"3D 地图包缺少 project.json：{asset_id}", 404)
+        try:
+            proj = json.loads(proj_raw.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise VehicleMapError("invalid_3d_runtime", f"project.json 解析失败：{exc}", 422) from exc
+        _validate_runtime_3d_project(proj)
+        nav_rep = next(item for item in proj["representations"] if item["role"] == "navigation-map-2d")
+        cloud_rep = next(item for item in proj["representations"] if item["role"] == "localization-map-3d")
+        nav_raw = pkg_dir / nav_rep["path"]
+        cloud_raw = pkg_dir / cloud_rep["path"]
+        if nav_raw.is_symlink() or not nav_raw.is_file():
+            raise VehicleMapError("invalid_3d_runtime", f"3D 地图包缺少 2D 导航地图：{asset_id}", 422)
+        if cloud_raw.is_symlink() or not cloud_raw.is_file():
+            raise VehicleMapError("invalid_3d_runtime", f"3D 地图包缺少 3D 点云文件：{asset_id}", 422)
+        nav_path = nav_raw.resolve()
+        cloud_path = cloud_raw.resolve()
+        if pkg_dir not in nav_path.parents or pkg_dir not in cloud_path.parents:
+            raise VehicleMapError("invalid_3d_runtime", "3D 地图包内部路径越界", 422)
+        return {
+            "id": asset_id,
+            "name": asset_id,
+            "mapEntry": f"{asset_id}/project.json",
+            "dimension": "3d",
+            "format": "schema2-3d",
+            "displayName": str(proj["name"]),
+            "projectId": str(proj["projectId"]),
+            "projectPath": proj_raw.resolve(),
+            "map2dPath": nav_path,
+            "pointcloudPath": cloud_path,
+            "localization": proj["localization"],
+            "pointcloudSizeBytes": cloud_path.stat().st_size,
+        }
+
+    def resolve_map_entry(self, name_or_id: str, *, auto_suffix: bool = False) -> dict[str, Any]:
+        """统一解析 2D 单文件 (*.json) 或 3D 地图包 (<asset-id> 或 <asset-id>/project.json)。"""
+        raw = str(name_or_id or "").strip()
+        if not raw or len(raw) > _MAX_MAP_NAME_LEN or _CTRL_RE.search(raw) or "\\" in raw or ".." in raw:
+            raise VehicleMapError("invalid_map_name", "地图标识无效", 400)
+        root = self._ensure_dir().resolve()
+        if "/" in raw:
+            parts = raw.split("/")
+            if len(parts) != 2 or parts[1] != "project.json":
+                raise VehicleMapError("invalid_map_name", "地图包入口必须为 <asset-id>/project.json", 400)
+            asset_id = normalize_traverse_asset_id(parts[0])
+            return self._inspect_3d_package_dir(root, asset_id)
+
+        # 无斜杠：优先判断是否已存在同名 3D 地图包目录
+        if _ASSET_ID_RE.fullmatch(raw) and raw.lower() not in _RESERVED_MAP_FILES:
+            cand_dir = root / raw
+            if not cand_dir.is_symlink() and cand_dir.is_dir() and (cand_dir / "project.json").is_file():
+                return self._inspect_3d_package_dir(root, raw)
+
+        clean, target = self._resolve_map_path(raw, auto_suffix=auto_suffix)
+        return {
+            "id": clean,
+            "name": clean,
+            "mapEntry": clean,
+            "dimension": "2d",
+            "format": "legacy-2d",
+            "displayName": target.stem,
+            "projectId": "",
+            "projectPath": None,
+            "map2dPath": target,
+            "pointcloudPath": None,
+            "localization": None,
+            "pointcloudSizeBytes": 0,
+        }
+
+    def read_localization_mode(self) -> str:
+        """读取 /usr/local/urobot/params/map/map_mode.json（缺省返回 '2d'）。"""
+        if not self._dir.is_dir():
+            return "2d"
+        mode_path = self._dir / "map_mode.json"
+        if mode_path.is_symlink() or not mode_path.is_file():
+            return "2d"
+        try:
+            raw = json.loads(mode_path.read_text(encoding="utf-8"))
+        except Exception:
+            return "2d"
+        if isinstance(raw, dict) and str(raw.get("mode") or "").strip().lower() == "3d":
+            return "3d"
+        return "2d"
+
+    def write_localization_mode(self, mode: str) -> str:
+        """原子写入 /usr/local/urobot/params/map/map_mode.json。"""
+        clean_mode = normalize_localization_mode(mode)
+        with self._write_lock:
+            root = self._ensure_dir().resolve()
+            _atomic_write_json(root / "map_mode.json", {"mode": clean_mode})
+            dfd = os.open(str(root), os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+            return clean_mode
+
     def read_configured_map(self) -> tuple[str, bool]:
-        """读取 map.json 中的当前配置地图名。返回 (name, config_valid)。"""
+        """读取 map.json 中的当前配置地图入口（*.json 或 <asset-id>/project.json）。"""
         if not self._dir.is_dir():
             return "", False
         cfg_path = self._dir / "map.json"
-        if not cfg_path.is_file():
+        if cfg_path.is_symlink() or not cfg_path.is_file():
             return "", False
         try:
             raw = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -526,12 +657,14 @@ class VehicleMapService:
         return name, bool(name)
 
     def write_configured_map(self, name: str) -> str:
-        """原子更新 map.json 中的 name 字段（保留其他已有字段）。"""
+        """原子更新 map.json 中的 name 字段（保留其他已有字段），支持 2D 单文件与 3D 地图包。"""
         with self._write_lock:
-            clean, target = self._resolve_map_path(name)
-            if not target.is_file():
-                raise VehicleMapError("map_not_found", f"目标地图不存在：{clean}", 404)
-            cfg_path = self._dir / "map.json"
+            entry = self.resolve_map_entry(name)
+            map_entry = entry["mapEntry"]
+            if not entry["map2dPath"].is_file():
+                raise VehicleMapError("map_not_found", f"目标地图不存在：{map_entry}", 404)
+            root = self._ensure_dir().resolve()
+            cfg_path = root / "map.json"
             existing: dict[str, Any] = {}
             if cfg_path.is_file():
                 try:
@@ -540,9 +673,14 @@ class VehicleMapService:
                         existing = loaded
                 except Exception:
                     existing = {}
-            existing["name"] = clean
+            existing["name"] = map_entry
             _atomic_write_json(cfg_path, existing)
-            return clean
+            dfd = os.open(str(root), os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+            return map_entry
 
     def _inspect_file(self, name: str, path: Path) -> dict[str, Any]:
         st = path.stat()
@@ -616,7 +754,17 @@ class VehicleMapService:
             self._meta_cache.pop(oldest, None)
         return info
 
-    def list_maps(self, loaded_name: str = "", vehicle_online: bool = False) -> dict[str, Any]:
+    def list_maps(
+        self,
+        loaded_name: str = "",
+        vehicle_online: bool = False,
+        localization_mode: str | None = None,
+    ) -> dict[str, Any]:
+        loc_mode = (
+            localization_mode.lower()
+            if isinstance(localization_mode, str) and localization_mode.lower() in _VALID_LOCALIZATION_MODES
+            else self.read_localization_mode()
+        )
         if not self._dir.is_dir():
             return {
                 "available": False,
@@ -624,31 +772,72 @@ class VehicleMapService:
                 "dir": str(self._dir),
                 "configuredName": "",
                 "loadedName": loaded_name,
+                "localizationMode": loc_mode,
+                "configuredCompatible": True,
                 "syncState": "unknown",
                 "vehicleOnline": vehicle_online,
                 "items": [],
             }
 
+        root = self._dir.resolve()
         configured_name, _ = self.read_configured_map()
         items: list[dict[str, Any]] = []
+        configured_dimension = ""
         for entry in sorted(self._dir.iterdir(), key=lambda p: p.name.lower()):
-            if not entry.is_file():
-                continue
             fname = entry.name
-            if fname.startswith(".") or not fname.lower().endswith(".json") or fname.lower() == "map.json":
+            if fname.startswith(".") or entry.is_symlink():
                 continue
-            meta = self._inspect_file(fname, entry)
-            mtime_ns = meta.pop("mtimeNs", 0)
-            is_cfg = fname == configured_name
-            is_loaded = bool(loaded_name) and fname == loaded_name
-            meta["isConfigured"] = is_cfg
-            meta["isLoaded"] = is_loaded
-            meta["thumbUrl"] = f"/api/hmi/maps/{quote(fname, safe='')}/thumbnail?v={mtime_ns}"
-            items.append(meta)
+            if entry.is_file():
+                if not fname.lower().endswith(".json") or fname.lower() in _RESERVED_MAP_FILES:
+                    continue
+                meta = self._inspect_file(fname, entry)
+                mtime_ns = meta.pop("mtimeNs", 0)
+                is_cfg = fname == configured_name
+                is_loaded = bool(loaded_name) and fname == loaded_name
+                if is_cfg:
+                    configured_dimension = "2d"
+                meta["id"] = fname
+                meta["mapEntry"] = fname
+                meta["dimension"] = "2d"
+                meta["format"] = "legacy-2d"
+                meta["compatible"] = loc_mode == "2d"
+                meta["isConfigured"] = is_cfg
+                meta["isLoaded"] = is_loaded
+                meta["thumbUrl"] = f"/api/hmi/maps/{quote(fname, safe='')}/thumbnail?v={mtime_ns}"
+                items.append(meta)
+            elif entry.is_dir() and _ASSET_ID_RE.fullmatch(fname) and fname.lower() not in _RESERVED_MAP_FILES:
+                if not (entry / "project.json").is_file():
+                    continue
+                try:
+                    pkg = self._inspect_3d_package_dir(root, fname)
+                except VehicleMapError:
+                    continue
+                meta = self._inspect_file(fname, pkg["map2dPath"])
+                mtime_ns = meta.pop("mtimeNs", 0)
+                map_entry = pkg["mapEntry"]
+                is_cfg = map_entry == configured_name
+                is_loaded = bool(loaded_name) and map_entry == loaded_name
+                if is_cfg:
+                    configured_dimension = "3d"
+                meta["id"] = fname
+                meta["name"] = fname
+                meta["mapEntry"] = map_entry
+                meta["displayName"] = pkg["displayName"]
+                meta["dimension"] = "3d"
+                meta["format"] = "schema2-3d"
+                meta["projectId"] = pkg["projectId"]
+                meta["localization"] = pkg["localization"]
+                meta["pointcloudSizeBytes"] = pkg["pointcloudSizeBytes"]
+                meta["compatible"] = loc_mode == "3d"
+                meta["isConfigured"] = is_cfg
+                meta["isLoaded"] = is_loaded
+                meta["thumbUrl"] = f"/api/hmi/maps/{quote(fname, safe='')}/thumbnail?v={mtime_ns}"
+                items.append(meta)
 
-        # 当前生效地图置顶，其余按更新时间倒序
+        # 当前生效地图置顶，兼容当前模式优先，其余按更新时间倒序
         items.sort(key=lambda m: (
             0 if (m["isConfigured"] or m["isLoaded"]) else 1,
+            0 if m["compatible"] else 1,
             -int(m["updatedAt"]),
             str(m["name"]).lower(),
         ))
@@ -665,21 +854,26 @@ class VehicleMapService:
         else:
             sync_state = "config_only" if configured_name else "unknown"
 
+        configured_compatible = (not configured_name) or (configured_dimension == loc_mode)
         return {
             "available": True,
             "reason": "",
             "dir": str(self._dir),
             "configuredName": configured_name,
             "loadedName": loaded_name,
+            "localizationMode": loc_mode,
+            "configuredCompatible": configured_compatible,
             "syncState": sync_state,
             "vehicleOnline": vehicle_online,
             "items": items,
         }
 
     def read_map_document(self, name: str, loaded_name: str = "") -> dict[str, Any]:
-        clean, path = self._resolve_map_path(name)
+        entry = self.resolve_map_entry(name)
+        path = entry["map2dPath"]
+        map_entry = entry["mapEntry"]
         if not path.is_file():
-            raise VehicleMapError("map_not_found", f"地图不存在：{clean}", 404)
+            raise VehicleMapError("map_not_found", f"地图不存在：{entry['id']}", 404)
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except Exception as exc:
@@ -688,19 +882,24 @@ class VehicleMapService:
         st = path.stat()
         configured_name, _ = self.read_configured_map()
         return {
-            "name": clean,
-            "displayName": path.stem,
+            "id": entry["id"],
+            "name": entry["name"],
+            "mapEntry": map_entry,
+            "dimension": entry["dimension"],
+            "format": entry["format"],
+            "displayName": entry["displayName"],
             "updatedAt": int(st.st_mtime * 1000),
             "sizeBytes": st.st_size,
-            "isConfigured": clean == configured_name,
-            "isLoaded": bool(loaded_name) and clean == loaded_name,
+            "isConfigured": map_entry == configured_name,
+            "isLoaded": bool(loaded_name) and map_entry == loaded_name,
             "data": raw,
         }
 
     def render_thumbnail(self, name: str, theme: str = "dark") -> bytes:
-        clean, path = self._resolve_map_path(name)
+        entry = self.resolve_map_entry(name)
+        path = entry["map2dPath"]
         if not path.is_file():
-            raise VehicleMapError("map_not_found", f"地图不存在：{clean}", 404)
+            raise VehicleMapError("map_not_found", f"地图不存在：{entry['id']}", 404)
         theme_key = "light" if theme == "light" else "dark"
         st = path.stat()
         sig = hashlib.sha256(f"{path}:{st.st_mtime_ns}:{st.st_size}:{theme_key}".encode("utf-8")).hexdigest()[:24]
@@ -743,10 +942,11 @@ class VehicleMapService:
         except OSError:
             pass
 
-    def _backup_existing(self, clean: str, path: Path) -> str:
+    def _backup_existing(self, clean: str, path: Path, subdir_name: str | None = None) -> str:
         if not path.is_file():
             return ""
-        sub = self._backup_dir / path.stem
+        folder = (subdir_name or path.stem).strip() or path.stem
+        sub = self._backup_dir / folder
         sub.mkdir(parents=True, exist_ok=True)
         ts = time.strftime("%Y%m%d_%H%M%S", time.localtime())
         ms = int((time.time() % 1) * 1000)
@@ -780,30 +980,53 @@ class VehicleMapService:
         loaded_name: str = "",
     ) -> dict[str, Any]:
         with self._write_lock:
-            clean, path = self._resolve_map_path(name, auto_suffix=create)
+            if create:
+                clean, path = self._resolve_map_path(name, auto_suffix=True)
+                if path.is_dir():
+                    raise VehicleMapError("map_exists", f"存在同名地图目录：{clean}", 409)
+                entry = {
+                    "id": clean,
+                    "name": clean,
+                    "mapEntry": clean,
+                    "dimension": "2d",
+                    "format": "legacy-2d",
+                    "displayName": path.stem,
+                    "map2dPath": path,
+                }
+            else:
+                entry = self.resolve_map_entry(name, auto_suffix=False)
+                path = entry["map2dPath"]
+
             validated = validate_umcl_data(data)
             existed = path.is_file()
             if not create and not existed:
-                raise VehicleMapError("map_not_found", f"待保存地图不存在：{clean}", 404)
+                raise VehicleMapError("map_not_found", f"待保存地图不存在：{entry['id']}", 404)
             if create and existed and not overwrite:
-                raise VehicleMapError("map_exists", f"地图 {clean} 已存在，请换一个名称或确认覆盖", 409)
+                raise VehicleMapError("map_exists", f"地图 {entry['id']} 已存在，请换一个名称或确认覆盖", 409)
 
-            backup_path = self._backup_existing(clean, path) if existed else ""
+            backup_label = f"{entry['id']}_{path.name}" if entry["dimension"] == "3d" else entry["id"]
+            backup_subdir = entry["id"] if entry["dimension"] == "3d" else path.stem
+            backup_path = self._backup_existing(backup_label, path, subdir_name=backup_subdir) if existed else ""
             _atomic_write_json(path, validated, max_bytes=_MAX_MAP_JSON_BYTES)
             self._meta_cache.pop(str(path), None)
             st = path.stat()
             configured_name, _ = self.read_configured_map()
-            is_active = (clean == configured_name) or (bool(loaded_name) and clean == loaded_name)
+            map_entry = entry["mapEntry"]
+            is_active = (map_entry == configured_name) or (bool(loaded_name) and map_entry == loaded_name)
             return {
                 "succeed": True,
-                "name": clean,
-                "displayName": path.stem,
+                "id": entry["id"],
+                "name": entry["name"],
+                "mapEntry": map_entry,
+                "dimension": entry["dimension"],
+                "format": entry["format"],
+                "displayName": entry["displayName"],
                 "updatedAt": int(st.st_mtime * 1000),
                 "sizeBytes": st.st_size,
                 "backupCreated": bool(backup_path),
                 "isActive": is_active,
-                "isConfigured": clean == configured_name,
-                "isLoaded": bool(loaded_name) and clean == loaded_name,
+                "isConfigured": map_entry == configured_name,
+                "isLoaded": bool(loaded_name) and map_entry == loaded_name,
             }
 
 
@@ -814,10 +1037,24 @@ _MAX_3D_PROJECT_JSON_BYTES = 1024 * 1024
 _MAX_3D_NAV_JSON_BYTES = 128 * 1024 * 1024
 
 
+_RESERVED_ASSET_IDS = {"map.json", "map_mode.json", "mode", "3d", "publish-draft", "publish-3d"}
+
+
 def normalize_traverse_asset_id(raw: str) -> str:
     value = str(raw or "").strip()
-    if not value or not _ASSET_ID_RE.fullmatch(value) or ".." in value or value.lower() == "map.json":
-        raise VehicleMapError("invalid_asset_id", "3D 地图部署编号无效（仅允许字母、数字、._-，长度 1~64）", 400)
+    low = value.lower()
+    if (
+        not value
+        or not _ASSET_ID_RE.fullmatch(value)
+        or ".." in value
+        or low in _RESERVED_ASSET_IDS
+        or low.endswith(".json")
+    ):
+        raise VehicleMapError(
+            "invalid_asset_id",
+            "3D 地图部署编号无效（仅允许字母、数字、._-，长度 1~64，且不能使用保留词或 .json 后缀）",
+            400,
+        )
     return value
 
 
@@ -908,16 +1145,20 @@ def _validate_runtime_3d_project(project: Any) -> dict[str, Any]:
 
 
 class TraverseMapDeployService:
-    """车端 3D 运行地图发布服务（projects/<asset-id>/ + 原子索引 projects/map.json）。
+    """车端 3D 运行地图发布服务（默认写入 jarvisMapDir 下的 <asset-id>/ + 统一 map.json）。
 
     只发布不含 MCAP 的 schema 2 运行地图；不改动 localization.json 或 localization3d.enable。
     """
 
     def __init__(self, cfg: dict[str, Any]):
         maps_cfg = cfg.get("maps") or {}
-        raw_dir = str(maps_cfg.get("traverseProjectsDir") or "/usr/local/urobot/maps/traverse/projects").strip()
+        raw_dir = str(
+            maps_cfg.get("traverseProjectsDir")
+            or maps_cfg.get("jarvisMapDir")
+            or "/usr/local/urobot/params/map"
+        ).strip()
         self._dir = Path(raw_dir)
-        self._write_lock = threading.Lock()
+        self._write_lock = _dir_lock_for(self._dir)
 
     @property
     def projects_dir(self) -> Path:
@@ -945,10 +1186,10 @@ class TraverseMapDeployService:
         items: list[dict[str, Any]] = []
         if self._dir.is_dir():
             for child in sorted(self._dir.iterdir(), key=lambda p: p.name.lower()):
-                if child.name.startswith(".") or not child.is_dir():
+                if child.name.startswith(".") or child.is_symlink() or not child.is_dir():
                     continue
                 proj_path = child / "project.json"
-                if not proj_path.is_file():
+                if proj_path.is_symlink() or not proj_path.is_file():
                     continue
                 try:
                     proj = json.loads(proj_path.read_text(encoding="utf-8"))
@@ -987,8 +1228,12 @@ class TraverseMapDeployService:
                 409,
             )
         if self._dir.is_dir():
-            final_dir = (self._dir.resolve() / clean_id).resolve()
-            if final_dir.parent != self._dir.resolve():
+            root_resolved = self._dir.resolve()
+            raw_final = root_resolved / clean_id
+            if raw_final.is_symlink():
+                raise VehicleMapError("invalid_asset_id", "禁止向符号链接路径发布 3D 运行地图", 400)
+            final_dir = raw_final.resolve()
+            if final_dir.parent != root_resolved:
                 raise VehicleMapError("invalid_asset_id", "部署路径越界", 400)
             if final_dir.exists() and not overwrite:
                 raise VehicleMapError("map_exists", f"3D 运行地图 {clean_id} 已存在，请更换编号或允许覆盖", 409)
@@ -1001,6 +1246,7 @@ class TraverseMapDeployService:
         *,
         overwrite: bool = False,
         activate: bool = False,
+        loaded_name: str = "",
     ) -> dict[str, Any]:
         clean_id = normalize_traverse_asset_id(asset_id)
         if not zip_bytes or len(zip_bytes) > _MAX_3D_RUNTIME_ZIP_BYTES:
@@ -1012,10 +1258,11 @@ class TraverseMapDeployService:
 
         with self._write_lock:
             sel, sel_ok = self.read_selected()
-            if sel_ok and sel == f"{clean_id}/project.json":
+            rel_entry_check = f"{clean_id}/project.json"
+            if (sel_ok and sel == rel_entry_check) or (loaded_name and loaded_name == rel_entry_check):
                 raise VehicleMapError(
                     "active_map_immutable",
-                    f"不能原地覆盖当前已选中的 3D 运行地图 {clean_id}，请使用新编号发布以原子切换",
+                    f"不能原地覆盖当前已选中或车端已加载的 3D 运行地图 {clean_id}，请使用新编号发布以原子切换",
                     409,
                 )
             try:
@@ -1024,7 +1271,10 @@ class TraverseMapDeployService:
                 raise VehicleMapError("deploy_dir_error", f"无法创建 3D 部署目录：{exc}", 503) from exc
 
             root_resolved = self._dir.resolve()
-            final_dir = (root_resolved / clean_id).resolve()
+            raw_final = root_resolved / clean_id
+            if raw_final.is_symlink():
+                raise VehicleMapError("invalid_asset_id", "禁止向符号链接路径发布 3D 运行地图", 400)
+            final_dir = raw_final.resolve()
             if final_dir.parent != root_resolved:
                 raise VehicleMapError("invalid_asset_id", "部署路径越界", 400)
             if final_dir.exists() and not overwrite:
@@ -1116,7 +1366,17 @@ class TraverseMapDeployService:
                 if activate:
                     if not (final_dir / "project.json").is_file():
                         raise VehicleMapError("deploy_failed", "发布目录缺少 project.json，拒绝更新索引", 500)
-                    _atomic_write_json(root_resolved / "map.json", {"name": rel_entry})
+                    idx_path = root_resolved / "map.json"
+                    existing_idx: dict[str, Any] = {}
+                    if idx_path.is_file() and not idx_path.is_symlink():
+                        try:
+                            loaded_idx = json.loads(idx_path.read_text(encoding="utf-8"))
+                            if isinstance(loaded_idx, dict):
+                                existing_idx = loaded_idx
+                        except Exception:
+                            existing_idx = {}
+                    existing_idx["name"] = rel_entry
+                    _atomic_write_json(idx_path, existing_idx)
                     selected_name = rel_entry
                 else:
                     sel, ok = self.read_selected()

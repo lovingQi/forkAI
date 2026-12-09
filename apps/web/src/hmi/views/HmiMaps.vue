@@ -1,8 +1,13 @@
 <template>
   <div class="maps" data-testid="hmi-maps">
-    <!-- 密码锁定门控 -->
+    <!-- 车载屏初始密码锁定门控 -->
     <div v-if="needUnlock" class="lock">
-      <HmiPasswordPad :message="lockMessage" :locked="locked" @submit="unlock" @cancel="router.push('/hmi')" />
+      <HmiPasswordPad
+        :message="lockMessage"
+        :locked="locked"
+        @submit="unlock"
+        @cancel="onCancelUnlock"
+      />
     </div>
 
     <!-- 全屏车端地图编辑器 -->
@@ -10,10 +15,11 @@
       v-else-if="editingDoc"
       mode="vehicle"
       :vehicle-map-name="editingDoc.name"
+      :vehicle-map-dimension="editingDoc.dimension || '2d'"
       :name="editingDoc.displayName"
       :is-active-map="editingDoc.isConfigured || editingDoc.isLoaded"
       :map="editingDoc.data"
-      touch-ui
+      :touch-ui="props.touchUi"
       @saved="onVehicleMapSaved"
       @back="closeVehicleEditor"
     />
@@ -25,22 +31,48 @@
           type="button"
           class="hmi-btn ghost back-btn"
           data-testid="back-to-vehicle-maps"
-          @click="activeTab = 'vehicle'; void refreshVehicleMaps()"
+          @click="openVehicleTab"
         >
-          <HmiIcon name="back" :size="18" />
-          <span>返回车端地图</span>
+          <HmiIcon v-if="props.kioskMode" name="back" :size="18" />
+          <HmiIcon v-else name="map" :size="18" />
+          <span>{{ props.kioskMode ? '返回车端地图' : '车端地图管理' }}</span>
         </button>
         <div class="sub-title">
-          <strong>新建地图与建图草稿</strong>
-          <span>建图完成后可将 2D 草稿发布到车端正式地图，或将 3D 工程以运行地图发布到车端 projects 目录</span>
+          <strong>新建地图与建图工程</strong>
+          <span>2D 发布为车端单文件，3D 发布为 schema 2 运行地图包（统一存放于车端地图目录）</span>
+        </div>
+        <div class="mode-switch" data-testid="loc-mode-switch">
+          <button
+            type="button"
+            class="mode-btn"
+            :class="{ on: localizationMode === '2d' }"
+            data-testid="loc-mode-2d"
+            :disabled="switchingMode"
+            @click="switchLocalizationMode('2d')"
+          >
+            2D 定位
+          </button>
+          <button
+            type="button"
+            class="mode-btn"
+            :class="{ on: localizationMode === '3d' }"
+            data-testid="loc-mode-3d"
+            :disabled="switchingMode"
+            @click="switchLocalizationMode('3d')"
+          >
+            3D 定位
+          </button>
         </div>
       </header>
+      <div v-if="!props.kioskMode && !session.iAmHolder" class="notice-bar warn" data-testid="remote-site-hint">
+        <span>当前未获取现场锁：可查看地图与建图状态；切换定位模式、编辑、切换或发布车端地图前请先点击右上角「现场解锁」。</span>
+      </div>
       <div v-if="banner.text" class="notice-bar" :class="banner.tone" data-testid="mapping-status-banner">
         <span>{{ banner.text }}</span>
         <button type="button" class="banner-close" @click="banner.text = ''">×</button>
       </div>
       <div class="mapping-body">
-        <MappingView touch-ui show-publish @publish="openPublishModal" />
+        <MappingView :touch-ui="props.touchUi" show-publish @publish="openPublishModal" />
       </div>
     </div>
 
@@ -65,6 +97,28 @@
         </div>
 
         <div class="head-actions">
+          <div class="mode-switch" data-testid="loc-mode-switch">
+            <button
+              type="button"
+              class="mode-btn"
+              :class="{ on: localizationMode === '2d' }"
+              data-testid="loc-mode-2d"
+              :disabled="switchingMode"
+              @click="switchLocalizationMode('2d')"
+            >
+              2D 定位
+            </button>
+            <button
+              type="button"
+              class="mode-btn"
+              :class="{ on: localizationMode === '3d' }"
+              data-testid="loc-mode-3d"
+              :disabled="switchingMode"
+              @click="switchLocalizationMode('3d')"
+            >
+              3D 定位
+            </button>
+          </div>
           <button
             type="button"
             class="hmi-btn ghost head-btn"
@@ -78,7 +132,7 @@
             class="hmi-btn ghost head-btn"
             data-testid="refresh-vehicle-maps"
             :disabled="loadingList"
-            @click="refreshVehicleMaps"
+            @click="refreshVehicleMaps()"
           >
             {{ loadingList ? '刷新中...' : '刷新' }}
           </button>
@@ -93,6 +147,22 @@
         </div>
       </header>
 
+      <!-- 远程客户端未获取现场锁提示 -->
+      <div v-if="!props.kioskMode && !session.iAmHolder" class="notice-bar warn" data-testid="remote-site-hint">
+        <span>当前未获取现场锁：可查看全部车端地图；切换定位模式、编辑或设为当前地图前请先点击右上角「现场解锁」。</span>
+      </div>
+
+      <!-- 定位模式与当前 map.json 不匹配提示条 -->
+      <div
+        v-if="configuredName && !configuredCompatible"
+        class="notice-bar warn"
+        data-testid="map-mode-mismatch-banner"
+      >
+        <span>
+          当前为 <strong>{{ localizationMode === '3d' ? '3D' : '2D' }} 定位模式</strong>，但 <strong>map.json（{{ configuredName }}）</strong>与当前模式不匹配，请在下方选择对应的 {{ localizationMode === '3d' ? '3D' : '2D' }} 地图设为当前地图。
+        </span>
+      </div>
+
       <!-- 配置与车端加载不一致提示条 -->
       <div v-if="listResp?.syncState === 'mismatch'" class="notice-bar warn" data-testid="map-mismatch-banner">
         <span>
@@ -101,8 +171,8 @@
         <button
           type="button"
           class="hmi-btn primary sm-btn"
-          :disabled="!!activatingName"
-          @click="handleActivate(configuredName, true)"
+          :disabled="!!activatingName || !configuredCompatible"
+          @click="handleActivate(configuredItemId, true)"
         >
           按配置重载
         </button>
@@ -121,7 +191,7 @@
         <p class="hmi-mono">{{ listResp.dir }}</p>
         <p class="empty-hint">请确认车端路径配置正确，或先在「建图草稿」中进行建图。</p>
         <div class="empty-btns">
-          <button type="button" class="hmi-btn ghost" @click="refreshVehicleMaps">重试读取</button>
+          <button type="button" class="hmi-btn ghost" @click="refreshVehicleMaps()">重试读取</button>
           <button type="button" class="hmi-btn primary" @click="activeTab = 'mapping'">前往建图</button>
         </div>
       </div>
@@ -143,10 +213,12 @@
             :class="{
               selected: selectedName === item.name,
               active: item.isConfigured || item.isLoaded,
-              invalid: !item.valid
+              invalid: !item.valid,
+              incompatible: item.compatible === false
             }"
             data-testid="vehicle-map-card"
             :data-map-name="item.name"
+            :data-map-dimension="item.dimension || '2d'"
             @click="onCardTap(item)"
             @dblclick="openVehicleEditor(item)"
           >
@@ -166,10 +238,18 @@
 
               <!-- 状态角标 -->
               <div class="badge-stack">
+                <span
+                  class="card-badge dim"
+                  :class="item.dimension === '3d' ? 'dim-3d' : 'dim-2d'"
+                  data-testid="map-dimension-tag"
+                >
+                  {{ item.dimension === '3d' ? '3D' : '2D' }}
+                </span>
                 <span v-if="item.isConfigured && item.isLoaded" class="card-badge ok">当前使用</span>
                 <span v-else-if="item.isConfigured && !listResp?.vehicleOnline" class="card-badge ok">当前配置</span>
                 <span v-else-if="item.isConfigured" class="card-badge warn">已配置 · 待重载</span>
                 <span v-else-if="item.isLoaded" class="card-badge info">车端运行中</span>
+                <span v-if="item.compatible === false" class="card-badge muted">模式不匹配</span>
                 <span v-if="!item.valid" class="card-badge danger">格式异常</span>
               </div>
 
@@ -183,11 +263,16 @@
                 <span class="card-size hmi-num">{{ formatDims(item) }}</span>
               </div>
               <div class="card-meta">
-                <span class="hmi-mono">{{ item.name }}</span>
+                <span class="hmi-mono">{{ item.mapEntry || item.name }}</span>
                 <span>点位 {{ item.pointCount }} · 安全区 {{ item.areaCount }}</span>
               </div>
               <div class="card-meta sub">
-                <span>障碍点 {{ formatCount(item.numPoints) }} · 分辨率 {{ item.mapRes }}{{ item.unit }}</span>
+                <span>
+                  障碍点 {{ formatCount(item.numPoints) }} · 分辨率 {{ item.mapRes }}{{ item.unit }}
+                  <template v-if="item.dimension === '3d' && item.pointcloudSizeBytes">
+                    · 点云 {{ formatBytes(item.pointcloudSizeBytes) }}
+                  </template>
+                </span>
                 <span>{{ formatTime(item.updatedAt) }}</span>
               </div>
 
@@ -203,7 +288,7 @@
                     type="button"
                     class="hmi-btn ghost card-btn"
                     data-testid="map-reload-btn"
-                    :disabled="!item.valid || activatingName === item.name"
+                    :disabled="!item.valid || item.compatible === false || activatingName === item.name"
                     @click="handleActivate(item.name, true)"
                   >
                     {{ activatingName === item.name ? '重载中...' : '重载缓存' }}
@@ -214,10 +299,16 @@
                   type="button"
                   class="hmi-btn primary card-btn"
                   data-testid="map-activate-btn"
-                  :disabled="!item.valid || !!activatingName"
+                  :disabled="!item.valid || item.compatible === false || !!activatingName"
                   @click="confirmAndActivate(item)"
                 >
-                  {{ activatingName === item.name ? '切换中...' : '设为当前地图' }}
+                  {{
+                    item.compatible === false
+                      ? '模式不匹配'
+                      : activatingName === item.name
+                        ? '切换中...'
+                        : '设为当前地图'
+                  }}
                 </button>
 
                 <button
@@ -242,10 +333,13 @@
       <div class="modal-card hmi-card" data-testid="publish-draft-modal">
         <h3>{{ publishDraft.dimension === '3d' ? '发布 3D 运行地图到车端' : '发布草稿到车端正式地图' }}</h3>
         <p v-if="publishDraft.dimension === '3d'" class="modal-sub">
-          将 3D 工程「{{ publishDraft.name }}」以不含 MCAP 的 schema 2 运行地图写入车端 projects 目录（不改动定位开关）。
+          将 3D 工程「{{ publishDraft.name }}」以不含 MCAP 的 schema 2 运行地图写入车端地图目录（&lt;asset-id&gt;/）。
         </p>
         <p v-else class="modal-sub">
-          将 2D 建图草稿「{{ publishDraft.name }}」导出为 UMCL 正式地图文件并写入车端目录。
+          将 2D 建图草稿「{{ publishDraft.name }}」导出为 UMCL 正式地图文件并写入车端地图目录。
+        </p>
+        <p v-if="publishModeMismatch" class="modal-err" data-testid="publish-mode-mismatch">
+          当前车端定位模式为 {{ localizationMode === '3d' ? '3D' : '2D' }}，与待发布的 {{ publishDraft.dimension === '3d' ? '3D' : '2D' }} 地图不匹配；请先在顶部切换定位模式后再发布。
         </p>
         <label class="field">
           <span>{{ publishDraft.dimension === '3d' ? '部署资产目录名（字母、数字、._-）' : '目标地图文件名（自动补齐 .json）' }}</span>
@@ -258,7 +352,7 @@
         </label>
         <label class="check-line">
           <input type="checkbox" v-model="publishActivate" />
-          <span>{{ publishDraft.dimension === '3d' ? '发布后原子更新 projects/map.json 选择索引' : '发布后立即设为当前地图并刷新车端缓存' }}</span>
+          <span>{{ publishDraft.dimension === '3d' ? '发布后立即设为当前 3D 地图并更新 map.json' : '发布后立即设为当前地图并刷新车端缓存' }}</span>
         </label>
         <p v-if="publishError" class="modal-err" data-testid="publish-draft-error">{{ publishError }}</p>
         <div class="modal-foot">
@@ -267,13 +361,23 @@
             type="button"
             class="hmi-btn primary"
             data-testid="publish-draft-confirm"
-            :disabled="publishing || !publishTargetName.trim()"
+            :disabled="publishing || publishModeMismatch || !publishTargetName.trim()"
             @click="confirmPublishDraft"
           >
             {{ publishing ? '发布中...' : '确认发布' }}
           </button>
         </div>
       </div>
+    </div>
+
+    <!-- 手机/PC 按需密码解锁浮层（不卸载底下的建图/编辑视图） -->
+    <div v-if="showUnlockPad && !needUnlock" class="lock" data-testid="remote-unlock-overlay">
+      <HmiPasswordPad
+        :message="lockMessage"
+        :locked="locked"
+        @submit="unlock"
+        @cancel="onCancelUnlock"
+      />
     </div>
 
     <!-- 首次触屏引导 -->
@@ -303,10 +407,13 @@ import HmiIcon from '@/hmi/components/HmiIcon.vue'
 import {
   activateVehicleMap,
   fetchVehicleMapThumbnailBlob,
+  getHmiSettings,
   getVehicleMapDocument,
   listVehicleMaps,
   publish3dMappingDraft,
   publishMappingDraft,
+  setVehicleMapMode,
+  type LocalizationMode,
   type VehicleMapDocument,
   type VehicleMapItem,
   type VehicleMapListResponse
@@ -314,21 +421,38 @@ import {
 import { useHmiStore } from '@/hmi/stores/hmi'
 import { useMappingStore } from '@/stores/mapping'
 import { useRobotStore } from '@/stores/robot'
+import { useSessionStore } from '@/stores/session'
+
+const props = withDefaults(
+  defineProps<{
+    initialTab?: 'vehicle' | 'mapping'
+    touchUi?: boolean
+    kioskMode?: boolean
+  }>(),
+  {
+    initialTab: 'vehicle',
+    touchUi: true,
+    kioskMode: true
+  }
+)
 
 const GUIDE_KEY = 'forkai_hmi_map_guide'
 const router = useRouter()
 const hmi = useHmiStore()
 const robot = useRobotStore()
 const mappingStore = useMappingStore()
+const session = useSessionStore()
 
 const lockMessage = ref('')
 const locked = ref(false)
-const guide = ref(localStorage.getItem(GUIDE_KEY) !== '1')
-const needUnlock = computed(() => hmi.settings.hasPassword && !hmi.canEdit)
+const showUnlockPad = ref(false)
+const guide = ref(props.kioskMode && localStorage.getItem(GUIDE_KEY) !== '1')
+const needUnlock = computed(() => props.kioskMode && hmi.settings.hasPassword && !hmi.canEdit)
 
-const activeTab = ref<'vehicle' | 'mapping'>('vehicle')
+const activeTab = ref<'vehicle' | 'mapping'>(props.initialTab)
 const listResp = ref<VehicleMapListResponse | null>(null)
 const loadingList = ref(false)
+const switchingMode = ref(false)
 const selectedName = ref('')
 const activatingName = ref('')
 const openingEditorName = ref('')
@@ -353,6 +477,19 @@ let lastTapAt = 0
 
 const items = computed(() => listResp.value?.items || [])
 const configuredName = computed(() => listResp.value?.configuredName || '')
+const configuredItemId = computed(() => {
+  const hit = items.value.find((i) => i.isConfigured)
+  return hit?.name || configuredName.value
+})
+const localizationMode = computed<LocalizationMode>(() =>
+  listResp.value?.localizationMode === '3d' ? '3d' : '2d'
+)
+const configuredCompatible = computed(() => listResp.value?.configuredCompatible !== false)
+const publishModeMismatch = computed(() => {
+  if (!publishDraft.value) return false
+  const draftDim: LocalizationMode = publishDraft.value.dimension === '3d' ? '3d' : '2d'
+  return draftDim !== localizationMode.value
+})
 const mapDir = computed(() => listResp.value?.dir || '/usr/local/urobot/params/map')
 const draftCount = computed(() => mappingStore.maps?.length || 0)
 const loadedNameDisplay = computed(() => {
@@ -361,12 +498,40 @@ const loadedNameDisplay = computed(() => {
 })
 
 const syncBadge = computed(() => {
+  if (loadingList.value && !listResp.value) return { text: '读取中', tone: 'muted' }
   const st = listResp.value?.syncState
   if (st === 'synced') return { text: '已与车端同步', tone: 'ok' }
   if (st === 'mismatch') return { text: '待重载同步', tone: 'warn' }
   if (st === 'config_only') return { text: '离线仅配置', tone: 'muted' }
+  if (st === 'partial') return { text: '待同步', tone: 'warn' }
+  if (st === 'unknown') return { text: listResp.value?.vehicleOnline ? '未配置地图' : '车端离线', tone: 'muted' }
   return { text: '读取中', tone: 'muted' }
 })
+
+function ensureRemoteWriteReady(actionLabel: string): boolean {
+  if (!props.kioskMode && !session.iAmHolder) {
+    ElMessage.warning(`${actionLabel}需要先点击右上角「现场解锁」`)
+    return false
+  }
+  if (!props.kioskMode && hmi.settings.hasPassword && !hmi.canEdit) {
+    showUnlockPad.value = true
+    return false
+  }
+  return true
+}
+
+function onCancelUnlock() {
+  if (props.kioskMode) {
+    router.push('/hmi')
+  } else {
+    showUnlockPad.value = false
+  }
+}
+
+function openVehicleTab() {
+  activeTab.value = 'vehicle'
+  void refreshVehicleMaps()
+}
 
 function dismiss() {
   localStorage.setItem(GUIDE_KEY, '1')
@@ -378,6 +543,7 @@ async function unlock(password: string) {
     await hmi.verifyPassword(password)
     lockMessage.value = ''
     locked.value = false
+    showUnlockPad.value = false
     void refreshVehicleMaps()
     void mappingStore.refresh().catch(() => {})
   } catch (e: any) {
@@ -407,7 +573,7 @@ function revokeAllThumbs() {
 
 async function loadThumbnails(mapItems: VehicleMapItem[]) {
   const gen = ++thumbLoadGen
-  const theme = hmi.settings.theme === 'light' ? 'light' : 'dark'
+  const theme = props.kioskMode && hmi.settings.theme === 'light' ? 'light' : 'dark'
   const alive = new Set(mapItems.map((i) => i.name))
   for (const existing of Object.keys(thumbUrls)) {
     if (!alive.has(existing)) revokeThumb(existing)
@@ -438,16 +604,18 @@ async function loadThumbnails(mapItems: VehicleMapItem[]) {
   )
 }
 
-async function refreshVehicleMaps() {
+async function refreshVehicleMaps(options: { loadThumbs?: boolean } = {}) {
   if (needUnlock.value) return
   loadingList.value = true
   try {
     const resp = await listVehicleMaps()
     listResp.value = resp
     if (!selectedName.value && resp.items.length) {
-      selectedName.value = resp.configuredName || resp.items[0].name
+      selectedName.value = configuredItemId.value || resp.items[0].name
     }
-    void loadThumbnails(resp.items)
+    if (options.loadThumbs !== false && activeTab.value === 'vehicle') {
+      void loadThumbnails(resp.items)
+    }
   } catch (err: any) {
     banner.tone = 'danger'
     banner.text = err?.response?.data?.message || err?.response?.data?.error || '读取车端地图列表失败'
@@ -469,12 +637,56 @@ function onCardTap(item: VehicleMapItem) {
   lastTapAt = now
 }
 
+async function switchLocalizationMode(nextMode: LocalizationMode) {
+  if (switchingMode.value || nextMode === localizationMode.value) return
+  if (!ensureRemoteWriteReady('切换定位模式')) return
+  const label = nextMode === '3d' ? '3D 定位' : '2D 定位'
+  try {
+    await ElMessageBox.confirm(
+      `确认将本车定位模式切换为「${label}」？请确保与当前车上安装的激光雷达匹配；切换后若当前地图维度不匹配，需手动激活对应的 ${nextMode.toUpperCase()} 地图。`,
+      '切换定位模式',
+      {
+        type: 'warning',
+        confirmButtonText: '确认切换',
+        cancelButtonText: '取消'
+      }
+    )
+  } catch {
+    return
+  }
+  switchingMode.value = true
+  try {
+    const res = await setVehicleMapMode(nextMode)
+    banner.tone = res.configuredCompatible === false ? 'warn' : 'ok'
+    banner.text = res.message || `已切换为 ${label} 模式`
+    if (banner.tone === 'warn') {
+      ElMessage.warning(banner.text)
+    } else {
+      ElMessage.success(banner.text)
+    }
+    await refreshVehicleMaps()
+  } catch (err: any) {
+    const msg = err?.response?.data?.message || err?.response?.data?.error || '切换定位模式失败'
+    banner.tone = 'danger'
+    banner.text = msg
+    ElMessage.error(msg)
+  } finally {
+    switchingMode.value = false
+  }
+}
+
 async function confirmAndActivate(item: VehicleMapItem) {
-  const switching = Boolean(configuredName.value && configuredName.value !== item.name)
+  if (item.compatible === false) {
+    ElMessage.warning('该地图与当前定位模式不匹配，请先切换定位模式')
+    return
+  }
+  if (!ensureRemoteWriteReady('切换当前地图')) return
+  const targetEntry = item.mapEntry || item.name
+  const switching = Boolean(configuredName.value && configuredName.value !== targetEntry)
   if (switching) {
     try {
       await ElMessageBox.confirm(
-        `将把当前地图从「${configuredName.value}」切换为「${item.name}」，并刷新车端地图缓存与全部界面显示。切图后请确认车辆定位。`,
+        `将把当前地图从「${configuredName.value}」切换为「${targetEntry}」，并刷新车端地图缓存与全部界面显示。切图后请确认车辆定位。`,
         '切换当前地图',
         {
           type: 'warning',
@@ -491,16 +703,17 @@ async function confirmAndActivate(item: VehicleMapItem) {
 
 async function handleActivate(name: string, isReload: boolean) {
   if (!name || activatingName.value) return
+  if (!ensureRemoteWriteReady(isReload ? '重载地图' : '切换地图')) return
   activatingName.value = name
   try {
     const res = await activateVehicleMap(name)
-    banner.tone = res.reloaded ? 'ok' : 'warn'
+    banner.tone = res.reloaded && !res.loc3dSwitchPending ? 'ok' : 'warn'
     banner.text =
       res.message ||
       (isReload ? `已重载地图「${name}」` : `已切换当前地图为「${name}」`)
     await refreshVehicleMaps()
     if (res.reloaded) {
-      await robot.refreshMap(name)
+      await robot.refreshMap(res.name || name)
     }
   } catch (err: any) {
     banner.tone = 'danger'
@@ -512,6 +725,7 @@ async function handleActivate(name: string, isReload: boolean) {
 
 async function openVehicleEditor(item: VehicleMapItem) {
   if (!item.valid || openingEditorName.value) return
+  if (!ensureRemoteWriteReady('编辑车端地图')) return
   openingEditorName.value = item.name
   try {
     editingDoc.value = await getVehicleMapDocument(item.name)
@@ -537,6 +751,7 @@ function closeVehicleEditor() {
 }
 
 function openPublishModal(draft: { projectId: string; name: string; dimension?: string }) {
+  if (!ensureRemoteWriteReady('发布到车端地图')) return
   publishDraft.value = draft
   publishError.value = ''
   if (draft.dimension === '3d') {
@@ -549,7 +764,8 @@ function openPublishModal(draft: { projectId: string; name: string; dimension?: 
     const valid =
       /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(cleaned) &&
       !cleaned.includes('..') &&
-      cleaned.toLowerCase() !== 'map.json'
+      cleaned.toLowerCase() !== 'map.json' &&
+      cleaned.toLowerCase() !== 'map_mode.json'
     publishTargetName.value = valid ? cleaned : draft.projectId
   } else {
     const safeBase = draft.name.replace(/[\\/]+/g, '_').replace(/\.json$/i, '').trim() || draft.projectId
@@ -560,6 +776,7 @@ function openPublishModal(draft: { projectId: string; name: string; dimension?: 
 
 async function confirmPublishDraft() {
   if (!publishDraft.value || !publishTargetName.value.trim()) return
+  if (!ensureRemoteWriteReady('发布到车端地图')) return
   publishing.value = true
   publishError.value = ''
   try {
@@ -571,11 +788,31 @@ async function confirmPublishDraft() {
         activate: publishActivate.value
       })
       publishDraft.value = null
-      banner.tone = 'ok'
-      banner.text = res.activated
-        ? `已发布 3D 运行地图「${res.assetId}」并更新选择索引 ${res.relativeEntry}`
-        : `已发布 3D 运行地图「${res.assetId}」到车端 projects 目录`
-      ElMessage.success(banner.text)
+      activeTab.value = 'vehicle'
+      if (publishActivate.value && res.activation?.succeed === false) {
+        banner.tone = 'warn'
+        banner.text = `已发布 3D 地图「${res.assetId}」，但设为当前地图失败：${res.reloadMessage || res.activation.message || '车端拒绝'}`
+      } else if (publishActivate.value && res.activation?.loc3dSwitchPending) {
+        banner.tone = 'warn'
+        banner.text = `已发布 3D 地图「${res.assetId}」并切换 2D 路网与 map.json（3D 定位热切换服务待接入）`
+      } else if (publishActivate.value && res.activation && !res.activation.reloaded) {
+        banner.tone = 'warn'
+        banner.text = `已发布 3D 地图「${res.assetId}」并写入 map.json（车端离线，上线后生效）`
+      } else {
+        banner.tone = 'ok'
+        banner.text = publishActivate.value
+          ? `已发布 3D 地图「${res.assetId}」并设为当前地图`
+          : `已发布 3D 运行地图「${res.assetId}」到车端地图目录`
+      }
+      if (banner.tone === 'warn') {
+        ElMessage.warning(banner.text)
+      } else {
+        ElMessage.success(banner.text)
+      }
+      await refreshVehicleMaps()
+      if (res.activation?.reloaded) {
+        await robot.refreshMap(res.relativeEntry)
+      }
       return
     }
     const res = await publishMappingDraft({
@@ -598,18 +835,28 @@ async function confirmPublishDraft() {
         ? `已发布「${res.name}」并设为当前地图`
         : `已发布「${res.name}」到车端地图目录`
     }
+    if (banner.tone === 'warn') {
+      ElMessage.warning(banner.text)
+    } else {
+      ElMessage.success(banner.text)
+    }
     await refreshVehicleMaps()
     if (res.activation?.reloaded) {
       await robot.refreshMap(res.name)
     }
   } catch (err: any) {
-    const msg = err?.response?.data?.message || err?.response?.data?.error || '发布草稿失败'
+    const msg = err?.response?.data?.message || err?.response?.data?.error || err?.message || '发布草稿失败'
     publishError.value = msg
-    banner.tone = 'danger'
-    banner.text = msg
   } finally {
     publishing.value = false
   }
+}
+
+function formatBytes(n: number): string {
+  if (!n) return '0B'
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)}MB`
+  if (n >= 1024) return `${(n / 1024).toFixed(0)}KB`
+  return `${n}B`
 }
 
 function formatDims(item: VehicleMapItem): string {
@@ -641,13 +888,20 @@ watch(
 watch(
   () => [robot.mapVersion, robot.mapListVersion],
   () => {
-    if (!editingDoc.value && activeTab.value === 'vehicle' && !needUnlock.value) {
-      void refreshVehicleMaps()
+    if (!editingDoc.value && !needUnlock.value) {
+      void refreshVehicleMaps({ loadThumbs: activeTab.value === 'vehicle' })
     }
   }
 )
 
 onMounted(() => {
+  if (!props.kioskMode) {
+    void getHmiSettings()
+      .then((s) => {
+        hmi.settings = { ...hmi.settings, ...s }
+      })
+      .catch(() => {})
+  }
   if (!needUnlock.value) {
     void refreshVehicleMaps()
     void mappingStore.refresh().catch(() => {})
@@ -1177,7 +1431,7 @@ onBeforeUnmount(() => {
   justify-content: center;
   padding: 24px;
   background: var(--hmi-canvas);
-  z-index: 15;
+  z-index: 25;
 }
 
 .guide {
@@ -1236,9 +1490,78 @@ onBeforeUnmount(() => {
   min-width: 200px;
 }
 
+.mode-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--hmi-surface-1);
+  border: 1px solid var(--hmi-line-strong, var(--hmi-line));
+  gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.mode-btn {
+  border: 0;
+  border-radius: 7px;
+  padding: 6px 12px;
+  min-height: 34px;
+  background: transparent;
+  color: var(--hmi-text-2);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mode-btn.on {
+  background: var(--hmi-accent);
+  color: var(--hmi-accent-text, #ffffff);
+}
+
+.mode-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.map-card.incompatible {
+  opacity: 0.62;
+}
+
+.card-badge.dim-2d {
+  background: rgba(14, 165, 233, 0.88);
+  color: #ffffff;
+}
+
+.card-badge.dim-3d {
+  background: rgba(139, 92, 246, 0.92);
+  color: #ffffff;
+}
+
+.card-badge.muted {
+  background: rgba(100, 116, 139, 0.88);
+  color: #ffffff;
+}
+
 @media (max-width: 960px) {
   .card-grid {
     grid-template-columns: 1fr;
+  }
+  .lib-head,
+  .sub-head {
+    flex-wrap: wrap;
+    height: auto;
+    flex-basis: auto;
+    padding: 10px 14px;
+    gap: 10px;
+  }
+  .head-actions {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .mode-switch {
+    margin-left: 0;
   }
 }
 </style>

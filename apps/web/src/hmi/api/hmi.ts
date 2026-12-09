@@ -178,8 +178,18 @@ export async function runAdhoc(flow: Record<string, any>) {
   return data as { succeed: boolean; flowId: string }
 }
 
+export type LocalizationMode = '2d' | '3d'
+
 export interface VehicleMapItem {
+  id?: string
   name: string
+  mapEntry?: string
+  dimension?: LocalizationMode
+  format?: 'legacy-2d' | 'schema2-3d'
+  compatible?: boolean
+  projectId?: string
+  pointcloudSizeBytes?: number
+  localization?: { format_version: number; map_id: string; version: number; coordinate_frame: string } | null
   displayName: string
   sizeBytes: number
   updatedAt: number
@@ -207,13 +217,19 @@ export interface VehicleMapListResponse {
   dir: string
   configuredName: string
   loadedName: string
+  localizationMode?: LocalizationMode
+  configuredCompatible?: boolean
   syncState: 'synced' | 'mismatch' | 'config_only' | 'partial' | 'unknown'
   vehicleOnline: boolean
   items: VehicleMapItem[]
 }
 
 export interface VehicleMapDocument {
+  id?: string
   name: string
+  mapEntry?: string
+  dimension?: LocalizationMode
+  format?: 'legacy-2d' | 'schema2-3d'
   displayName: string
   updatedAt: number
   sizeBytes: number
@@ -224,18 +240,45 @@ export interface VehicleMapDocument {
 
 export interface VehicleMapActivation {
   succeed: boolean
+  id?: string
   name?: string
+  dimension?: LocalizationMode
+  localizationMode?: LocalizationMode
   reloaded: boolean
   vehicleOnline?: boolean
   sameMap?: boolean
   needRelocalizeHint?: boolean
+  loc3dReloaded?: boolean
+  loc3dSwitchPending?: boolean
+  loc3dMessage?: string
   status?: 'reloaded' | 'saved_offline'
   error?: string
   message: string
 }
 
+export interface VehicleMapModeResponse {
+  succeed?: boolean
+  mode: LocalizationMode
+  localizationMode: LocalizationMode
+  configuredName: string
+  loadedName: string
+  configuredCompatible: boolean
+  vehicleOnline: boolean
+  message?: string
+}
+
 export async function listVehicleMaps(): Promise<VehicleMapListResponse> {
   const { data } = await http.get('/hmi/maps')
+  return data
+}
+
+export async function getVehicleMapMode(): Promise<VehicleMapModeResponse> {
+  const { data } = await http.get('/hmi/maps/mode')
+  return data
+}
+
+export async function setVehicleMapMode(mode: LocalizationMode): Promise<VehicleMapModeResponse> {
+  const { data } = await http.put('/hmi/maps/mode', { mode }, { headers: unlockHeader() })
   return data
 }
 
@@ -347,7 +390,7 @@ export async function publish3dMappingDraft(body: {
   overwrite?: boolean
   activate?: boolean
 }) {
-  const { data } = await http.post('/hmi/maps/publish-3d', body, { headers: unlockHeader(), timeout: 60000 })
+  const { data } = await http.post('/hmi/maps/publish-3d', body, { headers: unlockHeader(), timeout: 180000 })
   return data as {
     succeed: boolean
     assetId: string
@@ -360,6 +403,10 @@ export async function publish3dMappingDraft(body: {
     selectedName: string
     localization: { format_version: number; map_id: string; version: number; coordinate_frame: string }
     files: string[]
+    reloaded?: boolean
+    reloadError?: string
+    reloadMessage?: string
+    activation?: VehicleMapActivation
   }
 }
 

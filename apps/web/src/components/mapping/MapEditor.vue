@@ -61,7 +61,7 @@
           按车位打点
         </button>
         <button
-          v-if="mode === 'vehicle'"
+          v-if="mode === 'vehicle' && vehicleMapDimension !== '3d'"
           type="button"
           class="act-btn ghost"
           data-testid="save-as-button"
@@ -598,20 +598,21 @@
     </div>
 
     <!-- 另存为弹窗（车端正式地图模式） -->
-    <div v-if="saveAsModalOpen" class="modal-mask" @click.self="saveAsModalOpen = false">
+    <div v-if="saveAsModalOpen" class="modal-mask" @click.self="saveAsModalOpen = false; saveAsError = ''">
       <div class="modal-card" data-testid="save-as-modal">
         <h3>另存为车端地图</h3>
         <p class="modal-sub">新地图将保存到车端地图目录，原地图不受影响。</p>
         <label class="field">
           <span>新地图名称（自动补齐 .json）</span>
-          <input data-testid="save-as-name" v-model="saveAsName" placeholder="例如 warehouse-v2.json" />
+          <input data-testid="save-as-name" v-model="saveAsName" placeholder="例如 warehouse-v2.json" @input="saveAsError = ''" />
         </label>
         <label class="check-row">
           <input type="checkbox" v-model="saveAsActivate" />
           <span>保存后立即设为当前地图并重载车端</span>
         </label>
+        <p v-if="saveAsError" class="modal-err" data-testid="save-as-error">{{ saveAsError }}</p>
         <div class="modal-foot">
-          <button type="button" class="act-btn ghost" @click="saveAsModalOpen = false">取消</button>
+          <button type="button" class="act-btn ghost" @click="saveAsModalOpen = false; saveAsError = ''">取消</button>
           <button type="button" class="act-btn primary" data-testid="save-as-confirm" @click="confirmSaveAs">
             确认另存为
           </button>
@@ -620,14 +621,15 @@
     </div>
 
     <!-- 保存当前地图后的车端重载提示弹窗 -->
-    <div v-if="reloadPromptOpen" class="modal-mask" @click.self="reloadPromptOpen = false">
+    <div v-if="reloadPromptOpen" class="modal-mask" @click.self="reloadPromptOpen = false; reloadError = ''">
       <div class="modal-card" data-testid="reload-prompt-modal">
         <h3>当前地图已保存</h3>
         <p class="modal-sub">
           「{{ displayTitle }}」是车辆正在使用的地图（已自动备份旧版本）。是否立即刷新车端缓存与全界面地图显示？
         </p>
+        <p v-if="reloadError" class="modal-err" data-testid="reload-prompt-error">{{ reloadError }}</p>
         <div class="modal-foot">
-          <button type="button" class="act-btn ghost" @click="reloadPromptOpen = false">稍后再说</button>
+          <button type="button" class="act-btn ghost" @click="reloadPromptOpen = false; reloadError = ''">稍后再说</button>
           <button
             type="button"
             class="act-btn primary"
@@ -665,6 +667,7 @@ const props = withDefaults(
     mode?: 'draft' | 'vehicle'
     projectId?: string
     vehicleMapName?: string
+    vehicleMapDimension?: '2d' | '3d'
     isActiveMap?: boolean
     name: string
     map: Record<string, any>
@@ -675,6 +678,7 @@ const props = withDefaults(
     mode: 'draft',
     projectId: '',
     vehicleMapName: '',
+    vehicleMapDimension: '2d',
     isActiveMap: false,
     transform: () => ({ txMm: 0, tyMm: 0, yawRad: 0 }),
     touchUi: false
@@ -727,9 +731,11 @@ const markName = ref('')
 const saveAsModalOpen = ref(false)
 const saveAsName = ref('')
 const saveAsActivate = ref(false)
+const saveAsError = ref('')
 
 const reloadPromptOpen = ref(false)
 const reloading = ref(false)
+const reloadError = ref('')
 
 type DraftConn = {
   name: string
@@ -1517,6 +1523,7 @@ function openSaveAs() {
   const stem = (currentVehicleMapName.value || props.vehicleMapName || props.name || 'map').replace(/\.json$/i, '')
   saveAsName.value = `${stem}-copy.json`
   saveAsActivate.value = false
+  saveAsError.value = ''
   saveAsModalOpen.value = true
 }
 
@@ -1562,7 +1569,9 @@ async function confirmSaveAs() {
     })
   } catch (err: any) {
     saveState.value = session.value.dirty ? 'unsaved' : 'saved'
-    message.value = err?.response?.data?.message || err?.response?.data?.error || '另存为失败'
+    const msg = err?.response?.data?.message || err?.response?.data?.error || err?.message || '另存为失败'
+    saveAsError.value = msg
+    message.value = msg
   }
 }
 
@@ -1586,6 +1595,7 @@ async function save(reloadImmediately = false) {
         emit('saved', { projectId: props.projectId, name: res.name, reloaded: !!res.reloaded })
       } else if (res.isActive || currentIsActive.value) {
         message.value = '当前使用地图已保存（已自动备份）'
+        reloadError.value = ''
         reloadPromptOpen.value = true
         emit('saved', { projectId: props.projectId, name: res.name, reloaded: false })
       } else {
@@ -1617,16 +1627,19 @@ async function triggerActiveReload() {
   const targetName = currentVehicleMapName.value || props.vehicleMapName || props.name
   if (!targetName) return
   reloading.value = true
+  reloadError.value = ''
   try {
     const res = await activateVehicleMap(targetName)
     reloadPromptOpen.value = false
     message.value = res.message || '已刷新车端地图缓存'
     if (res.reloaded) {
-      await robot.refreshMap(targetName)
+      await robot.refreshMap(res.name || targetName)
     }
     emit('saved', { projectId: props.projectId, name: targetName, reloaded: !!res.reloaded })
   } catch (err: any) {
-    message.value = err?.response?.data?.message || err?.response?.data?.error || '车端重载失败'
+    const msg = err?.response?.data?.message || err?.response?.data?.error || err?.message || '车端重载失败'
+    reloadError.value = msg
+    message.value = msg
   } finally {
     reloading.value = false
   }
@@ -2525,7 +2538,7 @@ onBeforeUnmount(() => {
 .act-btn.primary {
   background: var(--ed-accent);
   border-color: var(--ed-accent);
-  color: #ffffff;
+  color: var(--hmi-accent-text, #ffffff);
 }
 
 .act-btn.danger-btn {
@@ -2583,7 +2596,7 @@ onBeforeUnmount(() => {
 
 .rail-btn.on {
   background: var(--ed-accent);
-  color: #ffffff;
+  color: var(--hmi-accent-text, #ffffff);
 }
 
 .rail-btn.danger-ghost {
@@ -2784,7 +2797,18 @@ onBeforeUnmount(() => {
 .chip-btn.on {
   background: var(--ed-accent);
   border-color: var(--ed-accent);
-  color: #ffffff;
+  color: var(--hmi-accent-text, #ffffff);
+}
+
+.modal-err {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: var(--ed-danger, #f87171);
+  font-size: 13px;
+  line-height: 1.4;
 }
 
 .scale-hud {

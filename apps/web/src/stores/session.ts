@@ -255,6 +255,9 @@ export const useSessionStore = defineStore('session', {
           void robot.refreshMap(name || undefined)
         }
       }
+      if (msg.type === 'map_mode_changed') {
+        useRobotStore().bumpMapList()
+      }
       if (msg.type === 'watchdog_stop') {
         this.pushLog('看门狗停车')
       }

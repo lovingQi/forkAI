@@ -144,6 +144,22 @@ async def main() -> int:
                         pub2d.status_code == 200 and pub2d.json().get("name") == "published-2d.json" and (vdir / "published-2d.json").is_file(),
                         f"status={pub2d.status_code} body={pub2d.text[:180]}",
                     )
+                    pub3d_mismatch = await client.post(
+                        "/api/hmi/maps/publish-3d",
+                        headers=headers,
+                        json={"draftId": "d3d", "assetId": "yard-3d-01", "overwrite": True, "activate": False},
+                    )
+                    check(
+                        "2D 定位模式下拦截 3D 运行地图发布(409 map_mode_mismatch)",
+                        pub3d_mismatch.status_code == 409 and pub3d_mismatch.json().get("error") == "map_mode_mismatch",
+                        f"status={pub3d_mismatch.status_code} body={pub3d_mismatch.text[:180]}",
+                    )
+                    mode3d = await client.put("/api/hmi/maps/mode", headers=headers, json={"mode": "3d"})
+                    check(
+                        "切换为 3D 定位模式成功",
+                        mode3d.status_code == 200 and mode3d.json().get("mode") == "3d",
+                        f"status={mode3d.status_code} body={mode3d.text[:180]}",
+                    )
                     pub3d = await client.post(
                         "/api/hmi/maps/publish-3d",
                         headers=headers,
@@ -152,7 +168,7 @@ async def main() -> int:
                     idx_file = tdir / "map.json"
                     list3d = await client.get("/api/hmi/maps/3d", headers=headers)
                     check(
-                        "3D 运行地图发布走 /runtime.zip 并原子更新 projects/map.json",
+                        "3D 运行地图发布走 /runtime.zip 并原子更新 map.json",
                         pub3d.status_code == 200
                         and (tdir / "yard-3d-01" / "project.json").is_file()
                         and not (tdir / "yard-3d-01" / "mapping_state.mcap").exists()
@@ -182,7 +198,31 @@ async def main() -> int:
                         and pub3d_nosite.json().get("error") == "no_site",
                         f"ow={pub3d_active_ow.status_code} nosite={pub3d_nosite.status_code}",
                     )
+                    # 统一目录(same_dir=True) + 离线激活兜底：publish-3d 直接写入 vdir 并走 _activate_vehicle_map 落盘 map.json
+                    orig_jarvis_url = core_app.state.jarvis._base
+                    core_app.state.jarvis._base = "http://127.0.0.1:59998"
+                    core_app.state.traverse_maps = TraverseMapDeployService({"maps": {"jarvisMapDir": str(vdir)}})
+                    try:
+                        await client.put("/api/hmi/maps/mode", headers=headers, json={"mode": "3d"})
+                        pub3d_same = await client.post(
+                            "/api/hmi/maps/publish-3d",
+                            headers=headers,
+                            json={"draftId": "d3d", "assetId": "yard-same-dir", "overwrite": True, "activate": True},
+                        )
+                        same_body = pub3d_same.json()
+                        check(
+                            "统一目录(same_dir=True)发布3D并离线激活写入vdir/map.json",
+                            pub3d_same.status_code == 200
+                            and same_body.get("activated") is True
+                            and (vdir / "yard-same-dir" / "project.json").is_file()
+                            and json.loads((vdir / "map.json").read_text(encoding="utf-8")) == {"name": "yard-same-dir/project.json"}
+                            and (same_body.get("activation") or {}).get("status") == "saved_offline",
+                            f"status={pub3d_same.status_code} body={pub3d_same.text[:220]}",
+                        )
+                    finally:
+                        core_app.state.jarvis._base = orig_jarvis_url
                 finally:
+                    await client.put("/api/hmi/maps/mode", headers=headers, json={"mode": "2d"})
                     core_app.state.vehicle_maps = orig_vmaps
                     core_app.state.traverse_maps = orig_tmaps
         core_app.state.cfg["mapping"]["baseUrl"] = "http://127.0.0.1:59999"

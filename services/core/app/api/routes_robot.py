@@ -101,7 +101,7 @@ async def _control_route_nav(request: Request, body: dict):
 async def control(action: str, request: Request, client_id: str = Depends(auth)):
     if action in ("motor", "safe"):
         return JSONResponse(status_code=403, content={"succeed": False, "error": "use_console"})
-    if action == "map":
+    if action in ("map", "map_mode"):
         return JSONResponse(status_code=403, content={"succeed": False, "error": "use_hmi_maps"})
     # drive requires site
     if action == "drive":

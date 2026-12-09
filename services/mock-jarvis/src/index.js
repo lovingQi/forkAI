@@ -23,35 +23,131 @@ let mapData = null
 let activeMapFile = 'umcl-map3.json'
 let activeMapMd5 = ''
 
-function validateMapFileName(name) {
+function readLocalizationMode() {
+  try {
+    const p = path.join(MAP_DIR, 'map_mode.json')
+    if (fs.existsSync(p)) {
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'))
+      if (String(parsed?.mode || '').toLowerCase() === '3d') return '3d'
+    }
+  } catch {
+    /* ignore */
+  }
+  return '2d'
+}
+
+function writeLocalizationMode(mode) {
+  const normalized = String(mode || '').toLowerCase()
+  if (normalized !== '2d' && normalized !== '3d') return false
+  try {
+    const target = path.join(MAP_DIR, 'map_mode.json')
+    const tmp = path.join(MAP_DIR, `.mock_map_mode_${process.pid}_${Date.now()}.json`)
+    fs.writeFileSync(tmp, JSON.stringify({ mode: normalized }, null, 2) + '\n', 'utf8')
+    fs.renameSync(tmp, target)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const RESERVED_ASSET_IDS = new Set(['map.json', 'map_mode.json', 'mode', '3d', 'publish-draft', 'publish-3d'])
+
+function isValidAssetId(id) {
+  const s = String(id || '')
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(s)) return false
+  if (s.includes('..')) return false
+  const low = s.toLowerCase()
+  return !RESERVED_ASSET_IDS.has(low) && !low.endsWith('.json')
+}
+
+function resolveMapEntry(name) {
   const s = String(name || '').trim()
-  if (!s || s.toLowerCase() === 'map.json' || !s.toLowerCase().endsWith('.json')) return ''
-  if (s.includes('/') || s.includes('\\') || s.includes('..') || s.startsWith('.')) return ''
-  return s
+  const low = s.toLowerCase()
+  if (!s || s.length > 128 || s.startsWith('.') || low === 'map.json' || low === 'map_mode.json') {
+    return { ok: false, error: 'invalid_map_name', message: '地图入口名无效' }
+  }
+  if (s.includes('\\') || s.includes('..')) {
+    return { ok: false, error: 'invalid_map_name', message: '地图入口名无效' }
+  }
+  if (!s.includes('/')) {
+    if (!low.endsWith('.json')) {
+      return { ok: false, error: 'invalid_map_name', message: '地图文件名无效' }
+    }
+    const mapPath = path.join(MAP_DIR, s)
+    if (!fs.existsSync(mapPath) || !fs.statSync(mapPath).isFile()) {
+      return { ok: false, error: 'map_not_found', message: '目标地图文件不存在' }
+    }
+    return { ok: true, name: s, isPackage: false, is3dPackage: false, map2dPath: mapPath, projectPath: '' }
+  }
+  const parts = s.split('/')
+  if (parts.length !== 2 || !isValidAssetId(parts[0]) || parts[1] !== 'project.json') {
+    return { ok: false, error: 'invalid_map_name', message: '地图包入口必须为 <asset-id>/project.json' }
+  }
+  const pkgDir = path.join(MAP_DIR, parts[0])
+  const projPath = path.join(pkgDir, 'project.json')
+  if (!fs.existsSync(projPath) || !fs.statSync(projPath).isFile()) {
+    return { ok: false, error: 'map_not_found', message: '目标地图包不存在' }
+  }
+  try {
+    const proj = JSON.parse(fs.readFileSync(projPath, 'utf8'))
+    if (!proj || proj.schemaVersion !== 2 || !Array.isArray(proj.representations)) {
+      return { ok: false, error: 'invalid_map_file', message: '地图包 project.json 必须为有效的 schema 2 格式' }
+    }
+    if (proj.representations.some((r) => r && r.role === 'engine-state')) {
+      return { ok: false, error: 'invalid_map_file', message: '车端运行地图包不允许包含 engine-state' }
+    }
+    const navRep = proj.representations.find((r) => r && r.role === 'navigation-map-2d' && typeof r.path === 'string')
+    const cloudRep = proj.representations.find((r) => r && r.role === 'localization-map-3d' && typeof r.path === 'string')
+    if (!navRep) {
+      return { ok: false, error: 'invalid_map_file', message: '地图包缺少 navigation-map-2d 产物' }
+    }
+    const map2dPath = path.resolve(pkgDir, navRep.path)
+    if (!map2dPath.startsWith(path.resolve(pkgDir) + path.sep) || !fs.existsSync(map2dPath)) {
+      return { ok: false, error: 'invalid_map_file', message: '地图包缺少有效的 2D 导航地图文件' }
+    }
+    let is3dPackage = false
+    if (cloudRep) {
+      const pcdPath = path.resolve(pkgDir, cloudRep.path)
+      const loc = proj.localization
+      if (
+        !pcdPath.startsWith(path.resolve(pkgDir) + path.sep) ||
+        !fs.existsSync(pcdPath) ||
+        !loc ||
+        loc.format_version !== 13 ||
+        loc.coordinate_frame !== 'map' ||
+        typeof loc.map_id !== 'string' ||
+        !loc.map_id.trim() ||
+        !Number.isInteger(loc.version) ||
+        loc.version < 1
+      ) {
+        return { ok: false, error: 'invalid_map_file', message: '3D 地图包缺少点云或 localization 身份' }
+      }
+      is3dPackage = true
+    }
+    return { ok: true, name: s, isPackage: true, is3dPackage, map2dPath, projectPath: projPath }
+  } catch (e) {
+    return { ok: false, error: 'invalid_map_file', message: e.message }
+  }
 }
 
 function loadMapFile(name) {
-  const clean = validateMapFileName(name)
-  if (!clean) return { ok: false, error: 'invalid_map_name', message: '地图文件名无效' }
-  const mapPath = path.join(MAP_DIR, clean)
-  if (!fs.existsSync(mapPath)) {
-    return { ok: false, error: 'map_not_found', message: '目标地图文件不存在' }
-  }
+  const entry = resolveMapEntry(name)
+  if (!entry.ok) return entry
   try {
-    const raw = fs.readFileSync(mapPath, 'utf8')
+    const raw = fs.readFileSync(entry.map2dPath, 'utf8')
     const parsed = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object' || !parsed.Header || parsed.MapRes === undefined) {
       return { ok: false, error: 'invalid_map_file', message: '目标地图文件损坏或缺少必需字段' }
     }
     const md5 = crypto.createHash('md5').update(raw).digest('hex')
-    const changed = activeMapFile !== clean || activeMapMd5 !== md5
+    const changed = activeMapFile !== entry.name || activeMapMd5 !== md5
     mapData = parsed
-    activeMapFile = clean
+    activeMapFile = entry.name
     activeMapMd5 = md5
-    console.log(`【mock车】已加载地图 ${mapPath} Header=${mapData?.Header || ''} changed=${changed}`)
-    return { ok: true, name: clean, changed }
+    console.log(`【mock车】已加载地图 ${entry.map2dPath} Header=${mapData?.Header || ''} changed=${changed}`)
+    return { ok: true, name: entry.name, changed, isPackage: entry.isPackage, is3dPackage: entry.is3dPackage }
   } catch (e) {
-    console.error(`【mock车】地图加载失败 ${mapPath}: ${e.message}`)
+    console.error(`【mock车】地图加载失败 ${entry.map2dPath}: ${e.message}`)
     return { ok: false, error: 'invalid_map_file', message: e.message }
   }
 }
@@ -77,8 +173,8 @@ function loadInitialMapData() {
     const cfgPath = path.join(MAP_DIR, 'map.json')
     if (fs.existsSync(cfgPath)) {
       const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
-      const clean = validateMapFileName(cfg?.name)
-      if (clean && fs.existsSync(path.join(MAP_DIR, clean))) target = clean
+      const entry = resolveMapEntry(cfg?.name)
+      if (entry.ok) target = entry.name
     }
   } catch {
     /* ignore */
@@ -207,6 +303,7 @@ const state = {
   mode: 'Idle',
   substatus: 'Idle',
   map_name: activeMapFile || 'umcl-map3.json',
+  localization_mode: readLocalizationMode(),
   score: 0.98,
   battery: 87,
   charing: false,
@@ -848,6 +945,7 @@ function lowPayload() {
     mode: state.mode,
     status: `${state.mode},${state.substatus}`, // 真车: status="mode,status"（JWebService.cpp:154）
     map_name: state.map_name,
+    localization_mode: state.localization_mode,
     score: state.score,
     battery: state.battery,
     charing: state.charing,
@@ -1028,14 +1126,22 @@ function handleControl(action, payload) {
       break
     case 'map': {
       const target = String(p.name || '').trim()
-      if (!validateMapFileName(target)) {
-        return { succeed: false, error: 'invalid_map_name', message: '地图文件名无效', map_name: state.map_name }
-      }
       if (isMoving()) {
         return { succeed: false, error: 'robot_moving', message: '车辆运动中，禁止切换或重载地图', map_name: state.map_name }
       }
       if (currentRoutes.routes && currentRoutes.routes !== 'TEMP_DEFAULT') {
         return { succeed: false, error: 'route_busy', message: '车端路线执行中，禁止切换或重载地图', map_name: state.map_name }
+      }
+      const entry = resolveMapEntry(target)
+      if (!entry.ok) {
+        return { succeed: false, error: entry.error, message: entry.message, map_name: state.map_name }
+      }
+      const locMode = state.localization_mode || '2d'
+      if (locMode === '2d' && entry.is3dPackage) {
+        return { succeed: false, error: 'map_mode_mismatch', message: '当前为 2D 定位模式，禁止切换到 3D 地图包', map_name: state.map_name }
+      }
+      if (locMode === '3d' && !entry.is3dPackage) {
+        return { succeed: false, error: 'map_mode_mismatch', message: '当前为 3D 定位模式，禁止切换到 2D 地图', map_name: state.map_name }
       }
       const prevName = state.map_name
       const loaded = loadMapFile(target)
@@ -1061,12 +1167,43 @@ function handleControl(action, payload) {
       } catch {
         /* ignore if map dir is read-only */
       }
+      const switched = prevName !== loaded.name
+      const loc3dSwitchPending = locMode === '3d' && switched
       return {
         succeed: true,
         map_name: state.map_name,
+        localization_mode: locMode,
         reloaded: true,
         changed: loaded.changed,
-        need_relocalize: prevName !== loaded.name
+        need_relocalize: switched,
+        loc3d_reloaded: false,
+        loc3d_switch_pending: loc3dSwitchPending,
+        ...(loc3dSwitchPending ? { loc3d_message: '已切换 map.json 与 2D 路网，3D 定位热切换服务待接入' } : {})
+      }
+    }
+    case 'map_mode': {
+      const normalized = String(p.mode || '').trim().toLowerCase()
+      if (normalized !== '2d' && normalized !== '3d') {
+        return { succeed: false, error: 'invalid_localization_mode', message: '定位模式仅支持 2d 或 3d', map_name: state.map_name }
+      }
+      if (isMoving()) {
+        return { succeed: false, error: 'robot_moving', message: '车辆运动中，禁止切换定位模式', map_name: state.map_name }
+      }
+      if (currentRoutes.routes && currentRoutes.routes !== 'TEMP_DEFAULT') {
+        return { succeed: false, error: 'route_busy', message: '车端路线执行中，禁止切换定位模式', map_name: state.map_name }
+      }
+      if (!writeLocalizationMode(normalized)) {
+        return { succeed: false, error: 'write_failed', message: '写入 map_mode.json 失败', map_name: state.map_name }
+      }
+      state.localization_mode = normalized
+      const curEntry = resolveMapEntry(state.map_name)
+      const mapCompatible = curEntry.ok && (normalized === '3d' ? curEntry.is3dPackage : !curEntry.is3dPackage)
+      return {
+        succeed: true,
+        mode: normalized,
+        localization_mode: normalized,
+        map_name: state.map_name,
+        map_compatible: mapCompatible
       }
     }
     case 'localize': {

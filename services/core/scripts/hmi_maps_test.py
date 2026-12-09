@@ -276,6 +276,99 @@ def run_unit_tests() -> None:
                 pass
         check("U15.3D部署拦截覆盖冲突、含MCAP、schema1、多余文件与非法ID", rejects_ok)
 
+        # 统一目录验证：同一个 jarvisMapDir 下共存 2D *.json + 3D <asset-id>/project.json + map_mode.json
+        u_root = Path(tmp) / "unified_maps"
+        u_root.mkdir(parents=True, exist_ok=True)
+        (u_root / "alpha.json").write_text(json.dumps(_sample_umcl("a")), encoding="utf-8")
+        (u_root / "map.json").write_text(json.dumps({"name": "alpha.json"}), encoding="utf-8")
+        u_cfg = {"maps": {"jarvisMapDir": str(u_root), "backupKeep": 3}}
+        u_vsvc = VehicleMapService(u_cfg, data_root=Path(tmp) / "core_data_u")
+        u_tsvc = TraverseMapDeployService(u_cfg)
+        check(
+            "U17.未显式配置traverseProjectsDir时默认与jarvisMapDir共享同一目录",
+            u_tsvc.projects_dir.resolve() == u_vsvc.map_dir.resolve(),
+        )
+        check("U18.map_mode.json缺失时默认2d且写入后不出现在地图列表", u_vsvc.read_localization_mode() == "2d")
+        u_vsvc.write_localization_mode("3d")
+        u_tsvc.deploy_runtime_zip("yard-unified-3d", _make_runtime_zip(), overwrite=False, activate=False)
+        u_listed = u_vsvc.list_maps(loaded_name="alpha.json", vehicle_online=True)
+        u_by_id = {it["name"]: it for it in u_listed["items"]}
+        check(
+            "U19.统一列表同时返回2D与3D地图并正确标记维度、兼容性与排除map_mode.json",
+            u_listed["localizationMode"] == "3d"
+            and "map_mode.json" not in u_by_id
+            and "alpha.json" in u_by_id
+            and "yard-unified-3d" in u_by_id
+            and u_by_id["alpha.json"]["dimension"] == "2d"
+            and u_by_id["alpha.json"]["compatible"] is False
+            and u_by_id["yard-unified-3d"]["dimension"] == "3d"
+            and u_by_id["yard-unified-3d"]["compatible"] is True
+            and u_by_id["yard-unified-3d"]["mapEntry"] == "yard-unified-3d/project.json"
+            and u_listed["configuredCompatible"] is False,
+            f"listed={[(i['name'], i['dimension'], i['compatible']) for i in u_listed['items']]}",
+        )
+        # 3D 缩略图 + 原地编辑 map_2d.json（不动 global.pcd 与 project.json）
+        png3d = u_vsvc.render_thumbnail("yard-unified-3d", theme="dark")
+        doc3d = u_vsvc.read_map_document("yard-unified-3d")
+        orig_pcd = (u_root / "yard-unified-3d" / "global.pcd").read_bytes()
+        orig_proj = (u_root / "yard-unified-3d" / "project.json").read_text(encoding="utf-8")
+        edited3d = json.loads(json.dumps(doc3d["data"]))
+        edited3d.setdefault("Objs", {}).setdefault("PathPoint", []).append({"name": "p3d", "pose": "500 500 0"})
+        saved3d = u_vsvc.save_map("yard-unified-3d", edited3d, create=False, overwrite=True)
+        doc3d_after = u_vsvc.read_map_document("yard-unified-3d")
+        pp3d = [p["name"] for p in doc3d_after["data"]["Objs"]["PathPoint"]]
+        check(
+            "U20.3D地图缩略图与原地编辑map_2d.json不破坏global.pcd和project.json",
+            png3d.startswith(b"\x89PNG")
+            and saved3d["dimension"] == "3d"
+            and saved3d["mapEntry"] == "yard-unified-3d/project.json"
+            and "p3d" in pp3d
+            and (u_root / "yard-unified-3d" / "global.pcd").read_bytes() == orig_pcd
+            and (u_root / "yard-unified-3d" / "project.json").read_text(encoding="utf-8") == orig_proj,
+        )
+
+        # U21: 共享写锁 + 同级 symlink 禁止绕过 active_map_immutable
+        check("U21a.同目录VehicleMapService与TraverseMapDeployService共享同一把写锁", u_vsvc._write_lock is u_tsvc._write_lock)
+        u_tsvc.deploy_runtime_zip("yard-active-3d", _make_runtime_zip(), overwrite=False, activate=True)
+        sym = u_root / "alias-3d"
+        sym.symlink_to(u_root / "yard-active-3d")
+        sym_blocked = False
+        try:
+            u_tsvc.deploy_runtime_zip("alias-3d", _make_runtime_zip(), overwrite=True, activate=False)
+        except VehicleMapError as exc:
+            sym_blocked = exc.code == "invalid_asset_id" and exc.status == 400
+        check(
+            "U21b.同级symlink被拒绝且真实活跃3D目录完好",
+            sym_blocked and (u_root / "yard-active-3d" / "project.json").is_file(),
+        )
+        sym.unlink()
+
+        # U22: 保留词与 .json 后缀 assetId 拦截
+        reserved_blocked = True
+        for bad_id in ("mode", "3d", "publish-draft", "publish-3d", "map_mode.json", "yard.json"):
+            try:
+                u_tsvc.preflight_deploy(bad_id, overwrite=True)
+                reserved_blocked = False
+            except VehicleMapError as exc:
+                if exc.code != "invalid_asset_id":
+                    reserved_blocked = False
+        check("U22.3D部署拦截保留路由名与.json后缀assetId", reserved_blocked)
+
+        # U23: 多张 3D 地图原地编辑备份互相隔离，不共享 map_2d 目录
+        u_vsvc.save_map("yard-unified-3d", edited3d, create=False, overwrite=True)
+        u_vsvc.save_map("yard-active-3d", edited3d, create=False, overwrite=True)
+        bdir_a = (Path(tmp) / "core_data_u" / "hmi_map_backups" / "yard-unified-3d")
+        bdir_b = (Path(tmp) / "core_data_u" / "hmi_map_backups" / "yard-active-3d")
+        bdir_shared = (Path(tmp) / "core_data_u" / "hmi_map_backups" / "map_2d")
+        check(
+            "U23.多张3D地图原地编辑备份按assetId独立分目录不串扰",
+            bdir_a.is_dir()
+            and len(list(bdir_a.glob("*.json"))) >= 1
+            and bdir_b.is_dir()
+            and len(list(bdir_b.glob("*.json"))) >= 1
+            and not bdir_shared.exists(),
+        )
+
 
 async def run_live_tests() -> None:
     async with httpx.AsyncClient(timeout=20) as c:
@@ -328,17 +421,25 @@ async def run_live_tests() -> None:
         check("L3.正式地图不开放删除端点", del_res.status_code in (404, 405), f"status={del_res.status_code}")
 
         bypass_res = await c.post(f"{BASE}/api/control/map", headers=h, json={"name": "zone-b.json"})
+        bypass_mode_res = await c.post(f"{BASE}/api/control/map_mode", headers=h, json={"mode": "3d"})
         check(
-            "L3b.封堵/api/control/map直通旁路",
-            bypass_res.status_code == 403 and bypass_res.json().get("error") == "use_hmi_maps",
-            f"status={bypass_res.status_code} body={bypass_res.text}",
+            "L3b.封堵/api/control/map与/api/control/map_mode直通旁路",
+            bypass_res.status_code == 403
+            and bypass_res.json().get("error") == "use_hmi_maps"
+            and bypass_mode_res.status_code == 403
+            and bypass_mode_res.json().get("error") == "use_hmi_maps",
+            f"map={bypass_res.status_code}/{bypass_res.text} mode={bypass_mode_res.status_code}/{bypass_mode_res.text}",
         )
 
         nosite_res = await c.post(f"{BASE}/api/hmi/maps/zone-b.json/activate", headers=remote_h)
+        nosite_mode = await c.put(f"{BASE}/api/hmi/maps/mode", headers=remote_h, json={"mode": "3d"})
         check(
-            "L3c.远端无现场锁禁止切图",
-            nosite_res.status_code == 403 and nosite_res.json().get("error") == "no_site",
-            f"status={nosite_res.status_code} body={nosite_res.text}",
+            "L3c.远端无现场锁禁止切图与切换定位模式",
+            nosite_res.status_code == 403
+            and nosite_res.json().get("error") == "no_site"
+            and nosite_mode.status_code == 403
+            and nosite_mode.json().get("error") == "no_site",
+            f"map={nosite_res.status_code}/{nosite_res.text} mode={nosite_mode.status_code}/{nosite_mode.text}",
         )
 
         trav_res = await c.post(
@@ -447,10 +548,34 @@ async def run_live_tests() -> None:
             # 还原 zone-b.json 与静止态
             await c.post(f"{MOCK}/api/debug/state", json={"mode": "Idle", "substatus": "Idle", "vel": [0, 0, 0]})
             await c.put(f"{BASE}/api/hmi/maps/zone-b.json", headers=h, json={"data": orig_doc, "reload": True})
+
+            # L8: 定位模式切换接口 GET/PUT /api/hmi/maps/mode + 运动中拦截 + 跨模式切图拦截(409 map_mode_mismatch)
+            await c.post(f"{MOCK}/api/debug/state", json={"mode": "ModeGoto", "vel": [200, 0, 0]})
+            mode_moving = await c.put(f"{BASE}/api/hmi/maps/mode", headers=h, json={"mode": "3d"})
+            await c.post(f"{MOCK}/api/debug/state", json={"mode": "Idle", "substatus": "Idle", "vel": [0, 0, 0]})
+            m0 = (await c.get(f"{BASE}/api/hmi/maps/mode", headers=h)).json()
+            m3_res = await c.put(f"{BASE}/api/hmi/maps/mode", headers=h, json={"mode": "3d"})
+            m3_body = m3_res.json()
+            mismatch_act = await c.post(f"{BASE}/api/hmi/maps/zone-b.json/activate", headers=h)
+            m2_res = await c.put(f"{BASE}/api/hmi/maps/mode", headers=h, json={"mode": "2d"})
+            check(
+                "L8.定位模式2D/3D切换生效、拦截运动中切模式与跨模式切图(409)",
+                mode_moving.status_code == 409
+                and mode_moving.json().get("error") == "robot_moving"
+                and m0.get("mode") == "2d"
+                and m3_res.status_code == 200
+                and m3_body.get("mode") == "3d"
+                and mismatch_act.status_code == 409
+                and mismatch_act.json().get("error") == "map_mode_mismatch"
+                and m2_res.status_code == 200
+                and m2_res.json().get("mode") == "2d",
+                f"moving={mode_moving.status_code} m0={m0} m3={m3_body} mismatch={mismatch_act.status_code}/{mismatch_act.text}",
+            )
         finally:
             await c.post(f"{MOCK}/api/control/stop", json={})
             await c.post(f"{MOCK}/api/control/idle", json={})
             await c.post(f"{MOCK}/api/debug/state", json={"mode": "Idle", "substatus": "Idle", "vel": [0, 0, 0]})
+            await c.put(f"{BASE}/api/hmi/maps/mode", headers=h, json={"mode": "2d"})
             await c.post(f"{BASE}/api/hmi/maps/{orig_active}/activate", headers=h)
             # 清理临时测试目录中 L7 生成的 save-as-busy-test.json，避免污染后续 E2E 卡片数
             map_dir_str = str(listed.get("dir") or "")
