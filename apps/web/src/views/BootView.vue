@@ -6,6 +6,7 @@
       <div class="line">{{ lines.core }}</div>
       <div class="line">{{ lines.jarvis }}</div>
       <div class="line">{{ lines.ros }}</div>
+      <p v-if="waiting" class="wait">{{ waiting }}</p>
       <p v-if="error" class="fail">{{ error }}</p>
       <el-button v-if="error" @click="run">重试</el-button>
     </div>
@@ -13,13 +14,15 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { getSelfCheck } from '@/api/console'
 import BootIntro from '@/components/boot/BootIntro.vue'
 import { useConsoleStore } from '@/stores/console'
 import { useRobotStore } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
+
+const RETRY_INTERVAL_MS = 2000
 
 const router = useRouter()
 const consoleStore = useConsoleStore()
@@ -30,11 +33,37 @@ const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').match
 const phase = ref<'intro' | 'check'>(reduceMotion ? 'check' : 'intro')
 const cardEl = ref<HTMLElement | null>(null)
 const error = ref('')
+const waiting = ref('')
 const lines = reactive({
   core: '[ .. ] core',
   jarvis: '[ .. ] jarvis',
   ros: '[ .. ] rosbridge'
 })
+
+let retryTimer: number | null = null
+let enterTimer: number | null = null
+let inFlight = false
+let disposed = false
+
+function clearTimers() {
+  if (retryTimer !== null) {
+    window.clearTimeout(retryTimer)
+    retryTimer = null
+  }
+  if (enterTimer !== null) {
+    window.clearTimeout(enterTimer)
+    enterTimer = null
+  }
+}
+
+function scheduleRetry() {
+  if (disposed) return
+  clearTimers()
+  retryTimer = window.setTimeout(() => {
+    retryTimer = null
+    void run()
+  }, RETRY_INTERVAL_MS)
+}
 
 function stripAuthQuery() {
   const url = new URL(window.location.href)
@@ -68,44 +97,74 @@ async function enter() {
 }
 
 async function run() {
+  if (inFlight || disposed) return
+  inFlight = true
+  clearTimers()
   error.value = ''
+
   const urlKiosk = params.get('kiosk') || ''
   const storedKiosk = consoleStore.isKiosk ? consoleStore.kioskToken : ''
   const kiosk = urlKiosk || storedKiosk
   const join = params.get('join')
+
   try {
-    if (kiosk) {
-      const same = consoleStore.isKiosk && consoleStore.kioskToken === kiosk && session.paired
-      if (!same) await session.pairAsLocal(kiosk)
-      consoleStore.setKiosk(kiosk)
-    } else if (join && !session.paired) {
-      await session.pairByJoin(join)
-    }
-  } catch (e: any) {
-    error.value = e?.response?.data?.error === 'invalid_kiosk' ? '车载屏口令无效' : '接入失败'
-    if (kiosk) consoleStore.clearKiosk()
-    return
-  }
-  try {
-    const check = await getSelfCheck()
-    consoleStore.selfcheck = check
-    lines.core = check.core.ok ? '[ OK ] core' : '[FAIL] core'
-    lines.jarvis = check.jarvis.ok
-      ? `[ OK ] jarvis ${check.jarvis.latencyMs ?? 0}ms`
-      : `[FAIL] jarvis ${check.jarvis.error || ''}`
-    lines.ros = `[ -- ] rosbridge ${check.rosbridge.detail || '二期接入'}`
-    if (!check.ok) {
-      error.value = '自检未通过'
+    try {
+      if (kiosk) {
+        const same = consoleStore.isKiosk && consoleStore.kioskToken === kiosk && session.paired
+        if (!same) await session.pairAsLocal(kiosk)
+        consoleStore.setKiosk(kiosk)
+      } else if (join && !session.paired) {
+        await session.pairByJoin(join)
+      }
+    } catch (e: any) {
+      const status = e?.response?.status
+      const errCode = e?.response?.data?.error
+      if (errCode === 'invalid_kiosk') {
+        waiting.value = ''
+        error.value = '车载屏口令无效'
+        if (kiosk) consoleStore.clearKiosk()
+        return
+      }
+      if (status && status >= 400 && status < 500) {
+        waiting.value = ''
+        error.value = '接入失败'
+        return
+      }
+      lines.core = '[WAIT] core 等待启动...'
+      waiting.value = '等待启动...'
+      scheduleRetry()
       return
     }
-  } catch {
-    lines.core = '[FAIL] core'
-    error.value = '自检未通过'
-    return
+
+    try {
+      const check = await getSelfCheck()
+      consoleStore.selfcheck = check
+      lines.core = check.core.ok ? '[ OK ] core' : '[WAIT] core 等待启动...'
+      lines.jarvis = check.jarvis.ok
+        ? `[ OK ] jarvis ${check.jarvis.latencyMs ?? 0}ms`
+        : '[WAIT] jarvis 等待启动...'
+      lines.ros = `[ -- ] rosbridge ${check.rosbridge.detail || '二期接入'}`
+      if (!check.ok) {
+        waiting.value = '等待启动...'
+        scheduleRetry()
+        return
+      }
+    } catch {
+      lines.core = '[WAIT] core 等待启动...'
+      lines.jarvis = '[ .. ] jarvis'
+      waiting.value = '等待启动...'
+      scheduleRetry()
+      return
+    }
+
+    waiting.value = ''
+    enterTimer = window.setTimeout(() => {
+      enterTimer = null
+      if (!disposed) void enter()
+    }, 700)
+  } finally {
+    inFlight = false
   }
-  window.setTimeout(() => {
-    void enter()
-  }, 700)
 }
 
 function beginCheck() {
@@ -117,6 +176,11 @@ function beginCheck() {
 
 onMounted(() => {
   if (phase.value === 'check') void run()
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  clearTimers()
 })
 </script>
 
@@ -146,6 +210,10 @@ onMounted(() => {
 }
 .line {
   margin: 6px 0;
+}
+.wait {
+  margin-top: 14px;
+  color: var(--hud-accent, #b6ff3b);
 }
 .fail {
   color: var(--hud-danger, #ff4d4f);
