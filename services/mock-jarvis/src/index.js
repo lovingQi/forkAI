@@ -51,6 +51,7 @@ function writeLocalizationMode(mode) {
 }
 
 const RESERVED_ASSET_IDS = new Set(['map.json', 'map_mode.json', 'mode', '3d', 'publish-draft', 'publish-3d'])
+const COMPAT_3D_MAP_PREFIX = '__3d_map_2d__'
 
 function isValidAssetId(id) {
   const s = String(id || '')
@@ -63,7 +64,7 @@ function isValidAssetId(id) {
 function resolveMapEntry(name) {
   const s = String(name || '').trim()
   const low = s.toLowerCase()
-  if (!s || s.length > 128 || s.startsWith('.') || low === 'map.json' || low === 'map_mode.json') {
+  if (!s || s.length > 128 || s.startsWith('.') || low === 'map.json' || low === 'map_mode.json' || low.startsWith(COMPAT_3D_MAP_PREFIX)) {
     return { ok: false, error: 'invalid_map_name', message: '地图入口名无效' }
   }
   if (s.includes('\\') || s.includes('..')) {
@@ -1459,6 +1460,29 @@ const tcp = net.createServer((socket) => {
       } else if (cmd === 'UmGetMappingState') {
         reply.flag = scanName !== ''
         reply.name = scanName
+      } else if (cmd === 'UmGetMapName') {
+        const entry = resolveMapEntry(robotState.mapName)
+        if (entry.ok && entry.isPackage) {
+          const assetId = robotState.mapName.split('/')[0]
+          const compatName = `${COMPAT_3D_MAP_PREFIX}${assetId}.json`
+          try {
+            const compatPath = path.join(MAP_DIR, compatName)
+            const tmp = path.join(MAP_DIR, `.compat_${process.pid}_${Date.now()}.tmp`)
+            try { fs.linkSync(entry.map2dPath, tmp) } catch { fs.copyFileSync(entry.map2dPath, tmp) }
+            fs.renameSync(tmp, compatPath)
+          } catch {}
+          reply = { '#CMD#': 'UmGetMapName', name: compatName, map_entry: robotState.mapName, is_3d: entry.is3dPackage }
+        } else {
+          reply = { '#CMD#': 'UmGetMapName', name: robotState.mapName }
+        }
+      } else if (cmd === 'UmGetMap') {
+        const entry = resolveMapEntry(robotState.mapName)
+        if (entry.ok && fs.existsSync(entry.map2dPath)) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(entry.map2dPath, 'utf8'))
+            reply = { '#CMD#': 'UmGetMap', ...parsed }
+          } catch {}
+        }
       }
       const text = JSON.stringify(reply)
       socket.write(`#$${text.length}##${text}~$`)

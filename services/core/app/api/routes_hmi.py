@@ -421,8 +421,13 @@ def _vehicle_busy_reason(state: dict | None) -> tuple[str, str] | None:
             return "mission_busy", "车端认知任务执行中，禁止切换或重载地图"
     cur_routes = state.get("current_routes")
     if isinstance(cur_routes, dict):
-        rname = str(cur_routes.get("routes") or "")
-        if rname and rname != "TEMP_DEFAULT":
+        rname = str(cur_routes.get("routes") or "").strip()
+        # Jarvis 通过 mRoutes->ActiveMode(stop/idle/...) 执行单模式指令时，
+        # current_routes.routes 会固定置为内部伪路线名 "ActiveMode"；
+        # 当 mode 明确为静止态（idle/stop/stopped）且速度为零时不应误判为正在执行路线。
+        if rname == "ActiveMode" and mode_raw.lower() in ("idle", "stop", "stopped"):
+            pass
+        elif rname and rname != "TEMP_DEFAULT":
             return "route_busy", f"车端正在执行路线（{rname}），禁止切换或重载地图"
     return None
 

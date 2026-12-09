@@ -187,6 +187,10 @@ def run_unit_tests() -> None:
         _vehicle_busy_reason({"mode": "Stop", "status": "Stop,Stopped", "vel": "0.50,0.20,0.50"}) is None
         and _vehicle_busy_reason({"mode": "Idle", "vel": "0,0,0", "cognition": {"mission": {"status": "idle"}}}) is None
         and _vehicle_busy_reason({"mode": "Stop", "vel": "0,0,0", "cognition": {"mission": {"status": "succeeded"}}}) is None
+        and _vehicle_busy_reason({"mode": "Stop", "vel": "0,0,0", "current_routes": {"routes": "ActiveMode"}}) is None
+        and _vehicle_busy_reason({"mode": "Idle", "vel": "0,0,0", "current_routes": {"routes": "ActiveMode"}}) is None
+        and _vehicle_busy_reason({"mode": "", "vel": "0,0,0", "current_routes": {"routes": "ActiveMode"}}) is not None
+        and _vehicle_busy_reason({"mode": "ModeRouteNav", "vel": "0,0,0", "current_routes": {"routes": "ActiveMode"}}) is not None
         and _vehicle_busy_reason({"mode": "ModeFocklift", "vel": "0,0,0"}) is not None
         and _vehicle_busy_reason({"mode": "Stop", "vel": "12.0,0,0"}) is not None
         and _vehicle_busy_reason({"mode": "Stop", "vel": "0,1.5,0"}) is not None
@@ -367,6 +371,35 @@ def run_unit_tests() -> None:
             and bdir_b.is_dir()
             and len(list(bdir_b.glob("*.json"))) >= 1
             and not bdir_shared.exists(),
+        )
+
+        # U24: 7273 兼容扁平 2D 镜像 __3d_map_2d__<asset-id>.json 不污染地图列表、禁止直接编辑、原地保存时同步刷新
+        compat_mirror = u_root / "__3d_map_2d__yard-unified-3d.json"
+        compat_mirror.write_text('{"Header":"stale","MapRes":50}', encoding="utf-8")
+        listed_compat = u_vsvc.list_maps(localization_mode="3d")
+        compat_in_list = any(
+            str(it.get("name", "")).startswith("__3d_map_2d__")
+            or str(it.get("id", "")).startswith("__3d_map_2d__")
+            for it in listed_compat["items"]
+        )
+        compat_edit_blocked = False
+        try:
+            u_vsvc.save_map("__3d_map_2d__yard-unified-3d.json", edited3d, create=True, overwrite=True)
+        except VehicleMapError as exc:
+            compat_edit_blocked = exc.code == "invalid_map_name"
+        edited3d_v2 = dict(edited3d)
+        edited3d_v2["Objs"] = {"Goal": [{"Name": "CompatSyncPt", "Pose": "200 300 0"}]}
+        u_vsvc.save_map("yard-unified-3d", edited3d_v2, create=False, overwrite=True)
+        mirror_parsed = json.loads(compat_mirror.read_text(encoding="utf-8"))
+        mirror_goals = [g.get("Name") for g in mirror_parsed.get("Objs", {}).get("Goal", [])]
+        check(
+            "U24.7273兼容2D镜像不入列表且禁直编并在3D原地保存时同步刷新",
+            (not compat_in_list)
+            and compat_edit_blocked
+            and compat_mirror.is_file()
+            and (not compat_mirror.is_symlink())
+            and ("CompatSyncPt" in mirror_goals),
+            f"in_list={compat_in_list} blocked={compat_edit_blocked} goals={mirror_goals}",
         )
 
 

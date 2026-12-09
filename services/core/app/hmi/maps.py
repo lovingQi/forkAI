@@ -87,6 +87,7 @@ class VehicleMapError(Exception):
 
 
 _RESERVED_MAP_FILES = {"map.json", "map_mode.json"}
+_COMPAT_3D_MAP_PREFIX = "__3d_map_2d__"
 _VALID_LOCALIZATION_MODES = {"2d", "3d"}
 
 
@@ -107,7 +108,7 @@ def normalize_map_name(raw: str, auto_suffix: bool = False) -> str:
         raise VehicleMapError("invalid_map_name", "地图文件名包含非法字符", 400)
     if "/" in name or "\\" in name or ".." in name or name.startswith("."):
         raise VehicleMapError("invalid_map_name", "地图文件名不允许包含路径或隐藏前缀", 400)
-    if name.lower() in _RESERVED_MAP_FILES:
+    if name.lower() in _RESERVED_MAP_FILES or name.lower().startswith(_COMPAT_3D_MAP_PREFIX):
         raise VehicleMapError("invalid_map_name", f"不能使用保留配置文件名 {name}", 400)
     if not name.lower().endswith(".json"):
         raise VehicleMapError("invalid_map_name", "地图文件必须以 .json 结尾", 400)
@@ -788,7 +789,11 @@ class VehicleMapService:
             if fname.startswith(".") or entry.is_symlink():
                 continue
             if entry.is_file():
-                if not fname.lower().endswith(".json") or fname.lower() in _RESERVED_MAP_FILES:
+                if (
+                    not fname.lower().endswith(".json")
+                    or fname.lower() in _RESERVED_MAP_FILES
+                    or fname.lower().startswith(_COMPAT_3D_MAP_PREFIX)
+                ):
                     continue
                 meta = self._inspect_file(fname, entry)
                 mtime_ns = meta.pop("mtimeNs", 0)
@@ -1008,6 +1013,8 @@ class VehicleMapService:
             backup_subdir = entry["id"] if entry["dimension"] == "3d" else path.stem
             backup_path = self._backup_existing(backup_label, path, subdir_name=backup_subdir) if existed else ""
             _atomic_write_json(path, validated, max_bytes=_MAX_MAP_JSON_BYTES)
+            if entry["dimension"] == "3d":
+                _refresh_compat_3d_mirror(self._dir, entry["id"], path)
             self._meta_cache.pop(str(path), None)
             st = path.stat()
             configured_name, _ = self.read_configured_map()
@@ -1028,6 +1035,28 @@ class VehicleMapService:
                 "isConfigured": map_entry == configured_name,
                 "isLoaded": bool(loaded_name) and map_entry == loaded_name,
             }
+
+
+def _refresh_compat_3d_mirror(root_dir: Path, asset_id: str, map2d_path: Path) -> None:
+    """若根目录下存在 7273 兼容 2D 镜像 __3d_map_2d__<asset_id>.json，则原子刷新到最新 map_2d.json。"""
+    compat_path = root_dir / f"{_COMPAT_3D_MAP_PREFIX}{asset_id}.json"
+    if not compat_path.exists() and not compat_path.is_symlink():
+        return
+    if not map2d_path.is_file():
+        return
+    tmp = root_dir / f".compat_2d.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        try:
+            os.link(map2d_path, tmp)
+        except OSError:
+            shutil.copy2(map2d_path, tmp)
+        os.replace(tmp, compat_path)
+    except OSError:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
 
 
 _ASSET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -1361,6 +1390,8 @@ class TraverseMapDeployService:
                     os.fsync(dfd)
                 finally:
                     os.close(dfd)
+
+                _refresh_compat_3d_mirror(root_resolved, clean_id, final_dir / nav_rep["path"])
 
                 rel_entry = f"{clean_id}/project.json"
                 if activate:
