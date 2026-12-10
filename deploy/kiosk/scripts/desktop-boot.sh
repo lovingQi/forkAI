@@ -41,3 +41,8 @@ systemctl --user daemon-reload 2>/dev/null || true
 systemctl --user start --no-block forkai-mic.service || true
 systemctl --user start --no-block forkai-vnc.service || true
 systemctl --user start --no-block forkai-kiosk.service || true
+
+# 4. 异步等待 jarvis-g 音频流上线后将其应用音量对齐至配置值（不阻塞桌面启动）
+if [ -x /usr/local/lib/forkai-kiosk/set-jarvis-volume.sh ]; then
+  nohup /usr/local/lib/forkai-kiosk/set-jarvis-volume.sh --wait 90 >/dev/null 2>&1 &
+fi

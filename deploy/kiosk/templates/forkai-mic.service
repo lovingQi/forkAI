@@ -4,5 +4,5 @@ After=pulseaudio.service sound.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/lib/forkai-kiosk/select-kiosk-mic.sh --wait 20
+ExecStart=/usr/local/lib/forkai-kiosk/select-kiosk-mic.sh --wait 20 --set-volume
 RemainAfterExit=yes

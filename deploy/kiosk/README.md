@@ -27,6 +27,9 @@ sudo reboot
 | `VNC_INTERFACE` | 空（全部网卡） | 指定网卡名则仅监听该网卡，留空监听全部网卡 |
 | `KIOSK_BROWSER` | `auto` | `auto`（优先原生 Firefox，其次原生 Chromium）\| `firefox` \| `chromium` |
 | `MIC_PATTERN` | `AIUI-USB-MC\|XF_AIUI\|usb-XF_\|iFLYTEK` | PulseAudio 输入源匹配正则（忽略 `.monitor`） |
+| `SPEAKER_VOLUME` | `80%` | 开机自动设置的默认扬声器音量（留空则不调整） |
+| `JARVIS_VOLUME` | `50%` | 单独为 `jarvis-g` 应用音频流设置的 PulseAudio 音量（留空则不调整），用于平衡车端提示音与车载屏 TTS 响度 |
+| `SHARE_ALSA_PULSE` | `1` | 将 `/etc/asound.conf` 改为经由 PulseAudio 混音（备份原文件为 `.forkai.bak`），并为 `urobot.service` 注入 PulseAudio 会话环境，避免 `jarvis-g` 独占 `hw:0` 阻塞浏览器录音与 TTS |
 
 > 安装脚本会将运行时文件复制到 `/usr/local/lib/forkai-kiosk/` 与 `/usr/local/bin/forkai-read-kiosk-token`，独立于仓库工作区；后续仓库 `git pull` 或临时回滚不会破坏系统级自启配置。
 

@@ -104,6 +104,27 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
   return bytes.buffer
 }
 
+/**
+ * 计算安全归一化增益：云端 CosyVoice 缓存音频峰值常在 -17~-12 dBFS（RMS 约 -31 dBFS），
+ * 自动放大至目标峰值约 -1.1 dBFS（0.88），限制最大增益 5.5x 并配合后续限幅器防削波，
+ * 使真实 TTS 与车端播报响度对齐，同时保留「播报音量」滑块的线性调节。
+ */
+function computeNormalizeGain(buf: AudioBuffer): number {
+  let peak = 0
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const ch = buf.getChannelData(c)
+    for (let i = 0; i < ch.length; i++) {
+      const a = Math.abs(ch[i])
+      if (a > peak) peak = a
+    }
+  }
+  if (peak < 1e-4) return 1
+  const TARGET_PEAK = 0.88
+  const MAX_GAIN = 5.5
+  if (peak >= TARGET_PEAK) return 1
+  return Math.min(MAX_GAIN, TARGET_PEAK / peak)
+}
+
 async function playBase64Audio(audioBase64: string, text: string, style: string) {
   try {
     const ctx = ensureAudioCtx()
@@ -111,9 +132,19 @@ async function playBase64Audio(audioBase64: string, text: string, style: string)
     stopCurrentAudio()
     const src = ctx.createBufferSource()
     src.buffer = buf
+    const norm = ctx.createGain()
+    norm.gain.value = computeNormalizeGain(buf)
+    const limiter = ctx.createDynamicsCompressor()
+    limiter.threshold.value = -2
+    limiter.knee.value = 6
+    limiter.ratio.value = 12
+    limiter.attack.value = 0.003
+    limiter.release.value = 0.15
     const gain = ctx.createGain()
     gain.gain.value = playbackVolume()
-    src.connect(gain)
+    src.connect(norm)
+    norm.connect(limiter)
+    limiter.connect(gain)
     gain.connect(ctx.destination)
     src.onended = () => {
       if (currentSrc === src) currentSrc = null

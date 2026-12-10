@@ -31,6 +31,10 @@ VNC_INTERFACE="${VNC_INTERFACE:-}"
 # auto（默认优先原生 Firefox，其次原生 Chromium）| firefox | chromium
 KIOSK_BROWSER="${KIOSK_BROWSER:-auto}"
 MIC_PATTERN="${MIC_PATTERN:-AIUI-USB-MC|XF_AIUI|usb-XF_|iFLYTEK}"
+SPEAKER_VOLUME="${SPEAKER_VOLUME:-80%}"
+JARVIS_VOLUME="${JARVIS_VOLUME:-50%}"
+# 1=自动将 ALSA default 路由到 PulseAudio 并为 urobot.service 注入会话环境，避免 jarvis-g 独占 hw:0
+SHARE_ALSA_PULSE="${SHARE_ALSA_PULSE:-1}"
 
 LIB_DIR="/usr/local/lib/forkai-kiosk"
 ENV_DIR="/etc/forkai-kiosk"
@@ -40,6 +44,10 @@ SUDOERS_FILE="/etc/sudoers.d/forkai-kiosk"
 UDEV_RULE="/etc/udev/rules.d/99-forkai-mic.rules"
 GDM_CONF="/etc/gdm3/custom.conf"
 GDM_BAK="/etc/gdm3/custom.conf.forkai.bak"
+ASOUND_CONF="/etc/asound.conf"
+ASOUND_BAK="/etc/asound.conf.forkai.bak"
+UROBOT_DROPIN_DIR="/etc/systemd/system/urobot.service.d"
+UROBOT_DROPIN="${UROBOT_DROPIN_DIR}/forkai-pulseaudio.conf"
 
 log()  { echo -e "\033[1;32m[kiosk-install]\033[0m $*"; }
 warn() { echo -e "\033[1;33m[kiosk-install][warn]\033[0m $*"; }
@@ -81,6 +89,22 @@ uninstall_all() {
     warn "未找到 ${GDM_BAK}，跳过 GDM 配置还原"
   fi
 
+  if [ -f "$ASOUND_BAK" ]; then
+    cp "$ASOUND_BAK" "$ASOUND_CONF"
+    rm -f "$ASOUND_BAK"
+    log "已还原 ${ASOUND_CONF}"
+  elif [ -f "$ASOUND_CONF" ] && grep -q 'forkAI kiosk' "$ASOUND_CONF" 2>/dev/null; then
+    rm -f "$ASOUND_CONF"
+    log "已移除 ${ASOUND_CONF}"
+  fi
+
+  if [ -f "$UROBOT_DROPIN" ]; then
+    rm -f "$UROBOT_DROPIN"
+    rmdir "$UROBOT_DROPIN_DIR" 2>/dev/null || true
+    systemctl daemon-reload 2>/dev/null || true
+    log "已移除 ${UROBOT_DROPIN}"
+  fi
+
   udevadm control --reload-rules 2>/dev/null || true
   if [ -S "/run/user/${uid_num}/bus" ]; then
     su -s /bin/bash "$KIOSK_USER" -c \
@@ -113,7 +137,7 @@ esac
 # ---------- 2. 安装独立运行时脚本到 /usr/local/lib/forkai-kiosk ----------
 log "安装运行时脚本到 ${LIB_DIR}"
 install -d -m 0755 "$LIB_DIR"
-for f in desktop-boot.sh select-kiosk-mic.sh udev-mic-trigger.sh start-vnc.sh start-kiosk.sh; do
+for f in desktop-boot.sh select-kiosk-mic.sh set-jarvis-volume.sh udev-mic-trigger.sh start-vnc.sh start-kiosk.sh; do
   install -m 0755 -o root -g root "${SCRIPT_DIR}/scripts/${f}" "${LIB_DIR}/${f}"
 done
 install -m 0755 -o root -g root "${SCRIPT_DIR}/scripts/read-kiosk-token.sh" "$TOKEN_HELPER"
@@ -130,6 +154,8 @@ VNC_PASSWORD=$(printf '%q' "$VNC_PASSWORD")
 VNC_INTERFACE=$(printf '%q' "$VNC_INTERFACE")
 KIOSK_BROWSER=$(printf '%q' "$KIOSK_BROWSER")
 MIC_PATTERN=$(printf '%q' "$MIC_PATTERN")
+SPEAKER_VOLUME=$(printf '%q' "$SPEAKER_VOLUME")
+JARVIS_VOLUME=$(printf '%q' "$JARVIS_VOLUME")
 EOF
 chown root:"$KIOSK_GROUP" "$ENV_FILE"
 chmod 0640 "$ENV_FILE"
@@ -204,6 +230,48 @@ EOF
 chmod 0644 "$UDEV_RULE"
 udevadm control --reload-rules 2>/dev/null || true
 
+# ---------- 6b. 配置 ALSA 走 PulseAudio 混音，避免 jarvis-g 独占 hw:0 阻塞浏览器录音与 TTS ----------
+if [ "$SHARE_ALSA_PULSE" = "1" ]; then
+  log "配置 ALSA 默认走 PulseAudio 混音: ${ASOUND_CONF}"
+  if [ -f "$ASOUND_CONF" ] && [ ! -f "$ASOUND_BAK" ]; then
+    cp -a "$ASOUND_CONF" "$ASOUND_BAK"
+    log "已备份原配置到 ${ASOUND_BAK}"
+  fi
+  cat > "$ASOUND_CONF" <<'EOF'
+# 由 deploy/kiosk/install-kiosk.sh 生成（forkAI kiosk）
+# 让 ALSA default（如 jarvis-g / SDL2）经由 PulseAudio 混音输出，避免独占 hw:0 导致浏览器无法录音和播报
+pcm.!default {
+    type pulse
+    fallback "sysdefault"
+    hint {
+        show on
+        description "Default ALSA Output (PulseAudio)"
+    }
+}
+
+ctl.!default {
+    type pulse
+    fallback "sysdefault"
+}
+EOF
+  chmod 0644 "$ASOUND_CONF"
+
+  if [ -f /lib/systemd/system/urobot.service ] || [ -f /etc/systemd/system/urobot.service ]; then
+    KIOSK_UID="$(id -u "$KIOSK_USER")"
+    log "为 urobot.service 注入 PulseAudio 会话环境: ${UROBOT_DROPIN}"
+    install -d -m 0755 "$UROBOT_DROPIN_DIR"
+    cat > "$UROBOT_DROPIN" <<EOF
+# 由 deploy/kiosk/install-kiosk.sh 生成，允许 jarvis-g 通过 PulseAudio 与车载屏共享扬声器
+[Service]
+Environment=XDG_RUNTIME_DIR=/run/user/${KIOSK_UID}
+Environment=PULSE_SERVER=unix:/run/user/${KIOSK_UID}/pulse/native
+Environment=PULSE_COOKIE=${KIOSK_HOME}/.config/pulse/cookie
+EOF
+    chmod 0644 "$UROBOT_DROPIN"
+    systemctl daemon-reload
+  fi
+fi
+
 # ---------- 7. 安装用户级 systemd 服务与桌面自启动入口 ----------
 log "安装用户级 systemd 单元与桌面 autostart 入口（用户=${KIOSK_USER}）"
 USER_SYSTEMD_DIR="${KIOSK_HOME}/.config/systemd/user"
@@ -231,5 +299,6 @@ log "  - 仓库目录:     ${FORKAI_DIR} (端口 ${FORKAI_PORT})"
 log "  - 浏览器策略:   ${KIOSK_BROWSER}"
 log "  - VNC 监听:     ${VNC_INTERFACE:-全部网卡}:5900"
 log "  - 麦克风匹配:   ${MIC_PATTERN}"
+log "  - 默认扬声器:   ${SPEAKER_VOLUME}（ALSA 走 PulseAudio 混音=${SHARE_ALSA_PULSE}，jarvis-g 音量=${JARVIS_VOLUME}）"
 log "后续操作：重启系统（sudo reboot）或重启 gdm3（sudo systemctl restart gdm3）即可生效。"
 log "现场调试：SSH 登录后可用 systemctl --user status|restart|stop forkai-kiosk forkai-vnc forkai-mic"
