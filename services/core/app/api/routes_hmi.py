@@ -102,10 +102,22 @@ async def put_settings(request: Request, _client_id: str = Depends(auth)):
     denied = _need_unlock(request)
     if denied:
         return denied
-    err = _store(request).update(await read_body(request))
+    body = await read_body(request)
+    kws = getattr(request.app.state, "kws", None)
+    if kws is not None and isinstance(body, dict) and "wakeWord" in body:
+        if not isinstance(body["wakeWord"], str):
+            return JSONResponse(status_code=400, content={"succeed": False, "error": "invalid_params"})
+        v_err = kws.validate_wake_word(body["wakeWord"])
+        if v_err:
+            return JSONResponse(status_code=400, content={"succeed": False, "error": "invalid_wake_word", "detail": v_err})
+    err = _store(request).update(body)
     if err:
         return JSONResponse(status_code=400, content={"succeed": False, "error": err})
     public = _store(request).get_public()
+    if kws is not None and isinstance(body, dict) and (
+        "wakeWord" in body or "wakeSensitivity" in body
+    ):
+        kws.reload(public["wakeWord"], public["wakeSensitivity"])
     request.app.state.bus.broadcast("hmi_settings", public)
     return {"succeed": True, **public}
 

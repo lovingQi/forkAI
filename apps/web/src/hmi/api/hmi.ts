@@ -12,12 +12,33 @@ function unlockHeader(): Record<string, string> {
   }
 }
 
+export type WakeSensitivity = 'low' | 'medium' | 'high'
+
 export interface HmiSettings {
   theme: 'light' | 'dark'
   volume: number
   idleSeconds: number
   standbyPoint: string | null
   hasPassword: boolean
+  wakeEnabled: boolean
+  wakeWord: string
+  wakeSensitivity: WakeSensitivity
+  wakeContinuousSeconds: number
+}
+
+export interface WakeStatus {
+  available: boolean
+  error?: string
+  enabled: boolean
+  wakeWord: string
+  sensitivity: WakeSensitivity
+  continuousSeconds: number
+  modelDir?: string
+}
+
+export async function getWakeStatus(): Promise<WakeStatus> {
+  const { data } = await http.get('/voice/wake-status')
+  return data
 }
 
 export async function getHmiSettings(): Promise<HmiSettings> {

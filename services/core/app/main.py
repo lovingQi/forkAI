@@ -38,6 +38,7 @@ from .taskflow.store import FlowStore
 from .trace_observer import StateObserver
 from .tracer import Tracer
 from .asr.cloud import close_asr_client
+from .asr.kws import KwsManager
 from .g2a import close_g2a_client
 from .tts.cloud import close_client as close_tts_cloud
 from .tts.prewarm import attach_prewarm_state, start_prewarm, stop_prewarm
@@ -85,6 +86,7 @@ executor.set_flow_store(flow_store)
 state_observer = StateObserver(cfg, jarvis, tracer)
 console_store = ConsoleStore(cfg)
 hmi_store = HmiStore(cfg)
+kws_manager = KwsManager(cfg, hmi_store, console_store.root)
 vehicle_maps = VehicleMapService(cfg)
 traverse_maps = TraverseMapDeployService(cfg)
 network = NetworkService(cfg, console_store.root)
@@ -104,6 +106,7 @@ app.state.flow_engine = flow_engine
 app.state.tracer = tracer
 app.state.console_store = console_store
 app.state.hmi_store = hmi_store
+app.state.kws = kws_manager
 app.state.vehicle_maps = vehicle_maps
 app.state.traverse_maps = traverse_maps
 app.state.network = network

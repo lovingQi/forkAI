@@ -207,11 +207,13 @@ class IntentExecutor:
                 and not ctx.get("wake_ok")
                 and not self._sessions.is_wake_armed(ctx["client_id"])
             ):
+                wake_list = self._cfg.get("wakeWords") or []
+                wake_label = str(wake_list[0]) if wake_list else "你好玖物"
                 return {
                     "ok": False,
                     "error_code": "not_armed",
                     "utterance_key": "fail_generic",
-                    "utterance_params": {"reason": "请先说玖物玖物"},
+                    "utterance_params": {"reason": f"请先说{wake_label}"},
                     "speak_kind": "fail",
                     "speak_style": "fail",
                 }

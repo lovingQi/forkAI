@@ -63,7 +63,7 @@ const locked = ref(false)
 
 const menu: Array<{ id: string; label: string; icon: HmiIconName; desc: string }> = [
   { id: 'info', label: '本机信息', icon: 'info', desc: '车辆编号、车型、网络地址与当前加载地图' },
-  { id: 'display', label: '显示与声音', icon: 'sun', desc: '浅/深座舱主题、本屏播报音量与待机触发时长' },
+  { id: 'display', label: '显示与声音', icon: 'sun', desc: '浅/深座舱主题、播报音量、语音唤醒词与待机时长' },
   { id: 'transport', label: '搬运设置', icon: 'standby', desc: '指定首页一键回航与任务收尾默认待机点' },
   { id: 'utterances', label: '播报语', icon: 'chat', desc: '自定义任务流语音播报模板，保留原占位符' },
   { id: 'security', label: '密码与安全', icon: 'lock', desc: '设置或清除车载屏设置与任务编辑解锁密码' },

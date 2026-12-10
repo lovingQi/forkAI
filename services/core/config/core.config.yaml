@@ -23,6 +23,8 @@ drive:
   control_speed: 50
   rot: 50
 wakeWords:
+  - 你好玖物
+  - 你好，玖物
   - 玖物玖物
   - 玖物，玖物
   - 九物九物
@@ -74,6 +76,17 @@ asr:
   rule1_min_trailing_silence: 2.4
   rule2_min_trailing_silence: 1.2
   rule3_min_utterance_length: 20.0
+# 离线语音唤醒（sherpa-onnx KWS 3.3M）与连续对话 VAD 参数
+kws:
+  enabled: true
+  model_dir: models/kws/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01
+  num_threads: 2
+  keywords_score: 1.5
+  keywords_threshold: 0.25
+  continuous_timeout_s: 15
+  silence_end_s: 1.2
+  max_utterance_s: 12.0
+  min_speech_rms: 350
 # 车载常听已停用（CabinListener 不再启动）
 cabin_listen:
   enabled: false

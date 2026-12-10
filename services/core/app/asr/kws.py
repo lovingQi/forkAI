@@ -1,0 +1,410 @@
+"""离线中文唤醒词引擎（sherpa-onnx KWS 3.3M）与自适应能量 VAD。
+
+特性：
+- 支持在车载屏配置里任意修改中文唤醒词（2~12 个汉字），通过 pypinyin 自动转为
+  sherpa-onnx WenetSpeech 声母+带调韵母 token，热更新生效、无需重新训练或重启。
+- 缺少模型文件或依赖时优雅降级（available=False），绝不影响 forkai-core 启动。
+- 自适应噪声底噪 VAD：唤醒后自动录指令并检测句尾静音，支持连续对话超时回休眠。
+"""
+from __future__ import annotations
+
+import collections
+import math
+import os
+import re
+import threading
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from ..config import CORE_ROOT
+
+_HAN_RE = re.compile(r"[\u4e00-\u9fff]")
+_STRIP_PUNCT_RE = re.compile(r"[\s，,。\.！!？?、；;：:\-—_]+")
+
+SENSITIVITY_PRESETS: dict[str, tuple[float, float]] = {
+    "low": (1.2, 0.35),     # 厂房高噪防误唤醒
+    "medium": (1.5, 0.25),  # 默认平衡
+    "high": (1.8, 0.18),    # 远场更灵敏
+}
+
+DEFAULT_WAKE_WORD = "你好玖物"
+DEFAULT_WAKE_SENSITIVITY = "medium"
+DEFAULT_WAKE_CONTINUOUS_S = 15
+
+
+def sanitize_wake_word(raw: str) -> str:
+    """去除标点和空白，保留纯文本用于展示与校验。"""
+    return _STRIP_PUNCT_RE.sub("", str(raw or "").strip())
+
+
+def load_valid_tokens(tokens_path: Path) -> set[str]:
+    out: set[str] = set()
+    for line in tokens_path.read_text(encoding="utf-8").splitlines():
+        parts = line.strip().split()
+        if parts:
+            out.add(parts[0])
+    return out
+
+
+def zh_phrase_to_kws_tokens(phrase: str, valid_tokens: set[str] | None = None) -> list[str]:
+    """将中文唤醒词转为 sherpa-onnx WenetSpeech 拼音声韵母 token 列表。"""
+    cleaned = sanitize_wake_word(phrase)
+    if not cleaned:
+        raise ValueError("唤醒词不能为空")
+    hans = _HAN_RE.findall(cleaned)
+    if len(hans) != len(cleaned):
+        raise ValueError("唤醒词目前仅支持中文汉字（可含逗号/空格）")
+    if not (2 <= len(hans) <= 12):
+        raise ValueError("唤醒词长度需为 2 到 12 个汉字")
+
+    from pypinyin import Style, lazy_pinyin
+
+    tokens: list[str] = []
+    for ch in hans:
+        ini = lazy_pinyin(ch, style=Style.INITIALS, strict=False)[0]
+        fin = lazy_pinyin(ch, style=Style.FINALS_TONE, strict=False)[0]
+        if ini:
+            if valid_tokens is not None and ini not in valid_tokens:
+                raise ValueError(f"不支持的声母 {ini!r}（字：{ch}）")
+            tokens.append(ini)
+        if fin:
+            cand = fin
+            if valid_tokens is not None and cand not in valid_tokens:
+                alt = cand.replace("v", "ü")
+                if alt in valid_tokens:
+                    cand = alt
+                else:
+                    raise ValueError(f"不支持的韵母 {fin!r}（字：{ch}）")
+            tokens.append(cand)
+    if not tokens:
+        raise ValueError("唤醒词拼音解析为空")
+    return tokens
+
+
+def build_keywords_file_content(
+    wake_word: str,
+    valid_tokens: set[str] | None = None,
+    extra_words: list[str] | None = None,
+) -> str:
+    """生成 sherpa-onnx keywords.txt 内容。"""
+    lines: list[str] = []
+    seen: set[str] = set()
+    candidates = [wake_word] + list(extra_words or [])
+    for raw in candidates:
+        cleaned = sanitize_wake_word(raw)
+        if not cleaned or cleaned in seen:
+            continue
+        try:
+            toks = zh_phrase_to_kws_tokens(cleaned, valid_tokens)
+        except Exception:
+            if raw == wake_word:
+                raise
+            continue
+        seen.add(cleaned)
+        lines.append(f"{' '.join(toks)} @{cleaned}")
+    if not lines:
+        raise ValueError("没有可用的唤醒词条目")
+    return "\n".join(lines) + "\n"
+
+
+def _find_model_files(model_dir: Path) -> dict[str, Path] | None:
+    if not model_dir.is_dir():
+        return None
+    tokens = model_dir / "tokens.txt"
+    if not tokens.is_file():
+        return None
+
+    def _pick(prefix: str) -> Path | None:
+        # 优先 int8（~5MB 体积小、RK3588 CPU 占用极低），优先 epoch-12
+        for pat in (
+            f"{prefix}-epoch-12-*.int8.onnx",
+            f"{prefix}-*.int8.onnx",
+            f"{prefix}-epoch-12-*.onnx",
+            f"{prefix}-*.onnx",
+        ):
+            hits = sorted(model_dir.glob(pat))
+            if hits:
+                return hits[0]
+        return None
+
+    enc = _pick("encoder")
+    dec = _pick("decoder")
+    joi = _pick("joiner")
+    if not (enc and dec and joi):
+        return None
+    return {"tokens": tokens, "encoder": enc, "decoder": dec, "joiner": joi}
+
+
+class KwsManager:
+    """线程安全的离线唤醒词管理器，支持运行时热更新唤醒词与灵敏度。"""
+
+    def __init__(self, cfg: dict, hmi_store: Any, data_root: Path):
+        self._cfg = cfg
+        self._hmi_store = hmi_store
+        self._data_root = data_root
+        self._lock = threading.RLock()
+        self._spotter: Any = None
+        self._version = 0
+        self._available = False
+        self._error = ""
+        self._valid_tokens: set[str] | None = None
+        self._files: dict[str, Path] | None = None
+        self._wake_word = DEFAULT_WAKE_WORD
+        self._sensitivity = DEFAULT_WAKE_SENSITIVITY
+
+        kws_cfg = cfg.get("kws") or {}
+        rel = str(kws_cfg.get("model_dir") or "models/kws/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01")
+        model_dir = Path(rel)
+        if not model_dir.is_absolute():
+            model_dir = CORE_ROOT / model_dir
+        self._model_dir = model_dir
+        self._num_threads = int(kws_cfg.get("num_threads", 2))
+        self._keywords_file = data_root / "kws_keywords.txt"
+
+        self._init_files()
+        pub = hmi_store.get_public()
+        self.reload(
+            wake_word=str(pub.get("wakeWord") or DEFAULT_WAKE_WORD),
+            sensitivity=str(pub.get("wakeSensitivity") or DEFAULT_WAKE_SENSITIVITY),
+        )
+
+    def _init_files(self) -> None:
+        self._files = _find_model_files(self._model_dir)
+        if not self._files:
+            self._available = False
+            self._error = f"未找到 KWS 模型目录或文件：{self._model_dir}"
+            print(f"[forkai-core] KWS 离线唤醒未就绪: {self._error}", flush=True)
+            return
+        try:
+            self._valid_tokens = load_valid_tokens(self._files["tokens"])
+        except Exception as e:
+            self._available = False
+            self._error = f"读取 tokens.txt 失败: {e}"
+            print(f"[forkai-core] KWS 离线唤醒未就绪: {self._error}", flush=True)
+
+    def validate_wake_word(self, word: str) -> str | None:
+        """校验自定义唤醒词是否合法，合法返回 None，非法返回错误原因。"""
+        try:
+            zh_phrase_to_kws_tokens(word, self._valid_tokens)
+            return None
+        except Exception as e:
+            return str(e)
+
+    def _sync_cfg_wake_words(self, wake_word: str) -> None:
+        cleaned = sanitize_wake_word(wake_word)
+        if not cleaned:
+            return
+        existing = list(self._cfg.get("wakeWords") or [])
+        merged = [cleaned]
+        for w in existing:
+            if w and w not in merged:
+                merged.append(w)
+        self._cfg["wakeWords"] = merged
+
+    def reload(self, wake_word: str, sensitivity: str = DEFAULT_WAKE_SENSITIVITY) -> bool:
+        """使用新唤醒词与灵敏度热重载 KeywordSpotter。"""
+        with self._lock:
+            cleaned = sanitize_wake_word(wake_word) or DEFAULT_WAKE_WORD
+            sens = sensitivity if sensitivity in SENSITIVITY_PRESETS else DEFAULT_WAKE_SENSITIVITY
+            self._wake_word = cleaned
+            self._sensitivity = sens
+            self._sync_cfg_wake_words(cleaned)
+
+            if not self._files:
+                self._init_files()
+            if not self._files:
+                return False
+
+            try:
+                import sherpa_onnx
+
+                content = build_keywords_file_content(cleaned, self._valid_tokens)
+                self._data_root.mkdir(parents=True, exist_ok=True)
+                tmp = self._keywords_file.with_suffix(".txt.tmp")
+                tmp.write_text(content, encoding="utf-8")
+                os.replace(tmp, self._keywords_file)
+
+                score, threshold = SENSITIVITY_PRESETS[sens]
+                spotter = sherpa_onnx.KeywordSpotter(
+                    tokens=str(self._files["tokens"]),
+                    encoder=str(self._files["encoder"]),
+                    decoder=str(self._files["decoder"]),
+                    joiner=str(self._files["joiner"]),
+                    num_threads=self._num_threads,
+                    keywords_file=str(self._keywords_file),
+                    keywords_score=score,
+                    keywords_threshold=threshold,
+                )
+                self._spotter = spotter
+                self._version += 1
+                self._available = True
+                self._error = ""
+                print(
+                    f"[forkai-core] KWS 已就绪 wakeWord='{cleaned}' sensitivity={sens} "
+                    f"(score={score}, threshold={threshold})",
+                    flush=True,
+                )
+                return True
+            except Exception as e:
+                self._available = False
+                self._error = str(e)
+                print(f"[forkai-core] KWS 加载失败: {e}", flush=True)
+                return False
+
+    @property
+    def available(self) -> bool:
+        return self._available
+
+    @property
+    def version(self) -> int:
+        return self._version
+
+    def status(self) -> dict:
+        pub = self._hmi_store.get_public()
+        return {
+            "available": self._available,
+            "error": self._error,
+            "enabled": bool(pub.get("wakeEnabled", True)),
+            "wakeWord": str(pub.get("wakeWord") or self._wake_word),
+            "sensitivity": str(pub.get("wakeSensitivity") or self._sensitivity),
+            "continuousSeconds": int(pub.get("wakeContinuousSeconds", DEFAULT_WAKE_CONTINUOUS_S)),
+            "modelDir": str(self._model_dir),
+        }
+
+    def create_stream(self) -> tuple[int, Any, Any]:
+        with self._lock:
+            if not self._available or self._spotter is None:
+                return 0, None, None
+            return self._version, self._spotter, self._spotter.create_stream()
+
+    def feed(self, spotter: Any, stream: Any, pcm16: bytes, sample_rate: int = 16000) -> str:
+        """喂入 PCM16 字节块，命中则返回唤醒词文本，否则返回空串。"""
+        if spotter is None or stream is None or len(pcm16) < 2:
+            return ""
+        n = len(pcm16) // 2
+        samples = np.frombuffer(pcm16[: n * 2], dtype=np.int16).astype(np.float32) / 32768.0
+        stream.accept_waveform(sample_rate, samples)
+        hit = ""
+        while spotter.is_ready(stream):
+            spotter.decode_stream(stream)
+            res = spotter.get_result(stream)
+            if res:
+                hit = res.strip()
+                spotter.reset_stream(stream)
+                break
+        return hit
+
+
+def pcm16_rms(pcm16: bytes) -> float:
+    n = len(pcm16) // 2
+    if n <= 0:
+        return 0.0
+    arr = np.frombuffer(pcm16[: n * 2], dtype=np.int16).astype(np.float64)
+    return float(math.sqrt(float(np.mean(arr * arr))))
+
+
+class AdaptiveSpeechVad:
+    """唤醒后免按键指令录制的自适应能量端点检测器（16kHz PCM16）。"""
+
+    def __init__(
+        self,
+        sample_rate: int = 16000,
+        timeout_s: float = 15.0,
+        silence_end_s: float = 1.2,
+        max_utterance_s: float = 12.0,
+        min_speech_rms: float = 350.0,
+        pre_roll_s: float = 0.6,
+    ):
+        self.sample_rate = sample_rate
+        self.timeout_s = max(3.0, float(timeout_s))
+        self.silence_end_s = max(0.5, float(silence_end_s))
+        self.max_utterance_s = max(3.0, float(max_utterance_s))
+        self.min_speech_rms = max(120.0, float(min_speech_rms))
+        self.pre_roll_bytes = int(sample_rate * 2 * pre_roll_s)
+
+        self._noise_floor = 180.0
+        self._pre_roll: collections.deque[bytes] = collections.deque()
+        self._pre_roll_size = 0
+        self._speech_buf = bytearray()
+        self._speaking = False
+        self._onset_ms = 0.0
+        self._silence_ms = 0.0
+        self._wait_ms = 0.0
+        self._speech_ms = 0.0
+
+    def reset(self, timeout_s: float | None = None) -> None:
+        if timeout_s is not None:
+            self.timeout_s = max(3.0, float(timeout_s))
+        self._pre_roll.clear()
+        self._pre_roll_size = 0
+        self._speech_buf.clear()
+        self._speaking = False
+        self._onset_ms = 0.0
+        self._silence_ms = 0.0
+        self._wait_ms = 0.0
+        self._speech_ms = 0.0
+
+    def _push_preroll(self, chunk: bytes) -> None:
+        self._pre_roll.append(chunk)
+        self._pre_roll_size += len(chunk)
+        while self._pre_roll_size > self.pre_roll_bytes and len(self._pre_roll) > 1:
+            old = self._pre_roll.popleft()
+            self._pre_roll_size -= len(old)
+
+    def feed(self, pcm16: bytes) -> tuple[str, bytes]:
+        """喂入一段 PCM16。返回事件：
+        - ('idle', b'')
+        - ('speech_start', b'')
+        - ('speech_end', full_pcm16)
+        - ('timeout', b'')
+        """
+        if len(pcm16) < 2:
+            return "idle", b""
+        dur_ms = (len(pcm16) // 2) * 1000.0 / self.sample_rate
+        rms = pcm16_rms(pcm16)
+        start_thresh = max(self.min_speech_rms, self._noise_floor * 2.2)
+        keep_thresh = max(self.min_speech_rms * 0.65, self._noise_floor * 1.55)
+
+        if not self._speaking:
+            self._wait_ms += dur_ms
+            self._push_preroll(pcm16)
+            if rms >= start_thresh:
+                self._onset_ms += dur_ms
+                if self._onset_ms >= 180.0:
+                    self._speaking = True
+                    self._silence_ms = 0.0
+                    self._speech_ms = self._onset_ms
+                    self._speech_buf.clear()
+                    for seg in self._pre_roll:
+                        self._speech_buf.extend(seg)
+                    self._pre_roll.clear()
+                    self._pre_roll_size = 0
+                    return "speech_start", b""
+            else:
+                self._onset_ms = 0.0
+                # 安静帧平滑更新背景底噪，限制范围避免极端噪音锁死
+                alpha = 0.08
+                self._noise_floor = min(
+                    1200.0,
+                    max(80.0, self._noise_floor * (1.0 - alpha) + rms * alpha),
+                )
+            if self._wait_ms >= self.timeout_s * 1000.0:
+                self.reset()
+                return "timeout", b""
+            return "idle", b""
+
+        # 已处于说话中
+        self._speech_buf.extend(pcm16)
+        self._speech_ms += dur_ms
+        if rms >= keep_thresh:
+            self._silence_ms = 0.0
+        else:
+            self._silence_ms += dur_ms
+
+        if self._silence_ms >= self.silence_end_s * 1000.0 or self._speech_ms >= self.max_utterance_s * 1000.0:
+            data = bytes(self._speech_buf)
+            self.reset()
+            return "speech_end", data
+        return "idle", b""

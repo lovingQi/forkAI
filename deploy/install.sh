@@ -23,6 +23,7 @@ NODE_VER="${NODE_VER:-v20.18.1}"
 PIPER_REL="${PIPER_REL:-2023.11.14-2}"
 PIPER_MODEL="${PIPER_MODEL:-zh_CN-huayan-medium}"
 ASR_MODEL="${ASR_MODEL:-sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23}"
+KWS_MODEL="${KWS_MODEL:-sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01}"
 LLM_GGUF="${LLM_GGUF:-qwen2-0_5b-instruct-q4_k_m.gguf}"
 LLAMA_VER="${LLAMA_VER:-b10256}"
 JARVIS_BASE_URL="${JARVIS_BASE_URL:-http://127.0.0.1:8080}"   # 真车 jarvis web 地址，按实际改
@@ -83,7 +84,7 @@ EXCLUDES=(
   --exclude 'node_modules' --exclude '**/node_modules'
   --exclude '.node20' --exclude '.miniconda' --exclude '.git'
   --exclude 'services/speech/piper'
-  --exclude 'services/core/models/piper' --exclude 'services/core/models/asr'
+  --exclude 'services/core/models/piper' --exclude 'services/core/models/asr' --exclude 'services/core/models/kws'
   --exclude 'services/core/assets'
   --exclude 'services/core/models/llm' --exclude 'services/core/.venv'
   --exclude 'services/llm-sidecar/src' --exclude 'services/llm-sidecar/bin'
@@ -97,7 +98,7 @@ else
     --exclude='./node_modules' --exclude='./**/node_modules' \
     --exclude='./.node20' --exclude='./.miniconda' --exclude='./.git' \
     --exclude='./services/speech/piper' \
-    --exclude='./services/core/models/piper' --exclude='./services/core/models/asr' \
+    --exclude='./services/core/models/piper' --exclude='./services/core/models/asr' --exclude='./services/core/models/kws' \
     --exclude='./services/core/assets' \
     --exclude='./services/core/models/llm' --exclude='./services/core/.venv' \
     --exclude='./services/llm-sidecar/src' --exclude='./services/llm-sidecar/bin' \
@@ -223,6 +224,20 @@ fi
 # 指令词热词表（仓库内维护，随代码同步被排除 models/，单独拷贝）
 if [ -f "$SRC_ROOT/services/core/models/asr/hotwords.txt" ]; then
   cp "$SRC_ROOT/services/core/models/asr/hotwords.txt" "$ASR_DIR/hotwords.txt"
+fi
+
+# ---------- 6b. 离线语音唤醒模型（sherpa-onnx KWS 3.3M，约 5MB int8）----------
+KWS_DIR="$CORE_DIR/models/kws"
+mkdir -p "$KWS_DIR"
+if [ -f "$KWS_DIR/$KWS_MODEL/tokens.txt" ]; then
+  log "KWS 唤醒模型已存在，跳过"
+else
+  log "下载 KWS 唤醒模型 $KWS_MODEL ..."
+  fetch /tmp/kws-model.tar.bz2 "$KWS_MODEL.tar.bz2" \
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/$KWS_MODEL.tar.bz2" \
+    "https://hf-mirror.com/csukuangfj/$KWS_MODEL/resolve/main/$KWS_MODEL.tar.bz2"
+  tar -xjf /tmp/kws-model.tar.bz2 -C "$KWS_DIR"
+  rm -f /tmp/kws-model.tar.bz2
 fi
 
 # ---------- 7. LLM（Qwen2-0.5B GGUF + llama.cpp 源码编译）----------

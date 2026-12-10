@@ -2,12 +2,26 @@ import { defineStore } from 'pinia'
 import { getHmiFaultCatalog, getHmiSettings, verifyHmiPassword, type HmiSettings } from '@/hmi/api/hmi'
 import type { FaultCatalogEntry } from '@/utils/faults'
 
+export type WakeRuntimeState = 'off' | 'standby' | 'replying' | 'listening' | 'speaking' | 'recognizing'
+
+interface WakeHooks {
+  pauseForPtt: () => void
+  resumeAfterPtt: () => void
+  sleepNow: () => void
+}
+
+let wakeHooks: WakeHooks | null = null
+
 const DEFAULTS: HmiSettings = {
   theme: 'light',
   volume: 80,
   idleSeconds: 60,
   standbyPoint: null,
-  hasPassword: false
+  hasPassword: false,
+  wakeEnabled: true,
+  wakeWord: '你好玖物',
+  wakeSensitivity: 'medium',
+  wakeContinuousSeconds: 15
 }
 
 export const useHmiStore = defineStore('hmi', {
@@ -18,7 +32,11 @@ export const useHmiStore = defineStore('hmi', {
     voiceOpen: false,
     faultDrawerOpen: false,
     faultCatalog: {} as Record<string, FaultCatalogEntry>,
-    idle: false
+    idle: false,
+    wakeState: 'off' as WakeRuntimeState,
+    wakeHint: '' as string,
+    wakeAvailable: false,
+    wakeError: '' as string
   }),
   getters: {
     canEdit(state): boolean {
@@ -27,6 +45,18 @@ export const useHmiStore = defineStore('hmi', {
     }
   },
   actions: {
+    registerWakeHooks(hooks: WakeHooks | null) {
+      wakeHooks = hooks
+    },
+    pauseWakeForPtt() {
+      wakeHooks?.pauseForPtt()
+    },
+    resumeWakeAfterPtt() {
+      wakeHooks?.resumeAfterPtt()
+    },
+    sleepWake() {
+      wakeHooks?.sleepNow()
+    },
     async loadSettings() {
       this.settings = { ...DEFAULTS, ...(await getHmiSettings()) }
       this.applyTheme()

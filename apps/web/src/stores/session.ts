@@ -160,6 +160,16 @@ async function playBase64Audio(audioBase64: string, text: string, style: string)
   }
 }
 
+export function playTtsReply(audioBase64: string | null | undefined, text: string, style = 'ok'): Promise<void> {
+  if (audioBase64) {
+    return playBase64Audio(audioBase64, text, style)
+  }
+  if (text) {
+    speakBrowser(text, style)
+  }
+  return Promise.resolve()
+}
+
 /** TTS 打断：停止当前 piper 音频与浏览器朗读（收到 asr_final 时调用）。 */
 function stopCurrentAudio() {
   if (currentSrc) {

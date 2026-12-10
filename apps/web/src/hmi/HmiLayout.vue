@@ -27,12 +27,14 @@ import HmiEstopBanner from '@/hmi/components/HmiEstopBanner.vue'
 import HmiIdleScreen from '@/hmi/components/HmiIdleScreen.vue'
 import HmiVoiceOverlay from '@/hmi/components/HmiVoiceOverlay.vue'
 import { useIdleTimer } from '@/hmi/composables/useIdleTimer'
+import { useWakeVoice } from '@/hmi/composables/useWakeVoice'
 import '@/hmi/styles/hmi.css'
 
 const session = useSessionStore()
 const trace = useTraceStore()
 const hmi = useHmiStore()
 const { idle } = useIdleTimer()
+useWakeVoice()
 const swallowing = ref(false)
 const hadDark = ref(false)
 let swallowTimer = 0
@@ -43,6 +45,13 @@ watch(flowBusy, (busy) => {
   if (busy) {
     hmi.faultDrawerOpen = false
     hmi.voiceOpen = false
+    hmi.sleepWake()
+  }
+})
+
+watch(() => hmi.voiceOpen, (open) => {
+  if (open && idle.value) {
+    idle.value = false
   }
 })
 

@@ -56,6 +56,7 @@
       </span>
 
       <button class="mic-btn" type="button" @click="hmi.voiceOpen = true">
+        <span v-if="hmi.wakeState !== 'off'" class="wake-led" aria-hidden="true"></span>
         <HmiIcon name="mic" :size="20" />
         <span>麦克风</span>
       </button>
@@ -380,6 +381,14 @@ onBeforeUnmount(() => window.clearInterval(timer))
   transform: scale(0.95);
   background: var(--hmi-accent);
   color: var(--hmi-accent-text);
+}
+
+.wake-led {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.22);
 }
 
 .clock-box {

@@ -25,6 +25,8 @@ services/core/models/piper/
 services/core/models/llm/
 services/core/models/asr/model.tar.bz2
 services/core/models/asr/sherpa-onnx-*/
+services/core/models/kws/*.tar.bz2
+services/core/models/kws/sherpa-onnx-kws-*/
 # 注意：services/core/models/asr/hotwords.txt 必须入库（install.sh 从源码树拷贝它）
 
 # forkAI V2: 运行时数据（任务流实例与引擎快照，车端产生）

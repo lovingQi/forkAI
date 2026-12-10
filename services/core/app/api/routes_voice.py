@@ -23,6 +23,7 @@ from ..asr.cloud import (
     probe_asr_model,
     transcribe,
 )
+from ..asr.kws import AdaptiveSpeechVad, sanitize_wake_word
 from ..asr.pcm_wav import pcm16_stats, pcm16_to_wav
 from ..config import now_ms, save_runtime_models
 from ..nlu.llm import LLM_CATALOG, LLM_CATALOG_IDS, current_llm_model
@@ -772,6 +773,335 @@ async def ws_audio(ws: WebSocket):
                     data={"metric": {"kind": "asr", "model": model, "where": "cloud", "ok": True, "ms": asr_ms}},
                 )
             await run_final(text, tid)
+    except WebSocketDisconnect:
+        pass
+    except RuntimeError:
+        pass
+
+
+_SLEEP_PHRASES = {
+    "退出",
+    "退出对话",
+    "退出语音",
+    "退出唤醒",
+    "退出聆听",
+    "回到待命",
+    "待命",
+    "退下",
+    "休眠",
+    "不用了",
+    "没事了",
+    "关闭语音",
+    "结束",
+    "结束对话",
+    "好了",
+    "先这样",
+    "再见",
+    "拜拜",
+}
+
+
+def is_wake_sleep_phrase(text: str) -> bool:
+    cleaned = sanitize_wake_word(text)
+    if not cleaned:
+        return False
+    if cleaned in _SLEEP_PHRASES:
+        return True
+    trimmed = cleaned.rstrip("吧啊呀嘛呢哈哦啦")
+    return bool(trimmed and trimmed in _SLEEP_PHRASES)
+
+
+@router.get("/api/voice/wake-status")
+async def wake_status(request: Request, _client_id: str = Depends(auth)):
+    kws = getattr(request.app.state, "kws", None)
+    if kws is None:
+        return {"available": False, "enabled": False, "error": "kws_not_initialized"}
+    return kws.status()
+
+
+@router.websocket("/ws/wake")
+async def ws_wake(ws: WebSocket):
+    """离线语音唤醒 + 自动端点收尾 + 连续对话 WebSocket。
+
+    协议：
+    - 客户端首帧文本 JSON：{"pairToken": "..."}
+    - 客户端后续二进制帧：16kHz mono PCM16（100ms/块）
+    - 客户端控制文本帧：
+      - {"event":"tts_state","speaking":true|false}
+      - {"event":"tts_done"}
+      - {"event":"pause"} / {"event":"resume"}
+      - {"event":"sleep"}
+    - 服务端消息：
+      - {"type":"wake_ready","status":{...}}
+      - {"type":"wake_detected","keyword":"...","utterance":"好的，我在","audioBase64":...}
+      - {"type":"wake_state","state":"standby"|"listening"|"recognizing"|"replying","timeoutMs":...,"hint":...,"reason":...}
+      - {"type":"wake_vad","speaking":true}
+      - {"type":"wake_result","text":"...","utterance":"...","succeed":true|false}
+    """
+    await ws.accept()
+    sessions = ws.app.state.sessions
+    cfg = ws.app.state.cfg
+    bus = ws.app.state.bus
+    kws = getattr(ws.app.state, "kws", None)
+    hmi_store = getattr(ws.app.state, "hmi_store", None)
+
+    try:
+        first_raw = await asyncio.wait_for(ws.receive_text(), timeout=5.0)
+        first = json.loads(first_raw)
+    except Exception:
+        await ws.close(code=4401)
+        return
+
+    rec = sessions.resolve_token(first.get("pairToken"))
+    if not rec:
+        await ws.close(code=4401)
+        return
+    client_id = rec["clientId"]
+
+    if kws is None or not kws.available:
+        await _ws_send_json(
+            ws,
+            {
+                "type": "wake_ready",
+                "status": kws.status() if kws is not None else {"available": False, "enabled": False},
+            },
+        )
+        await ws.close(code=4404)
+        return
+
+    def _wake_settings() -> tuple[bool, int]:
+        if hmi_store is not None:
+            pub = hmi_store.get_public()
+            return bool(pub.get("wakeEnabled", True)), int(pub.get("wakeContinuousSeconds", 15))
+        kws_cfg = cfg.get("kws") or {}
+        return bool(kws_cfg.get("enabled", True)), int(kws_cfg.get("continuous_timeout_s", 15))
+
+    kws_cfg = cfg.get("kws") or {}
+    sr = int((cfg.get("asr") or {}).get("sample_rate", 16000))
+    vad = AdaptiveSpeechVad(
+        sample_rate=sr,
+        timeout_s=float(kws_cfg.get("continuous_timeout_s", 15)),
+        silence_end_s=float(kws_cfg.get("silence_end_s", 1.2)),
+        max_utterance_s=float(kws_cfg.get("max_utterance_s", 12.0)),
+        min_speech_rms=float(kws_cfg.get("min_speech_rms", 350.0)),
+    )
+
+    kws_ver, spotter, kws_stream = kws.create_stream()
+    state = "standby"  # standby | wait_tts | listening | recognizing
+    next_after_tts = "listening"
+    wait_tts_deadline = 0.0
+    paused = False
+    tts_speaking = False
+    empty_streak = 0
+
+    def _ensure_kws_stream() -> None:
+        nonlocal kws_ver, spotter, kws_stream
+        if kws.version != kws_ver or kws_stream is None:
+            kws_ver, spotter, kws_stream = kws.create_stream()
+
+    def _arm_for_dialog(timeout_s: int) -> None:
+        sessions.arm_wake(client_id)
+        # 保证唤醒武装覆盖连续对话窗口与识别时间
+        min_until = now_ms() + max(int(cfg.get("wakeArmMs", 30000)), (timeout_s + 15) * 1000)
+        if getattr(sessions, "_wake_armed_until", 0) < min_until:
+            sessions._wake_armed_until = min_until
+
+    async def _enter_listening(hint: str = "") -> None:
+        nonlocal state
+        _, cont_s = _wake_settings()
+        timeout_s = cont_s if cont_s > 0 else 10
+        vad.reset(timeout_s=float(timeout_s))
+        _arm_for_dialog(timeout_s)
+        state = "listening"
+        payload: dict = {"type": "wake_state", "state": "listening", "timeoutMs": timeout_s * 1000}
+        if hint:
+            payload["hint"] = hint
+        await _ws_send_json(ws, payload)
+
+    async def _enter_standby(reason: str = "") -> None:
+        nonlocal state, empty_streak
+        empty_streak = 0
+        vad.reset()
+        if spotter is not None and kws_stream is not None:
+            spotter.reset_stream(kws_stream)
+        state = "standby"
+        payload: dict = {"type": "wake_state", "state": "standby"}
+        if reason:
+            payload["reason"] = reason
+        await _ws_send_json(ws, payload)
+
+    await _ws_send_json(ws, {"type": "wake_ready", "status": kws.status()})
+    await _ws_send_json(ws, {"type": "wake_state", "state": "standby"})
+
+    try:
+        while True:
+            msg = await ws.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+
+            raw_text = msg.get("text")
+            if raw_text:
+                try:
+                    ev = json.loads(raw_text)
+                except Exception:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                kind = ev.get("event")
+                if kind == "pause":
+                    paused = True
+                    vad.reset()
+                    if spotter is not None and kws_stream is not None:
+                        spotter.reset_stream(kws_stream)
+                elif kind == "resume":
+                    paused = False
+                    if state == "listening":
+                        _, cont_s = _wake_settings()
+                        vad.reset(timeout_s=float(cont_s if cont_s > 0 else 10))
+                elif kind == "tts_state":
+                    tts_speaking = bool(ev.get("speaking"))
+                    if not tts_speaking and spotter is not None and kws_stream is not None:
+                        spotter.reset_stream(kws_stream)
+                elif kind == "tts_done":
+                    tts_speaking = False
+                    if state == "wait_tts":
+                        if next_after_tts == "listening":
+                            await _enter_listening()
+                        else:
+                            await _enter_standby("done")
+                elif kind == "sleep":
+                    await _enter_standby("sleep")
+                continue
+
+            data_bytes = msg.get("bytes")
+            if not data_bytes:
+                continue
+
+            enabled, cont_s = _wake_settings()
+            if not enabled or paused:
+                continue
+
+            # 等待 TTS 播完的超时兜底，防止前端未回传 tts_done 卡死
+            if state == "wait_tts":
+                if time.monotonic() >= wait_tts_deadline:
+                    if next_after_tts == "listening":
+                        await _enter_listening()
+                    else:
+                        await _enter_standby("done")
+                continue
+
+            if tts_speaking:
+                continue
+
+            if state == "standby":
+                _ensure_kws_stream()
+                hit = await asyncio.to_thread(kws.feed, spotter, kws_stream, data_bytes, sr)
+                if hit:
+                    _arm_for_dialog(cont_s if cont_s > 0 else 10)
+                    wake_text = render("wake_ack")
+                    spoken = await synthesize(wake_text, "wake", cfg)
+                    tr = _tracer_of(ws)
+                    tid = tr.begin("utterance", f"唤醒：{hit}") if tr is not None else None
+                    _emit(tr, "HEAR", f"离线唤醒词：{hit}", status="ok", trace_id=tid)
+                    bus.broadcast(
+                        "wake_armed",
+                        {"clientId": client_id, "until": getattr(sessions, "_wake_armed_until", now_ms() + cfg["wakeArmMs"])},
+                    )
+                    state = "wait_tts"
+                    next_after_tts = "listening"
+                    wait_tts_deadline = time.monotonic() + 8.0
+                    await _ws_send_json(
+                        ws,
+                        {
+                            "type": "wake_detected",
+                            "keyword": hit,
+                            "utterance": spoken["text"],
+                            "audioBase64": spoken["audio_base64"],
+                            "ttsEngine": spoken["engine"],
+                        },
+                    )
+                continue
+
+            if state == "listening":
+                vad_ev, pcm = vad.feed(data_bytes)
+                if vad_ev == "speech_start":
+                    await _ws_send_json(ws, {"type": "wake_vad", "speaking": True})
+                    continue
+                if vad_ev == "timeout":
+                    await _enter_standby("timeout")
+                    continue
+                if vad_ev != "speech_end":
+                    continue
+
+                # 说话结束 → 提交云端高精度 ASR + NLU/LLM
+                state = "recognizing"
+                await _ws_send_json(ws, {"type": "wake_state", "state": "recognizing"})
+                stats = pcm16_stats(pcm, sr)
+                model = current_asr_model(cfg)
+                tr = _tracer_of(ws)
+                tid = tr.begin("utterance", "语音唤醒指令") if tr is not None else None
+                t_asr = time.perf_counter()
+                print(
+                    f"[forkai-core] wake ASR submit model={model} pcm_ms={stats['ms']} "
+                    f"pcm_bytes={stats['bytes']} peak={stats['peak']}",
+                    flush=True,
+                )
+                wav = pcm16_to_wav(pcm, sr)
+                heard = ""
+                if stats["bytes"] > 0 and cloud_asr_enabled(cfg):
+                    try:
+                        heard = (await transcribe(cfg, wav) or "").strip()
+                    except ASRError as e:
+                        print(f"[forkai-core] wake ASR fail reason={e}", flush=True)
+                        heard = ""
+
+                if not heard:
+                    empty_streak += 1
+                    if empty_streak >= 2:
+                        await _enter_standby("timeout")
+                        continue
+                    # 单次短噪/空识别继续等待，连续 2 次空识别自动回待命防止一直卡在聆听
+                    await _enter_listening(hint="没听清，请继续说，或说「退出」回到待命")
+                    continue
+
+                empty_streak = 0
+                if is_wake_sleep_phrase(heard):
+                    bye_spoken = await synthesize("好的，有需要随时叫我", "ok", cfg)
+                    state = "wait_tts"
+                    next_after_tts = "standby"
+                    wait_tts_deadline = time.monotonic() + 8.0
+                    await _ws_send_json(
+                        ws,
+                        {
+                            "type": "wake_sleep_ack",
+                            "text": heard,
+                            "utterance": bye_spoken["text"],
+                            "audioBase64": bye_spoken["audio_base64"],
+                            "ttsEngine": bye_spoken["engine"],
+                        },
+                    )
+                    continue
+
+                bus.broadcast("asr_final", {"clientId": client_id, "channel": "cabin", "text": heard})
+                _arm_for_dialog(cont_s if cont_s > 0 else 10)
+                out = await run_utterance(ws, client_id, "cabin", heard, tid)
+                await _ws_send_json(
+                    ws,
+                    {
+                        "type": "wake_result",
+                        "text": heard,
+                        "utterance": str(out.get("utterance") or ""),
+                        "succeed": bool(out.get("succeed", True)),
+                    },
+                )
+                next_after_tts = "listening" if cont_s > 0 else "standby"
+                if out.get("utterance"):
+                    state = "wait_tts"
+                    wait_tts_deadline = time.monotonic() + 12.0
+                elif next_after_tts == "listening":
+                    await _enter_listening()
+                else:
+                    await _enter_standby("done")
     except WebSocketDisconnect:
         pass
     except RuntimeError:

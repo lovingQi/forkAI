@@ -5,6 +5,13 @@ import os
 import secrets
 from pathlib import Path
 
+from ..asr.kws import (
+    DEFAULT_WAKE_CONTINUOUS_S,
+    DEFAULT_WAKE_SENSITIVITY,
+    DEFAULT_WAKE_WORD,
+    SENSITIVITY_PRESETS,
+    sanitize_wake_word,
+)
 from ..config import CORE_ROOT, now_ms
 
 _THEMES = {"light", "dark"}
@@ -46,7 +53,32 @@ class HmiStore:
             "idleSeconds": self._idle(),
             "standbyPoint": self._data.get("standbyPoint") or None,
             "hasPassword": bool(self._data.get("password")),
+            "wakeEnabled": self._wake_enabled(),
+            "wakeWord": self._wake_word(),
+            "wakeSensitivity": self._wake_sensitivity(),
+            "wakeContinuousSeconds": self._wake_continuous(),
         }
+
+    def _wake_enabled(self) -> bool:
+        val = self._data.get("wakeEnabled")
+        return True if val is None else bool(val)
+
+    def _wake_word(self) -> str:
+        raw = sanitize_wake_word(str(self._data.get("wakeWord") or ""))
+        return raw or DEFAULT_WAKE_WORD
+
+    def _wake_sensitivity(self) -> str:
+        val = str(self._data.get("wakeSensitivity") or DEFAULT_WAKE_SENSITIVITY)
+        return val if val in SENSITIVITY_PRESETS else DEFAULT_WAKE_SENSITIVITY
+
+    def _wake_continuous(self) -> int:
+        try:
+            v = int(self._data.get("wakeContinuousSeconds", DEFAULT_WAKE_CONTINUOUS_S))
+        except (TypeError, ValueError):
+            v = DEFAULT_WAKE_CONTINUOUS_S
+        if v == 0 or 5 <= v <= 60:
+            return v
+        return DEFAULT_WAKE_CONTINUOUS_S
 
     def _volume(self) -> int:
         try:
@@ -94,6 +126,29 @@ class HmiStore:
             if sp is not None and not isinstance(sp, str):
                 return "invalid_params"
             nxt["standbyPoint"] = (sp or "").strip() or None
+        if "wakeEnabled" in patch:
+            if not isinstance(patch["wakeEnabled"], bool):
+                return "invalid_params"
+            nxt["wakeEnabled"] = patch["wakeEnabled"]
+        if "wakeWord" in patch:
+            if not isinstance(patch["wakeWord"], str):
+                return "invalid_params"
+            cleaned = sanitize_wake_word(patch["wakeWord"])
+            if not cleaned:
+                return "invalid_wake_word"
+            nxt["wakeWord"] = cleaned
+        if "wakeSensitivity" in patch:
+            if patch["wakeSensitivity"] not in SENSITIVITY_PRESETS:
+                return "invalid_params"
+            nxt["wakeSensitivity"] = patch["wakeSensitivity"]
+        if "wakeContinuousSeconds" in patch:
+            try:
+                v = int(patch["wakeContinuousSeconds"])
+            except (TypeError, ValueError):
+                return "invalid_params"
+            if not (v == 0 or 5 <= v <= 60):
+                return "invalid_params"
+            nxt["wakeContinuousSeconds"] = v
         self._data = nxt
         self._save()
         return None
