@@ -16,6 +16,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getEngineStatus } from '@/api/flows'
+import { useConsoleStore } from '@/stores/console'
 import { useSessionStore } from '@/stores/session'
 import { useTraceStore } from '@/stores/trace'
 import { useHmiStore } from '@/hmi/stores/hmi'
@@ -30,6 +31,7 @@ import { useIdleTimer } from '@/hmi/composables/useIdleTimer'
 import { useWakeVoice } from '@/hmi/composables/useWakeVoice'
 import '@/hmi/styles/hmi.css'
 
+const consoleStore = useConsoleStore()
 const session = useSessionStore()
 const trace = useTraceStore()
 const hmi = useHmiStore()
@@ -69,6 +71,7 @@ onMounted(async () => {
     hmi.applyTheme()
   }
   void hmi.loadFaultCatalog()
+  consoleStore.loadStatus().catch(() => {})
   try {
     const st = await getEngineStatus()
     session.syncEngineStatus(st)

@@ -87,6 +87,11 @@ async function enter() {
     } catch {
       /* 车端未就绪时主页仍可打开 */
     }
+    try {
+      await consoleStore.loadStatus()
+    } catch {
+      /* 控制台限值拉取失败时后续进入页面再重试 */
+    }
   }
   consoleStore.finishBoot()
   stripAuthQuery()

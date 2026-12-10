@@ -226,8 +226,8 @@ const summaryText = computed(() => {
 })
 
 async function run() {
-  const limits = consoleStore.status?.limits?.forkLift
-  if (draft.template === 'fork' && limits) {
+  const limits = forkLimits.value
+  if (draft.template === 'fork') {
     draft.forkPos = Math.min(limits.max, Math.max(limits.min, draft.forkPos))
     const current = Number(robot.forkInfo?.fork_height ?? draft.forkPos)
     if (Math.abs(draft.forkPos - current) > limits.confirmThreshold) {

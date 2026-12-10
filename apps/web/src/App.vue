@@ -182,6 +182,7 @@ async function onUnpaired() {
       await session.pairAsLocal(kiosk)
       await robot.loadInitial()
       robot.connectWs()
+      await consoleStore.loadStatus().catch(() => {})
       return
     } catch {
       consoleStore.clearKiosk()
