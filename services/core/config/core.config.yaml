@@ -91,8 +91,11 @@ kws:
 cabin_listen:
   enabled: false
   device: null
-# 货叉升降（车型相关，真车按车型调整；P1500/P2000: 75~210mm）
+# 货叉升降：优先读取车端 fork_info（fork_down/fork_up）或车端 robot_adapter.json 对应车型配置；
+# 下方 min_pos/max_pos 仅在无车端配置（开发机/Mock）时作为兜底默认值
 fork:
+  adapter_path: /usr/local/urobot/params/device/robot_adapter.json
+  params_path: /usr/local/urobot/params/params.json
   min_pos: 75
   max_pos: 210
   step: 50

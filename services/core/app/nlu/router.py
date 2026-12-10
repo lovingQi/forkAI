@@ -13,6 +13,7 @@ parse_intent(text, llm, cfg) -> list[dict]：
 import re
 import time
 
+from ..jarvis.fork_limits import resolve_fork_lift_limits
 from ..jarvis.station_names import resolve_station_name
 from .llm import LLMClient
 from .prompts import INTENT_NAMES
@@ -116,9 +117,7 @@ def sanitize_slots(name: str, slots: dict, cfg: dict | None) -> dict:
         if n <= 10:
             n = n * 1000
         n = int(round(n))
-        fork = cfg.get("fork") or {}
-        lo = int(fork.get("min_pos", 75))
-        hi = int(fork.get("max_pos", 210))
+        lo, hi = resolve_fork_lift_limits(cfg)
         out["n"] = max(lo, min(hi, n))
     elif name == "SPEED_SET":
         n = out.get("n")

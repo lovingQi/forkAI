@@ -34,6 +34,7 @@ class JarvisClient:
         self._map_poses_at = 0.0
         self._map_cache_gen = 0
         self._last_state_map_name = ""
+        self.last_fork_info: dict | None = None
 
     def _url(self, path: str) -> str:
         return f"{self._base}{path}"
@@ -50,6 +51,9 @@ class JarvisClient:
     async def get_state(self):
         state = await self._get("/api/state", "state")
         if isinstance(state, dict):
+            fi = state.get("fork_info")
+            if isinstance(fi, dict):
+                self.last_fork_info = dict(fi)
             mname = str(state.get("map_name") or "").strip()
             if mname:
                 if self._last_state_map_name and mname != self._last_state_map_name:

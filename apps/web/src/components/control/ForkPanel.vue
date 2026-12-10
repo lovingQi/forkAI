@@ -55,8 +55,18 @@ const consoleStore = useConsoleStore()
 const height = computed(() => Number(robot.forkInfo?.fork_height ?? 0))
 const reach = computed(() => Number(robot.forkInfo?.fork_cur_dis ?? 0))
 const extendShown = computed(() => robot.forkInfo && Object.prototype.hasOwnProperty.call(robot.forkInfo, 'fork_cur_dis'))
-const liftMin = computed(() => consoleStore.status?.limits.forkLift.min ?? 75)
-const liftMax = computed(() => consoleStore.status?.limits.forkLift.max ?? 210)
+const liftMin = computed(() => {
+  const down = Number(robot.forkInfo?.fork_down)
+  const up = Number(robot.forkInfo?.fork_up)
+  if (Number.isFinite(down) && Number.isFinite(up) && up > 0 && down >= 0 && down < up) return Math.round(down)
+  return consoleStore.status?.limits.forkLift.min ?? 75
+})
+const liftMax = computed(() => {
+  const down = Number(robot.forkInfo?.fork_down)
+  const up = Number(robot.forkInfo?.fork_up)
+  if (Number.isFinite(down) && Number.isFinite(up) && up > 0 && down >= 0 && down < up) return Math.round(up)
+  return consoleStore.status?.limits.forkLift.max ?? 210
+})
 const liftStep = computed(() => consoleStore.status?.limits.forkLift.step ?? 50)
 const extMax = computed(() => {
   const reported = Number(robot.forkInfo?.fork_max_dis ?? consoleStore.status?.limits.forkExtend.max ?? 640)

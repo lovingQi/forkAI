@@ -344,8 +344,18 @@ const coaching = computed<{ tone: 'danger' | 'warn'; icon: HmiIconName; text: st
   return null
 })
 
-const forkMin = computed(() => consoleStore.status?.limits?.forkLift?.min ?? 75)
-const forkMax = computed(() => consoleStore.status?.limits?.forkLift?.max ?? 210)
+const forkMin = computed(() => {
+  const down = Number(robot.forkInfo?.fork_down)
+  const up = Number(robot.forkInfo?.fork_up)
+  if (Number.isFinite(down) && Number.isFinite(up) && up > 0 && down >= 0 && down < up) return Math.round(down)
+  return consoleStore.status?.limits?.forkLift?.min ?? 75
+})
+const forkMax = computed(() => {
+  const down = Number(robot.forkInfo?.fork_down)
+  const up = Number(robot.forkInfo?.fork_up)
+  if (Number.isFinite(down) && Number.isFinite(up) && up > 0 && down >= 0 && down < up) return Math.round(up)
+  return consoleStore.status?.limits?.forkLift?.max ?? 210
+})
 const forkHeightRaw = computed(() => {
   const h = robot.forkInfo?.fork_height
   return h == null ? null : Math.round(Number(h))

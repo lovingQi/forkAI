@@ -13,6 +13,7 @@ import math
 import time
 
 from .faults import explain_current_faults, summarize_alarm_text
+from .jarvis.fork_limits import resolve_fork_lift_limits
 from .jarvis.routes_builder import build_fork_route, build_route
 from .jarvis.station_names import resolve_station_fields, resolve_station_name
 from .nlu.rules import FORK_INTENTS, MOTION_INTENTS, TASK_INTENTS
@@ -330,11 +331,13 @@ class IntentExecutor:
 
     # ---- 货叉升降（步骤18-20）----
 
-    def _fork_cfg(self) -> dict:
+    def _fork_cfg(self, fork_info: dict | None = None) -> dict:
         c = self._cfg.get("fork", {}) or {}
+        info = fork_info if isinstance(fork_info, dict) else getattr(self._jarvis, "last_fork_info", None)
+        lo, hi = resolve_fork_lift_limits(self._cfg, info)
         return {
-            "min_pos": int(c.get("min_pos", 75)),
-            "max_pos": int(c.get("max_pos", 210)),
+            "min_pos": lo,
+            "max_pos": hi,
             "wait": int(c.get("wait", 20)),
             "tolerance": int(c.get("tolerance", 20)),
             "confirm_threshold": int(c.get("confirm_threshold", 100)),
@@ -351,6 +354,7 @@ class IntentExecutor:
         return h if isinstance(h, (int, float)) else None
 
     async def _handle_fork(self, intent: dict, ctx: dict) -> dict:
+        current = await self._current_fork_height()
         cfg = self._fork_cfg()
         name = intent["name"]
         if name == "FORK_LIFT_UP":
@@ -363,7 +367,6 @@ class IntentExecutor:
             key, direction = "fork_to", "调"
 
         # 安全确认：|目标-当前叉高| > confirm_threshold 时挂起待确认（ParamDialogue 接管）
-        current = await self._current_fork_height()
         if current is not None and abs(pos - current) > cfg["confirm_threshold"]:
             self._dialogue.start_fork_confirm(ctx["client_id"], pos, key)
             return {

@@ -5,6 +5,7 @@ import time
 
 from ..config import now_ms
 from ..jarvis.client import JarvisError
+from ..jarvis.fork_limits import resolve_fork_extend_limits, resolve_fork_lift_limits
 from ..jarvis.routes_builder import build_fork_extend_route, build_fork_route
 
 # 符号与 executor 真车实测一致：前进左正右负；后退左负右正。
@@ -89,6 +90,9 @@ class ConsoleController:
         self._lock = asyncio.Lock()
 
     def status(self) -> dict:
+        fork_info = getattr(self._jarvis, "last_fork_info", None)
+        lift_min, lift_max = resolve_fork_lift_limits(self._cfg, fork_info)
+        ext_min, ext_max = resolve_fork_extend_limits(self._cfg, fork_info)
         return {
             "estopLatched": self._estop_latched,
             "avoidEnabled": self._avoid_enabled,
@@ -105,14 +109,14 @@ class ConsoleController:
                 },
                 "rot": int(self._watchdog.rot_mag),
                 "forkLift": {
-                    "min": self._lift_min,
-                    "max": self._lift_max,
+                    "min": lift_min,
+                    "max": lift_max,
                     "step": self._lift_step,
                     "confirmThreshold": self._confirm_threshold,
                 },
                 "forkExtend": {
-                    "min": self._ext_min,
-                    "max": self._ext_max,
+                    "min": ext_min,
+                    "max": ext_max,
                     "step": self._ext_step,
                     "tolerance": self._ext_tol,
                 },
@@ -300,7 +304,7 @@ class ConsoleController:
             if axis == "lift":
                 current = info.get("fork_height")
                 current = int(current) if isinstance(current, (int, float)) else 0
-                lo, hi = self._lift_min, self._lift_max
+                lo, hi = resolve_fork_lift_limits(self._cfg, info)
                 step = self._lift_step
                 wait, tol = self._lift_wait, self._lift_tol
             elif axis == "extend":

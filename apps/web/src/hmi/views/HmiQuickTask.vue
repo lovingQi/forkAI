@@ -177,7 +177,15 @@ const endOptions: Array<{ id: EndAction; label: string; icon: HmiIconName }> = [
   { id: 'charge', label: '返回充电桩', icon: 'charge' }
 ]
 
-const forkLimits = computed(() => consoleStore.status?.limits?.forkLift || { min: 75, max: 210, confirmThreshold: 80 })
+const forkLimits = computed(() => {
+  const base = consoleStore.status?.limits?.forkLift || { min: 75, max: 210, confirmThreshold: 80 }
+  const down = Number(robot.forkInfo?.fork_down)
+  const up = Number(robot.forkInfo?.fork_up)
+  if (Number.isFinite(down) && Number.isFinite(up) && up > 0 && down >= 0 && down < up) {
+    return { ...base, min: Math.round(down), max: Math.round(up) }
+  }
+  return base
+})
 const forkPresets = computed(() => {
   const { min, max } = forkLimits.value
   return [min, Math.round((min + max) * 0.45), Math.round((min + max) * 0.75), max].filter(

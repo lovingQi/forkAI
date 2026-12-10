@@ -228,7 +228,7 @@ function forkInfo() {
     fork_height: state.fork_height,
     sub_type: 2,
     fork_up: 210,
-    fork_down: 0,
+    fork_down: 75,
     flap: true,
     ctrl_flag: true
   }
