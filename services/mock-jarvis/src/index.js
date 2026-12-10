@@ -174,7 +174,12 @@ function loadInitialMapData() {
     const cfgPath = path.join(MAP_DIR, 'map.json')
     if (fs.existsSync(cfgPath)) {
       const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
-      const entry = resolveMapEntry(cfg?.name)
+      let rawName = String(cfg?.name || '').trim()
+      const rawProj = String(cfg?.project || '').trim()
+      if (rawName.toLowerCase().startsWith(COMPAT_3D_MAP_PREFIX) && rawName.toLowerCase().endsWith('.json')) {
+        rawName = rawProj || `${rawName.slice(COMPAT_3D_MAP_PREFIX.length, -5)}/project.json`
+      }
+      const entry = resolveMapEntry(rawName || rawProj)
       if (entry.ok) target = entry.name
     }
   } catch {
@@ -1161,7 +1166,19 @@ function handleControl(action, payload) {
             existing = {}
           }
         }
-        existing.name = loaded.name
+        if (entry.isPackage) {
+          const assetId = loaded.name.split('/')[0]
+          const compatName = `${COMPAT_3D_MAP_PREFIX}${assetId}.json`
+          const compatPath = path.join(MAP_DIR, compatName)
+          const tmpCompat = path.join(MAP_DIR, `.mock_compat_${process.pid}_${Date.now()}.tmp`)
+          try { fs.linkSync(entry.map2dPath, tmpCompat) } catch { fs.copyFileSync(entry.map2dPath, tmpCompat) }
+          fs.renameSync(tmpCompat, compatPath)
+          existing.name = compatName
+          existing.project = loaded.name
+        } else {
+          existing.name = loaded.name
+          delete existing.project
+        }
         const tmpPath = path.join(MAP_DIR, `.mock_map_tmp_${process.pid}_${Date.now()}.json`)
         fs.writeFileSync(tmpPath, JSON.stringify(existing, null, 2) + '\n', 'utf8')
         fs.renameSync(tmpPath, cfgPath)

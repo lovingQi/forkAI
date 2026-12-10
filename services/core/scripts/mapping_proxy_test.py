@@ -171,8 +171,10 @@ async def main() -> int:
                         "3D 运行地图发布走 /runtime.zip 并原子更新 map.json",
                         pub3d.status_code == 200
                         and (tdir / "yard-3d-01" / "project.json").is_file()
+                        and (tdir / "__3d_map_2d__yard-3d-01.json").is_file()
                         and not (tdir / "yard-3d-01" / "mapping_state.mcap").exists()
-                        and json.loads(idx_file.read_text(encoding="utf-8")) == {"name": "yard-3d-01/project.json"}
+                        and json.loads(idx_file.read_text(encoding="utf-8"))
+                        == {"name": "__3d_map_2d__yard-3d-01.json", "project": "yard-3d-01/project.json"}
                         and list3d.status_code == 200
                         and list3d.json().get("selectedName") == "yard-3d-01/project.json",
                         f"status={pub3d.status_code} body={pub3d.text[:180]}",
@@ -215,7 +217,9 @@ async def main() -> int:
                             pub3d_same.status_code == 200
                             and same_body.get("activated") is True
                             and (vdir / "yard-same-dir" / "project.json").is_file()
-                            and json.loads((vdir / "map.json").read_text(encoding="utf-8")) == {"name": "yard-same-dir/project.json"}
+                            and (vdir / "__3d_map_2d__yard-same-dir.json").is_file()
+                            and json.loads((vdir / "map.json").read_text(encoding="utf-8"))
+                            == {"name": "__3d_map_2d__yard-same-dir.json", "project": "yard-same-dir/project.json"}
                             and (same_body.get("activation") or {}).get("status") == "saved_offline",
                             f"status={pub3d_same.status_code} body={pub3d_same.text[:220]}",
                         )

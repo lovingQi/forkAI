@@ -654,11 +654,14 @@ class VehicleMapService:
             return "", False
         if not isinstance(raw, dict):
             return "", False
-        name = str(raw.get("name") or "").strip()
+        name = _parse_map_index_entry(raw)
         return name, bool(name)
 
     def write_configured_map(self, name: str) -> str:
-        """原子更新 map.json 中的 name 字段（保留其他已有字段），支持 2D 单文件与 3D 地图包。"""
+        """原子更新 map.json（保留其他已有字段）：
+        - 2D 单文件：{"name": "<file>.json"}（移除残留 project 并清理旧 3D 兼容镜像）
+        - 3D 地图包：先同步扁平 2D 镜像，再写 {"name": "__3d_map_2d__<id>.json", "project": "<id>/project.json"}
+        """
         with self._write_lock:
             entry = self.resolve_map_entry(name)
             map_entry = entry["mapEntry"]
@@ -674,7 +677,14 @@ class VehicleMapService:
                         existing = loaded
                 except Exception:
                     existing = {}
-            existing["name"] = map_entry
+            if entry["dimension"] == "3d":
+                compat_name = _sync_compat_3d_mirror(root, entry["id"], entry["map2dPath"], create_if_missing=True)
+                existing["name"] = compat_name or f"{_COMPAT_3D_MAP_PREFIX}{entry['id']}.json"
+                existing["project"] = map_entry
+            else:
+                _cleanup_compat_3d_mirrors(root)
+                existing["name"] = map_entry
+                existing.pop("project", None)
             _atomic_write_json(cfg_path, existing)
             dfd = os.open(str(root), os.O_RDONLY)
             try:
@@ -1003,6 +1013,8 @@ class VehicleMapService:
                 path = entry["map2dPath"]
 
             validated = validate_umcl_data(data)
+            if "Objs" not in validated:
+                validated["Objs"] = {}
             existed = path.is_file()
             if not create and not existed:
                 raise VehicleMapError("map_not_found", f"待保存地图不存在：{entry['id']}", 404)
@@ -1037,26 +1049,89 @@ class VehicleMapService:
             }
 
 
-def _refresh_compat_3d_mirror(root_dir: Path, asset_id: str, map2d_path: Path) -> None:
-    """若根目录下存在 7273 兼容 2D 镜像 __3d_map_2d__<asset_id>.json，则原子刷新到最新 map_2d.json。"""
-    compat_path = root_dir / f"{_COMPAT_3D_MAP_PREFIX}{asset_id}.json"
-    if not compat_path.exists() and not compat_path.is_symlink():
-        return
+def _parse_map_index_entry(raw: dict[str, Any]) -> str:
+    """从 map.json 解析规范地图入口（*.json 或 <asset-id>/project.json），兼容新双字段与旧单字段格式。"""
+    raw_name = str(raw.get("name") or "").strip()
+    raw_project = str(raw.get("project") or "").strip()
+    low_name = raw_name.lower()
+    if low_name.startswith(_COMPAT_3D_MAP_PREFIX) and low_name.endswith(".json"):
+        if raw_project:
+            return raw_project
+        asset_id = raw_name[len(_COMPAT_3D_MAP_PREFIX):-5]
+        if asset_id and _ASSET_ID_RE.fullmatch(asset_id):
+            return f"{asset_id}/project.json"
+    if raw_name:
+        return raw_name
+    return raw_project
+
+
+def _cleanup_compat_3d_mirrors(root_dir: Path, keep_name: str = "") -> None:
+    try:
+        for child in root_dir.iterdir():
+            fname = child.name
+            if fname == keep_name:
+                continue
+            low = fname.lower()
+            if low.startswith(_COMPAT_3D_MAP_PREFIX) and low.endswith(".json"):
+                if child.is_file() or child.is_symlink():
+                    try:
+                        child.unlink()
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+
+
+def _sync_compat_3d_mirror(
+    root_dir: Path,
+    asset_id: str,
+    map2d_path: Path,
+    *,
+    create_if_missing: bool = True,
+) -> str:
+    """原子同步根目录下的扁平 2D 兼容文件 __3d_map_2d__<asset_id>.json，确保包含 Objs 字段。"""
+    compat_name = f"{_COMPAT_3D_MAP_PREFIX}{asset_id}.json"
+    compat_path = root_dir / compat_name
+    if not create_if_missing and not compat_path.exists() and not compat_path.is_symlink():
+        return ""
     if not map2d_path.is_file():
-        return
+        return ""
     tmp = root_dir / f".compat_2d.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
     try:
-        try:
-            os.link(map2d_path, tmp)
-        except OSError:
-            shutil.copy2(map2d_path, tmp)
+        raw_bytes = map2d_path.read_bytes()
+        src_st = map2d_path.stat()
+        has_objs = b'"Objs"' in raw_bytes
+        if has_objs:
+            try:
+                os.link(map2d_path, tmp)
+            except OSError:
+                shutil.copy2(map2d_path, tmp)
+        else:
+            parsed = json.loads(raw_bytes.decode("utf-8"))
+            if isinstance(parsed, dict) and "Objs" not in parsed:
+                parsed["Objs"] = {}
+            payload = (json.dumps(parsed, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            with open(tmp, "wb") as f:
+                f.write(payload)
+                f.flush()
+                os.fsync(f.fileno())
+            os.utime(tmp, ns=(src_st.st_atime_ns, src_st.st_mtime_ns))
         os.replace(tmp, compat_path)
-    except OSError:
+        if create_if_missing:
+            _cleanup_compat_3d_mirrors(root_dir, keep_name=compat_name)
+        return compat_name
+    except Exception:
         try:
             if tmp.exists():
                 tmp.unlink()
         except OSError:
             pass
+        return ""
+
+
+def _refresh_compat_3d_mirror(root_dir: Path, asset_id: str, map2d_path: Path) -> None:
+    """若根目录下存在 7273/SFTP 兼容 2D 镜像 __3d_map_2d__<asset_id>.json，则原子刷新到最新 map_2d.json。"""
+    _sync_compat_3d_mirror(root_dir, asset_id, map2d_path, create_if_missing=False)
 
 
 _ASSET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -1205,7 +1280,7 @@ class TraverseMapDeployService:
             return "", False
         if not isinstance(raw, dict):
             return "", False
-        name = str(raw.get("name") or "").strip()
+        name = _parse_map_index_entry(raw)
         if not _safe_rel_path(name) or not name.endswith("/project.json"):
             return "", False
         return name, True
@@ -1362,7 +1437,10 @@ class TraverseMapDeployService:
                 if nav_file.stat().st_size > _MAX_3D_NAV_JSON_BYTES:
                     raise VehicleMapError("invalid_3d_runtime", "3D 运行地图中的二维导航图超出体积上限", 413)
                 try:
-                    validate_umcl_data(json.loads(nav_file.read_text(encoding="utf-8")))
+                    nav_doc = validate_umcl_data(json.loads(nav_file.read_text(encoding="utf-8")))
+                    if "Objs" not in nav_doc:
+                        nav_doc["Objs"] = {}
+                        _atomic_write_json(nav_file, nav_doc, max_bytes=_MAX_3D_NAV_JSON_BYTES)
                 except VehicleMapError:
                     raise
                 except Exception as exc:
@@ -1391,12 +1469,13 @@ class TraverseMapDeployService:
                 finally:
                     os.close(dfd)
 
-                _refresh_compat_3d_mirror(root_resolved, clean_id, final_dir / nav_rep["path"])
-
                 rel_entry = f"{clean_id}/project.json"
                 if activate:
                     if not (final_dir / "project.json").is_file():
                         raise VehicleMapError("deploy_failed", "发布目录缺少 project.json，拒绝更新索引", 500)
+                    compat_name = _sync_compat_3d_mirror(
+                        root_resolved, clean_id, final_dir / nav_rep["path"], create_if_missing=True
+                    )
                     idx_path = root_resolved / "map.json"
                     existing_idx: dict[str, Any] = {}
                     if idx_path.is_file() and not idx_path.is_symlink():
@@ -1406,10 +1485,12 @@ class TraverseMapDeployService:
                                 existing_idx = loaded_idx
                         except Exception:
                             existing_idx = {}
-                    existing_idx["name"] = rel_entry
+                    existing_idx["name"] = compat_name or f"{_COMPAT_3D_MAP_PREFIX}{clean_id}.json"
+                    existing_idx["project"] = rel_entry
                     _atomic_write_json(idx_path, existing_idx)
                     selected_name = rel_entry
                 else:
+                    _refresh_compat_3d_mirror(root_resolved, clean_id, final_dir / nav_rep["path"])
                     sel, ok = self.read_selected()
                     selected_name = sel if ok else ""
 

@@ -245,15 +245,20 @@ def run_unit_tests() -> None:
         )
         dep2 = tsvc.deploy_runtime_zip("yard-3d-v2", _make_runtime_zip(), overwrite=False, activate=True)
         idx_content = json.loads((troot / "map.json").read_text(encoding="utf-8"))
+        compat_v2 = troot / "__3d_map_2d__yard-3d-v2.json"
+        compat_v2_doc = json.loads(compat_v2.read_text(encoding="utf-8")) if compat_v2.is_file() else {}
         listed3 = tsvc.list_deployed()
         check(
-            "U14.3D运行地图发布并原子更新projects/map.json选择索引",
+            "U14.3D运行地图发布并原子更新projects/map.json双字段索引与扁平2D兼容镜像",
             dep2["activated"] is True
-            and idx_content == {"name": "yard-3d-v2/project.json"}
+            and idx_content == {"name": "__3d_map_2d__yard-3d-v2.json", "project": "yard-3d-v2/project.json"}
+            and compat_v2.is_file()
+            and not compat_v2.is_symlink()
+            and isinstance(compat_v2_doc.get("Objs"), dict)
             and listed3["selectedName"] == "yard-3d-v2/project.json"
             and listed3["items"][0]["assetId"] == "yard-3d-v2"
             and listed3["items"][0]["isSelected"] is True,
-            f"idx={idx_content}",
+            f"idx={idx_content} compat_keys={list(compat_v2_doc.keys())}",
         )
         # 允许覆写非活跃 3D 目录（yard-3d-v1），但禁止原地覆写当前已选中的活跃 3D 目录（yard-3d-v2）
         dep_ow = tsvc.deploy_runtime_zip("yard-3d-v1", _make_runtime_zip(), overwrite=True, activate=False)
@@ -400,6 +405,26 @@ def run_unit_tests() -> None:
             and (not compat_mirror.is_symlink())
             and ("CompatSyncPt" in mirror_goals),
             f"in_list={compat_in_list} blocked={compat_edit_blocked} goals={mirror_goals}",
+        )
+
+        # U25: write_configured_map 切 3D 写双字段 + 建镜像，切回 2D 清理 project 字段与旧兼容镜像
+        u_vsvc.write_configured_map("yard-unified-3d/project.json")
+        cfg_3d_raw = json.loads((u_root / "map.json").read_text(encoding="utf-8"))
+        cfg_3d_parsed, cfg_3d_ok = u_vsvc.read_configured_map()
+        u_vsvc.write_configured_map("alpha.json")
+        cfg_2d_raw = json.loads((u_root / "map.json").read_text(encoding="utf-8"))
+        cfg_2d_parsed, cfg_2d_ok = u_vsvc.read_configured_map()
+        check(
+            "U25.map.json切3D写双字段与镜像，切回2D清除project字段与旧镜像",
+            cfg_3d_raw == {"name": "__3d_map_2d__yard-unified-3d.json", "project": "yard-unified-3d/project.json"}
+            and cfg_3d_ok
+            and cfg_3d_parsed == "yard-unified-3d/project.json"
+            and cfg_2d_raw == {"name": "alpha.json"}
+            and "project" not in cfg_2d_raw
+            and cfg_2d_ok
+            and cfg_2d_parsed == "alpha.json"
+            and not compat_mirror.exists(),
+            f"3d={cfg_3d_raw} 2d={cfg_2d_raw} mirror_exists={compat_mirror.exists()}",
         )
 
 
