@@ -419,6 +419,64 @@ async def main() -> int:
                 j3_ok,
                 f"status={st_j.get('flowStatus')} code={lf.get('code')} hist={hf.get('code')} auto_tts={len(auto_tts)} ack={ack_before}/{ack_after} cleared={ask_cleared_ok} ask={ask_task_text!r}",
             )
+
+            # j4. driver_status 透传、老车端缺省与底层驱动故障联动（十六进制独立码表）
+            await c.post(
+                f"{MOCK}/api/debug/state",
+                json={"clearFaults": True, "driver_status": {"system_status": "Normal...", "system_error_code": 0}},
+            )
+            st_norm = (await c.get(f"{BASE}/api/state", headers=h)).json()
+            ds_norm = st_norm.get("driver_status") or {}
+            norm_ok = (
+                ds_norm.get("system_status") == "Normal..."
+                and ds_norm.get("system_error_code") == 0
+                and len((st_norm.get("faults") or {}).get("active") or []) == 0
+            )
+            await c.post(
+                f"{MOCK}/api/debug/state",
+                json={"driver_status": {"system_status": "Lift driver overcurrent", "system_error_code": 0x0102}},
+            )
+            st_err = (await c.get(f"{BASE}/api/state", headers=h)).json()
+            ds_err = st_err.get("driver_status") or {}
+            drv_active = [
+                f for f in ((st_err.get("faults") or {}).get("active") or []) if f.get("source") == "driver"
+            ]
+            ws_drv_ok = False
+            async with websockets.connect("ws://127.0.0.1:19000/ws/low") as ws:
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    frame = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+                    fds = frame.get("driver_status") or {}
+                    if (
+                        fds.get("system_status") == "Lift driver overcurrent"
+                        and fds.get("system_error_code") == 0x0102
+                    ):
+                        ws_drv_ok = True
+                        break
+            jc_drv = JarvisClient({"jarvis": {"baseUrl": MOCK, "httpTimeoutMs": 3000}})
+            ex_drv = IntentExecutor({}, None, jc_drv, None)
+            ask_drv = await ex_drv._handle_query("QUERY_ALARM_EXPLAIN")
+            await jc_drv.close()
+            ask_drv_text = str((ask_drv.get("utterance_params") or {}).get("explain") or "")
+            await c.post(f"{MOCK}/api/debug/state", json={"omitDriverStatus": True})
+            st_leg = (await c.get(f"{BASE}/api/state", headers=h)).json()
+            leg_omit_ok = "driver_status" not in st_leg
+            j4_ok = (
+                norm_ok
+                and ds_err.get("system_error_code") == 0x0102
+                and len(drv_active) == 1
+                and drv_active[0].get("code") == "0x0102"
+                and drv_active[0].get("detail") == "Lift driver overcurrent"
+                and ws_drv_ok
+                and "0x0102" in ask_drv_text
+                and "Lift driver overcurrent" in ask_drv_text
+                and leg_omit_ok
+            )
+            check(
+                "j4. driver_status HTTP/WS 透传、老车端缺省与底层驱动十六进制故障联动",
+                j4_ok,
+                f"norm={norm_ok} err={drv_active} ws={ws_drv_ok} legacy_omit={leg_omit_ok} ask={ask_drv_text!r}",
+            )
         finally:
             await c.post(f"{BASE}/api/flow-engine/ack-failure", headers=h)
             await c.post(f"{MOCK}/api/debug/state", json={"clearFaults": True, "alarm": "normal", "truck_state": "none"})

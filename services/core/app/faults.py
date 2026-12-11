@@ -57,9 +57,13 @@ def describe_code(
     else:
         clean_detail = str(detail or "").strip()
         title = clean_detail or (f"车端故障 {norm}" if norm else "未知故障")
-        category = "底层硬件" if source == "ucore" else ("任务引擎" if source == "forkai" else "系统")
+        if source == "driver":
+            category = "底层驱动"
+            suggestion = "记录底层错误码与状态信息，排查驱动器后复位，必要时联系售后支持"
+        else:
+            category = "底层硬件" if source == "ucore" else ("任务引擎" if source == "forkai" else "系统")
+            suggestion = "请记录错误码并检查车体与传感器连接，必要时联系售后支持"
         severity = "fatal" if (level or 1) >= 2 else "error"
-        suggestion = "请记录错误码并检查车体与传感器连接，必要时联系售后支持"
     return {
         "code": norm or "UNKNOWN",
         "title": title,

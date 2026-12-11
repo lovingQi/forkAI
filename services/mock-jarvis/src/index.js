@@ -325,6 +325,8 @@ const state = {
   lastRouteResult: null, // { seq, routes, state, mode, ts } | null
   lastRouteSeq: 0,
   omitFaults: false,
+  driverStatus: { system_status: 'Normal...', system_error_code: 0 },
+  omitDriverStatus: false,
   // 与仿真地图 PathPoint p1 同坐标系（mm）；无地图时仍可用该演示位姿
   // pose[2] 为度（对齐真车 /api/state pose.th）
   pose: [-11696, -624, 90],
@@ -942,6 +944,25 @@ function startTaskSim(name, node) {
   }, FALLBACK_TASK_MS)
 }
 
+function formatDriverHex(code) {
+  const n = Math.max(0, Math.floor(Number(code) || 0))
+  return '0x' + n.toString(16).toUpperCase().padStart(4, '0')
+}
+
+function activeFaultsPayload() {
+  const list = [...state.activeFaults]
+  if (!state.omitDriverStatus && state.driverStatus && Number(state.driverStatus.system_error_code) > 0) {
+    list.push({
+      code: formatDriverHex(state.driverStatus.system_error_code),
+      source: 'driver',
+      level: 2,
+      detail: String(state.driverStatus.system_status || ''),
+      ts: ''
+    })
+  }
+  return list
+}
+
 function lowPayload() {
   return {
     type: 'low',
@@ -960,11 +981,12 @@ function lowPayload() {
     motor: state.motor,
     alarm: alarmOf(),
     ...(state.omitTruckState ? {} : { truck_state: state.truck_state }),
+    ...(state.omitDriverStatus ? {} : { driver_status: { ...state.driverStatus } }),
     ...(state.omitFaults
       ? {}
       : {
           faults: {
-            active: state.activeFaults,
+            active: activeFaultsPayload(),
             task_error: state.taskError,
             last_route_result: state.lastRouteResult
           }
@@ -1320,8 +1342,22 @@ const server = http.createServer((req, res) => {
         state.activeFaults = []
         state.taskError = null
         state.omitFaults = false
+        state.driverStatus = { system_status: 'Normal...', system_error_code: 0 }
+        state.omitDriverStatus = false
       }
       if (p.omitFaults !== undefined) state.omitFaults = !!p.omitFaults
+      if (p.omitDriverStatus !== undefined) state.omitDriverStatus = !!p.omitDriverStatus
+      if (p.driver_status !== undefined) {
+        if (p.driver_status === null) {
+          state.omitDriverStatus = true
+        } else if (typeof p.driver_status === 'object') {
+          state.omitDriverStatus = false
+          state.driverStatus = {
+            system_status: String(p.driver_status.system_status ?? ''),
+            system_error_code: Math.max(0, Math.floor(Number(p.driver_status.system_error_code) || 0))
+          }
+        }
+      }
       if (Array.isArray(p.active_faults)) {
         state.activeFaults = p.active_faults
           .filter((x) => x && typeof x === 'object' && x.code)
@@ -1354,10 +1390,11 @@ const server = http.createServer((req, res) => {
         alarm: alarmOf(),
         truck_state: state.truck_state,
         charing: state.charing,
+        driver_status: state.omitDriverStatus ? undefined : { ...state.driverStatus },
         faults: state.omitFaults
           ? undefined
           : {
-              active: state.activeFaults,
+              active: activeFaultsPayload(),
               task_error: state.taskError,
               last_route_result: state.lastRouteResult
             }

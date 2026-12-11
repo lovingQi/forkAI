@@ -339,6 +339,31 @@ async def main() -> int:
             f"status={st7['flowStatus']} code={lf7.get('code')} took={took:.1f}s",
         )
 
+        # 8. 底层驱动独立错误码（source="driver", 0xXXXX）归类与语音解释
+        d_drv = describe_code("0x0102", detail="Lift driver overcurrent", source="driver", level=2)
+        drv_state = {
+            "alarm": "normal",
+            "truck_state": "none",
+            "driver_status": {"system_status": "Lift driver overcurrent", "system_error_code": 0x0102},
+            "faults": {
+                "active": [{"code": "0x0102", "source": "driver", "level": 2, "detail": "Lift driver overcurrent", "ts": ""}],
+                "task_error": None,
+                "last_route_result": None,
+            },
+        }
+        drv_sum = summarize_alarm_text(drv_state, {"normal": "正常"})
+        drv_exp = explain_current_faults(drv_state)
+        check(
+            "8. 底层驱动独立码表(source=driver)归类与语音解释",
+            d_drv["category"] == "底层驱动"
+            and d_drv["title"] == "Lift driver overcurrent"
+            and d_drv["severity"] == "fatal"
+            and "Lift driver overcurrent" in drv_sum
+            and "0x0102" in drv_exp
+            and "Lift driver overcurrent" in drv_exp,
+            f"cat={d_drv['category']} sum={drv_sum!r} exp={drv_exp!r}",
+        )
+
     fails = [n for n, ok in RESULTS if not ok]
     print(
         f"[FAULT-UNIT] ===== 汇总: {len(RESULTS) - len(fails)}/{len(RESULTS)} PASS"

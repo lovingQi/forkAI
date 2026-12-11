@@ -9,6 +9,10 @@
         <span>地图</span><b>{{ store.mapName || '-' }}</b>
         <span>模式/状态</span><b>{{ store.status || '-' }}</b>
         <span>告警</span><b :class="{ bad: alarmBad }">{{ alarmText }}</b>
+        <template v-if="store.driverStatus">
+          <span>底层状态</span><b :class="{ bad: driverErr }" class="span-3">{{ store.driverStatus.systemStatus || '-' }}</b>
+          <span>系统错误码</span><b :class="{ bad: driverErr }" class="span-3">{{ driverErrorHex }}</b>
+        </template>
         <template v-if="faultSummary">
           <span>错误码</span><b class="bad span-3">{{ faultSummary }}</b>
         </template>
@@ -55,16 +59,21 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRobotStore } from '@/stores/robot'
+import { formatDriverErrorHex } from '@/utils/faults'
 import { stuckAlarmLabel } from '@/utils/truckState'
 
 const store = useRobotStore()
 const hasFork = computed(() => store.forkInfo && Object.keys(store.forkInfo).length > 0)
+const driverErr = computed(() => (store.driverStatus?.systemErrorCode ?? 0) !== 0)
+const driverErrorHex = computed(() =>
+  store.driverStatus ? formatDriverErrorHex(store.driverStatus.systemErrorCode) : '0x0000'
+)
 const faultSummary = computed(() => {
   const codes = store.faults.active.map((f) => f.code)
   if (store.faults.taskError) codes.push(`${store.faults.taskError.code}(任务)`)
   return codes.join(', ')
 })
-const alarmBad = computed(() => (!!store.alarm && store.alarm !== 'normal') || Boolean(faultSummary.value))
+const alarmBad = computed(() => (!!store.alarm && store.alarm !== 'normal') || driverErr.value || Boolean(faultSummary.value))
 const alarmText = computed(() => {
   switch (store.alarm) {
     case 'estop':

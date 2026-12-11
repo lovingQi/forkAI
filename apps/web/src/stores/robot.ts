@@ -2,10 +2,10 @@ import { defineStore } from 'pinia'
 import { RobotWs } from '@/api/ws'
 import { getState, getMap, getParamsInfo } from '@/api/http'
 import { config } from '@/config'
-import { emptyVehicleFaults, parseVehicleFaults, type VehicleFaults } from '@/utils/faults'
+import { emptyVehicleFaults, parseDriverStatus, parseVehicleFaults, type DriverStatus, type VehicleFaults } from '@/utils/faults'
 import { VALID_TRUCK_STATES, type TruckState } from '@/utils/truckState'
 
-export type { TruckState, VehicleFaults }
+export type { DriverStatus, TruckState, VehicleFaults }
 
 export interface Point {
   x: number
@@ -64,6 +64,7 @@ export const useRobotStore = defineStore('robot', {
     truckState: '' as TruckState,
     faults: emptyVehicleFaults() as VehicleFaults,
     faultsKnown: false,
+    driverStatus: null as DriverStatus | null,
     currentRoutes: {} as Record<string, any>,
     routesKnown: false,
     forkInfo: {} as Record<string, any>,
@@ -160,6 +161,11 @@ export const useRobotStore = defineStore('robot', {
         this.faults = emptyVehicleFaults()
         this.faultsKnown = false
       }
+      if (msg.driver_status !== undefined) {
+        this.driverStatus = parseDriverStatus(msg.driver_status)
+      } else if (msg.type === 'low' || msg.alarm !== undefined) {
+        this.driverStatus = null
+      }
       if (msg.type === 'low' || msg.alarm !== undefined) {
         this.lastLowUpdate = Date.now()
       }
@@ -208,6 +214,7 @@ export const useRobotStore = defineStore('robot', {
       this.connected = false
       this.truckState = ''
       this.faults = emptyVehicleFaults()
+      this.driverStatus = null
       this.faultsKnown = false
     },
 

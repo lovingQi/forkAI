@@ -26,6 +26,14 @@
         <span class="lbl">语音模型</span>
         <p class="val">{{ models }}</p>
       </div>
+
+      <div v-if="robot.driverStatus" data-testid="hmi-diag-driver" class="card hmi-card">
+        <span class="lbl">底层驱动状态</span>
+        <div class="chips">
+          <span class="chip hmi-mono" :class="driverErr ? 'danger' : 'ok'">{{ driverErrorHex }}</span>
+          <span class="val">{{ robot.driverStatus.systemStatus || '-' }}</span>
+        </div>
+      </div>
     </div>
 
     <section data-testid="hmi-diag-faults" class="log-box hmi-panel">
@@ -92,7 +100,7 @@ import { useHmiStore } from '@/hmi/stores/hmi'
 import { useRobotStore } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
 import { useTraceStore } from '@/stores/trace'
-import { resolveTaskError, resolveVehicleFault, sortResolvedFaults, sourceLabel } from '@/utils/faults'
+import { formatDriverErrorHex, resolveTaskError, resolveVehicleFault, sortResolvedFaults, sourceLabel } from '@/utils/faults'
 
 const hmi = useHmiStore()
 const robot = useRobotStore()
@@ -107,6 +115,10 @@ const activeFaults = computed(() =>
 )
 const taskError = computed(() =>
   robot.faults.taskError ? resolveTaskError(robot.faults.taskError, hmi.faultCatalog) : null
+)
+const driverErr = computed(() => (robot.driverStatus?.systemErrorCode ?? 0) !== 0)
+const driverErrorHex = computed(() =>
+  robot.driverStatus ? formatDriverErrorHex(robot.driverStatus.systemErrorCode) : '0x0000'
 )
 
 onMounted(async () => {

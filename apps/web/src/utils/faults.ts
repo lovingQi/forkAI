@@ -28,6 +28,11 @@ export interface VehicleFaults {
   lastRouteResult: VehicleRouteResult | null
 }
 
+export interface DriverStatus {
+  systemStatus: string
+  systemErrorCode: number
+}
+
 export interface FlowFailure {
   code: string
   title: string
@@ -97,6 +102,22 @@ export function emptyVehicleFaults(): VehicleFaults {
   return { active: [], taskError: null, lastRouteResult: null }
 }
 
+export function formatDriverErrorHex(code: number): string {
+  const n = Number.isFinite(code) && code > 0 ? Math.floor(code) : 0
+  return `0x${n.toString(16).toUpperCase().padStart(4, '0')}`
+}
+
+export function parseDriverStatus(raw: unknown): DriverStatus | null {
+  if (!raw || typeof raw !== 'object') return null
+  const obj = raw as Record<string, any>
+  if (obj.system_status === undefined && obj.system_error_code === undefined) return null
+  const code = Number(obj.system_error_code)
+  return {
+    systemStatus: typeof obj.system_status === 'string' ? obj.system_status.trim() : '',
+    systemErrorCode: Number.isFinite(code) && code > 0 ? Math.floor(code) : 0
+  }
+}
+
 export function parseVehicleFaults(raw: unknown): VehicleFaults | null {
   if (!raw || typeof raw !== 'object') return null
   const obj = raw as Record<string, any>
@@ -161,10 +182,14 @@ export function resolveVehicleFault(
   return {
     code: item.code,
     title: entry?.title || item.detail || `车端故障 ${item.code}`,
-    category: entry?.category || (item.source === 'ucore' ? '底层硬件' : '系统'),
+    category: entry?.category || (item.source === 'driver' ? '底层驱动' : item.source === 'ucore' ? '底层硬件' : '系统'),
     severity: normSeverity(entry?.severity, item.level),
     detail: item.detail,
-    suggestion: entry?.suggestion || '请记录错误码并检查车体与传感器状态，必要时联系售后支持',
+    suggestion:
+      entry?.suggestion ||
+      (item.source === 'driver'
+        ? '请记录底层错误码与状态信息，排查驱动器后复位，必要时联系售后支持'
+        : '请记录错误码并检查车体与传感器状态，必要时联系售后支持'),
     source: item.source,
     ts: item.ts,
     level: item.level
@@ -209,6 +234,8 @@ export function sourceLabel(source?: string): string {
       return '启动自检'
     case 'ucore':
       return '底层硬件'
+    case 'driver':
+      return '底层驱动'
     case 'task':
       return '车端任务'
     case 'forkai':

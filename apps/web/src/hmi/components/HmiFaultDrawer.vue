@@ -70,7 +70,12 @@
 
           <div v-else class="empty-box ok">
             <HmiIcon name="shield-ok" :size="26" />
-            <span>{{ robot.connected ? '当前无传感器、定位或底层硬件故障' : '车端当前离线，请检查通信链路' }}</span>
+            <span>
+              {{ robot.connected ? '当前无传感器、定位或底层硬件故障' : '车端当前离线，请检查通信链路' }}
+              <template v-if="robot.connected && robot.driverStatus">
+                （底层驱动：{{ robot.driverStatus.systemStatus || '-' }} · {{ formatDriverErrorHex(robot.driverStatus.systemErrorCode) }}）
+              </template>
+            </span>
           </div>
         </section>
 
@@ -161,6 +166,7 @@ import { useHmiStore } from '@/hmi/stores/hmi'
 import { useRobotStore } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
 import {
+  formatDriverErrorHex,
   formatFaultTime,
   resolveTaskError,
   resolveVehicleFault,
