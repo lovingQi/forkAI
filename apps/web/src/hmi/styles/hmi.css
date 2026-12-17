@@ -395,3 +395,52 @@ html[data-hmi-theme] .el-message__content {
   font-weight: 500;
   color: var(--hmi-text);
 }
+
+/* 车载屏 Kiosk 无 GPU 软渲染低功耗覆盖（集中在非 scoped 样式中，避免 Vue scoped :global 选择器截断） */
+html[data-hmi-kiosk='1'] .hmi-shell .status-dot.pulse {
+  animation: none !important;
+  box-shadow: 0 0 0 2px currentColor !important;
+}
+
+html[data-hmi-kiosk='1'] .hmi-shell .card-badge,
+html[data-hmi-kiosk='1'] .hmi-shell .backdrop {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+html[data-hmi-kiosk='1'] .hmi-shell .backdrop {
+  background: rgba(15, 23, 42, 0.84) !important;
+}
+
+html[data-hmi-kiosk='1'] .hmi-shell .charge-ring,
+html[data-hmi-kiosk='1'] .hmi-shell .hero-wrap.tone-danger .platform-halo,
+html[data-hmi-kiosk='1'] .hmi-shell .run:not(.isAlert) .edge-band,
+html[data-hmi-kiosk='1'] .hmi-shell .live-dot,
+html[data-hmi-kiosk='1'] .hmi-shell .orb-stage:not(.holding):not(.recognizing) .w1 {
+  animation: none !important;
+}
+
+html[data-hmi-kiosk='1'] .hmi-shell .run:not(.isAlert) .edge-band {
+  background-size: 100% 100% !important;
+  box-shadow: none !important;
+}
+
+html[data-hmi-kiosk='1'] .hmi-shell .run.isAlert .edge-band,
+html[data-hmi-kiosk='1'] .hmi-shell .perimeter-zone .perimeter-ring,
+html[data-hmi-kiosk='1'] .hmi-shell .lidar-ring.warn .ring-core,
+html[data-hmi-kiosk='1'] .hmi-shell .lidar-ring.warn .ring-pulse,
+html[data-hmi-kiosk='1'] .hmi-shell .lidar-ring.danger .ring-core,
+html[data-hmi-kiosk='1'] .hmi-shell .lidar-ring.danger .ring-pulse,
+html[data-hmi-kiosk='1'] .hmi-shell .avoid-zone .zone-arc {
+  animation-timing-function: steps(2, end) !important;
+  animation-duration: 1.4s !important;
+}
+
+html[data-hmi-kiosk='1'] .hmi-shell .orb-stage.holding .wave {
+  animation-timing-function: steps(4, end) !important;
+}
+
+html[data-hmi-kiosk='1'] .hmi-shell .spin-arc {
+  animation-timing-function: steps(12, end) !important;
+  animation-duration: 1.2s !important;
+}

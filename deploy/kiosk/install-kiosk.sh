@@ -32,6 +32,8 @@ VNC_INTERFACE="${VNC_INTERFACE:-}"
 KIOSK_BROWSER="${KIOSK_BROWSER:-auto}"
 # openbox（默认，无合成器消除 llvmpipe 120%+ CPU 占用）| gnome（沿用 GNOME 桌面）
 KIOSK_SESSION="${KIOSK_SESSION:-openbox}"
+# auto（优先 EDID preferred，否则选最大分辨率并优先 60Hz，如 1280x720@60）| 1280x720 | 1280x720@60
+KIOSK_RESOLUTION="${KIOSK_RESOLUTION:-auto}"
 MIC_PATTERN="${MIC_PATTERN:-AIUI-USB-MC|XF_AIUI|usb-XF_|iFLYTEK}"
 SPEAKER_VOLUME="${SPEAKER_VOLUME:-80%}"
 JARVIS_VOLUME="${JARVIS_VOLUME:-50%}"
@@ -176,7 +178,7 @@ fi
 # ---------- 2. 安装独立运行时脚本到 /usr/local/lib/forkai-kiosk ----------
 log "安装运行时脚本到 ${LIB_DIR}"
 install -d -m 0755 "$LIB_DIR"
-for f in desktop-boot.sh xsession-openbox.sh select-kiosk-mic.sh set-jarvis-volume.sh udev-mic-trigger.sh start-vnc.sh start-kiosk.sh; do
+for f in desktop-boot.sh xsession-openbox.sh configure-display.sh select-kiosk-mic.sh set-jarvis-volume.sh udev-mic-trigger.sh start-vnc.sh start-kiosk.sh; do
   install -m 0755 -o root -g root "${SCRIPT_DIR}/scripts/${f}" "${LIB_DIR}/${f}"
 done
 install -m 0755 -o root -g root "${SCRIPT_DIR}/scripts/read-kiosk-token.sh" "$TOKEN_HELPER"
@@ -193,6 +195,7 @@ VNC_PASSWORD=$(printf '%q' "$VNC_PASSWORD")
 VNC_INTERFACE=$(printf '%q' "$VNC_INTERFACE")
 KIOSK_BROWSER=$(printf '%q' "$KIOSK_BROWSER")
 KIOSK_SESSION=$(printf '%q' "$ACTIVE_SESSION")
+KIOSK_RESOLUTION=$(printf '%q' "$KIOSK_RESOLUTION")
 MIC_PATTERN=$(printf '%q' "$MIC_PATTERN")
 SPEAKER_VOLUME=$(printf '%q' "$SPEAKER_VOLUME")
 JARVIS_VOLUME=$(printf '%q' "$JARVIS_VOLUME")

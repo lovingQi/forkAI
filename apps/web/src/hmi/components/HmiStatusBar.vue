@@ -354,12 +354,6 @@ onBeforeUnmount(() => window.clearInterval(timer))
   }
 }
 
-/* 车载屏无 GPU 软渲染：禁用 60fps 非合成 box-shadow 动画，防止常驻顶栏触发整屏软重绘 */
-:global([data-hmi-kiosk="1"]) .status-dot.pulse {
-  animation: none;
-  box-shadow: 0 0 0 2px currentColor;
-}
-
 .bat-svg {
   width: 24px;
   height: 14px;

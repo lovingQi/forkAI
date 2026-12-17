@@ -338,21 +338,6 @@ const alertInfo = computed<RunningAlert | null>(() => {
   50% { transform: scale(1.15); opacity: 1; }
 }
 
-/* 车载屏无 GPU 软渲染：停用 60fps 全屏扫光与呼吸动画，保留告警低频闪烁 */
-:global([data-hmi-kiosk="1"]) .edge-band {
-  animation: none;
-  background-size: 100% 100%;
-  box-shadow: none;
-}
-
-:global([data-hmi-kiosk="1"]) .run.isAlert .edge-band {
-  animation: pause-breathe 1.4s steps(2, end) infinite;
-}
-
-:global([data-hmi-kiosk="1"]) .live-dot {
-  animation: none;
-}
-
 h1 {
   margin: 0;
   font-size: clamp(68px, 7.6vw, 108px);

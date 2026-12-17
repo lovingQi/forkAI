@@ -48,6 +48,11 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 
+# 确认屏幕分辨率为最佳模式（防止热插拔或重启服务后停在 800x600@75Hz）
+if [ -x /usr/local/lib/forkai-kiosk/configure-display.sh ]; then
+  /usr/local/lib/forkai-kiosk/configure-display.sh || true
+fi
+
 # 关闭 X11 屏保与 DPMS 息屏
 if command -v xset >/dev/null 2>&1; then
   xset s off -dpms s noblank 2>/dev/null || true

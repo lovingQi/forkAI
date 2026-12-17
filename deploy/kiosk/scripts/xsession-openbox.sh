@@ -16,7 +16,12 @@ if [ -z "${XAUTHORITY:-}" ]; then
   fi
 fi
 
-# 1. 关闭 X11 屏保、DPMS 息屏，设置纯深色底避免闪白
+# 1. 自动设置最佳屏幕分辨率（避免无 GNOME Mutter 时 Xorg 落到 800x600@75Hz）
+if [ -x /usr/local/lib/forkai-kiosk/configure-display.sh ]; then
+  /usr/local/lib/forkai-kiosk/configure-display.sh || true
+fi
+
+# 2. 关闭 X11 屏保、DPMS 息屏，设置纯深色底避免闪白
 if command -v xset >/dev/null 2>&1; then
   xset s off -dpms s noblank 2>/dev/null || true
 fi
