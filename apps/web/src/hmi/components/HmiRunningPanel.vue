@@ -51,6 +51,7 @@
         <div class="mission-ctx">
           <div class="ctx-row">
             <span class="ctx-label">当前任务</span>
+            <span v-if="isExternal" class="ext-pill">外部调度</span>
             <strong class="ctx-val">{{ missionTitle }}</strong>
             <span v-if="paused" class="ctx-pill warn">已暂停</span>
           </div>
@@ -67,9 +68,11 @@
     <div v-else class="content">
       <p class="name">
         <span class="live-dot" aria-hidden="true"></span>
+        <span v-if="isExternal" class="ext-pill">外部调度</span>
         <span>{{ missionTitle }}</span>
       </p>
       <h1>{{ current }}</h1>
+      <p v-if="isExternal && currentCall" class="step-call hmi-mono">{{ currentCall }}</p>
       <p v-if="paused" class="paused">已暂停</p>
     </div>
 
@@ -93,14 +96,16 @@ const robot = useRobotStore()
 const session = useSessionStore()
 const trace = useTraceStore()
 
-const paused = computed(() => session.flowStatus === 'paused')
+const paused = computed(() => session.flowStatus === 'paused' || trace.mission?.status === 'paused')
+const isExternal = computed(() => trace.mission?.source === 'external')
 const missionTitle = computed(() => trace.mission?.title || '任务执行中')
 const modelLabel = computed(() => (robot.robotType ? robot.robotType.toUpperCase() : 'R1500'))
-const current = computed(() => {
+const activeStep = computed(() => {
   const steps = trace.mission?.steps || []
-  const hit = steps.find((s) => s.status === 'running' || s.status === 'paused')
-  return hit?.label || trace.caption?.msg || '正在执行'
+  return steps.find((s) => s.status === 'running' || s.status === 'paused') || null
 })
+const current = computed(() => activeStep.value?.label || trace.caption?.msg || '正在执行')
+const currentCall = computed(() => activeStep.value?.call || '')
 
 const isOnline = computed(() => robot.connected)
 
@@ -352,6 +357,25 @@ h1 {
   font-weight: 800;
   color: var(--hmi-warn);
   letter-spacing: 0.08em;
+}
+
+.ext-pill {
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--hmi-accent-soft);
+  border: 1px solid var(--hmi-accent);
+  color: var(--hmi-accent);
+  font-size: 16px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.step-call {
+  margin: -14px 0 0;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--hmi-muted);
+  letter-spacing: 0.02em;
 }
 
 /* 遇障 / 定位丢失双栏警示布局 */

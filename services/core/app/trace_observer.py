@@ -1,15 +1,78 @@
-"""车况差量观察：按配置间隔读 get_state，只记录有意义的变化。"""
+"""车况差量观察：按配置间隔读 get_state，记录状态变化并追踪外部调度路线（如 7273）。"""
 import asyncio
+import uuid
 
+from .config import now_ms
 from .executor import _ALARM_MAP, _MODE_MAP
+from .faults import describe_code, extract_faults
 
 _IDLE_ROUTES = ("", "TEMP_DEFAULT", None)
+_INTERNAL_ROUTE_PREFIXES = ("voice_", "console_")
+_TERMINAL_ROUTE_STATUS = {"idle", "done", "succeeded", "failed", "cancelled", "stopped"}
+_PALLET_LOAD_ACTIVE_CODES = {"ERROR0702", "ERROR0703", "ERROR0704"}
+_EXT_STEP_CAP = 8
+
+_EXT_MODE_MAP = {
+    **_MODE_MAP,
+    "Wait": "等待",
+    "ModeWait": "等待",
+    "ModeAutoDrive": "自动导航",
+    "ModeFltCharge": "自动充电",
+    "ModeRouteNav": "自由导航",
+}
+
+
+def _is_external_route_name(route: str | None) -> bool:
+    name = str(route or "").strip()
+    if not name or name in ("TEMP_DEFAULT", "ActiveMode"):
+        return False
+    return not name.startswith(_INTERNAL_ROUTE_PREFIXES)
+
+
+def _format_ext_step(key: str, mode: str, raw_status: str) -> tuple[str, str]:
+    k = str(key or "").strip()
+    m = str(mode or "").strip()
+    s = str(raw_status or "").strip()
+    if k and m:
+        call = f"key={k} · {m}"
+    elif k:
+        call = f"key={k}"
+    elif m:
+        call = m
+    else:
+        call = "external"
+
+    mode_zh = _EXT_MODE_MAP.get(m, m)
+    detail = ""
+    if s:
+        if m and s.startswith(f"{m},"):
+            detail = s[len(m) + 1 :].strip()
+        elif s != m:
+            detail = s
+    if mode_zh and detail:
+        label = f"{mode_zh} · {detail}"
+    elif mode_zh:
+        label = mode_zh
+    elif detail:
+        label = detail
+    elif k:
+        label = f"执行步骤 {k}"
+    else:
+        label = "正在执行外部路线"
+    return call, label
+
+
+def _ext_title(route_name: str, route_id: str) -> str:
+    rid = str(route_id or "").strip()
+    return f"{route_name} #{rid}" if rid else route_name
 
 
 class StateObserver:
-    def __init__(self, cfg: dict, jarvis, tracer):
+    def __init__(self, cfg: dict, jarvis, tracer, history=None, flow_engine=None):
         self._jarvis = jarvis
         self._tracer = tracer
+        self._history = history
+        self._flow_engine = flow_engine
         tf = (cfg or {}).get("trace") or {}
         try:
             self._poll_ms = int(tf.get("observe_poll_ms", 1000) or 0)
@@ -20,6 +83,7 @@ class StateObserver:
         self._prev: dict = {}
         self._fail_streak = 0
         self._lost = False
+        self._ext: dict | None = None
 
     async def start(self) -> None:
         if self._poll_ms <= 0 or self._tracer is None:
@@ -38,36 +102,353 @@ class StateObserver:
     def _snap(self, state: dict) -> dict:
         cr = state.get("current_routes") or {}
         routes = cr.get("routes") if isinstance(cr, dict) else None
+        route_id = str(cr.get("id") or "").strip() if isinstance(cr, dict) else ""
+        route_key = str(cr.get("key") or "").strip() if isinstance(cr, dict) else ""
+        route_status = str(cr.get("status") or "").strip() if isinstance(cr, dict) else ""
         return {
             "mode": state.get("mode"),
+            "raw_status": str(state.get("status") or "").strip(),
             "routes": routes,
+            "route_id": route_id,
+            "route_key": route_key,
+            "route_status": route_status,
             "alarm": state.get("alarm") or "normal",
             "battery": state.get("battery"),
             "charing": state.get("charing"),
         }
 
-    def _emit(self, cat, msg, status="info") -> None:
+    def _emit(self, cat, msg, status="info", *, data=None, dur_ms=None, trace_id=None) -> None:
+        if self._tracer is None:
+            return
         try:
-            self._tracer.emit(cat, msg, status=status)
+            self._tracer.emit(
+                cat,
+                msg,
+                status=status,
+                data=data,
+                dur_ms=dur_ms,
+                trace_id=trace_id,
+            )
         except Exception as e:
             print(f"[forkai-core] trace 异常: {e}", flush=True)
+
+    def _is_forkai_busy(self) -> bool:
+        if self._flow_engine is not None:
+            try:
+                if self._flow_engine.is_busy():
+                    return True
+            except Exception:
+                pass
+        if self._tracer is not None:
+            mission = self._tracer.current_mission()
+            if (
+                mission
+                and mission.get("source") in ("flow", "route")
+                and mission.get("status") in ("running", "paused")
+            ):
+                return True
+        return False
+
+    @staticmethod
+    def _detect_ext_new_task_error(state: dict, ext: dict) -> dict | None:
+        faults = extract_faults(state)
+        te = faults["task_error"]
+        if not te:
+            return None
+        base_seq = ext.get("base_task_err_seq")
+        seq = te.get("seq")
+        if base_seq is not None and isinstance(seq, (int, float)):
+            return te if seq > base_seq else None
+        sig = (str(te.get("code") or ""), str(te.get("ts") or ""))
+        base_sig = ext.get("base_task_err_sig") or ("", "")
+        return te if sig != base_sig else None
+
+    @staticmethod
+    def _detect_ext_route_terminal(state: dict, ext: dict) -> str | None:
+        faults = extract_faults(state)
+        lr = faults["last_route_result"]
+        if not lr or lr.get("routes") != ext.get("route"):
+            return None
+        base_seq = ext.get("base_route_seq")
+        seq = lr.get("seq")
+        if base_seq is not None and isinstance(seq, (int, float)):
+            if seq <= base_seq:
+                return None
+        elif ext.get("base_route_sig") is not None:
+            sig = (str(lr.get("routes") or ""), str(lr.get("state") or ""), str(lr.get("ts") or ""))
+            if sig == ext.get("base_route_sig"):
+                return None
+        st = str(lr.get("state") or "").upper()
+        return st if st in ("SUCCESS", "FAIL", "INTERRUPT") else None
+
+    def _start_external(self, state: dict, cur: dict) -> None:
+        route_name = str(cur.get("routes") or "").strip()
+        route_id = str(cur.get("route_id") or "").strip()
+        route_key = str(cur.get("route_key") or "").strip()
+        mode = str(cur.get("mode") or "").strip()
+        raw_status = str(cur.get("raw_status") or "").strip()
+        title = _ext_title(route_name, route_id)
+        call, label = _format_ext_step(route_key, mode, raw_status)
+        if self._tracer is not None:
+            trace_id = self._tracer.begin("external", title, bind=False) or uuid.uuid4().hex[:8]
+        else:
+            trace_id = uuid.uuid4().hex[:8]
+
+        faults = extract_faults(state)
+        te0 = faults["task_error"]
+        lr0 = faults["last_route_result"]
+        step = {
+            "id": "ext-1",
+            "call": call,
+            "label": label,
+            "status": "running",
+            "inserted": False,
+            "note": None,
+        }
+        self._ext = {
+            "trace_id": trace_id,
+            "route": route_name,
+            "route_id": route_id,
+            "title": title,
+            "started_ts": now_ms(),
+            "base_task_err_seq": te0.get("seq") if isinstance(te0, dict) else None,
+            "base_task_err_sig": (str(te0.get("code") or ""), str(te0.get("ts") or "")) if isinstance(te0, dict) else ("", ""),
+            "base_route_seq": lr0.get("seq") if isinstance(lr0, dict) else None,
+            "base_route_sig": (
+                (str(lr0.get("routes") or ""), str(lr0.get("state") or ""), str(lr0.get("ts") or ""))
+                if isinstance(lr0, dict)
+                else None
+            ),
+            "base_active_codes": {str(x.get("code") or "") for x in faults["active"] if x.get("code")},
+            "step_seq": 1,
+            "steps": [step],
+            "last_key": route_key,
+            "last_mode": mode,
+            "last_raw_status": raw_status,
+            "last_label": label,
+        }
+        if self._tracer is not None:
+            self._tracer.mission_begin(trace_id, "external", title, [step])
+        key_part = f"[{route_key}] " if route_key else ""
+        self._emit("TASK", f"外部调度 {title} 开始 · {key_part}{label}", "running", trace_id=trace_id)
+
+    def _update_external_step(self, cur: dict) -> None:
+        ext = self._ext
+        if not ext:
+            return
+        route_key = str(cur.get("route_key") or "").strip()
+        mode = str(cur.get("mode") or "").strip()
+        raw_status = str(cur.get("raw_status") or "").strip()
+        if (
+            route_key == ext["last_key"]
+            and mode == ext["last_mode"]
+            and raw_status == ext["last_raw_status"]
+        ):
+            return
+        call, label = _format_ext_step(route_key, mode, raw_status)
+        steps = ext["steps"]
+        if route_key != ext["last_key"] or mode != ext["last_mode"]:
+            if steps and steps[-1].get("status") == "running":
+                steps[-1]["status"] = "done"
+            ext["step_seq"] += 1
+            steps.append(
+                {
+                    "id": f"ext-{ext['step_seq']}",
+                    "call": call,
+                    "label": label,
+                    "status": "running",
+                    "inserted": False,
+                    "note": None,
+                }
+            )
+            if len(steps) > _EXT_STEP_CAP:
+                ext["steps"] = steps[-_EXT_STEP_CAP:]
+        elif steps:
+            steps[-1]["call"] = call
+            steps[-1]["label"] = label
+        ext["last_key"] = route_key
+        ext["last_mode"] = mode
+        ext["last_raw_status"] = raw_status
+        ext["last_label"] = label
+        if self._tracer is not None:
+            self._tracer.mission_set_steps(ext["trace_id"], ext["steps"])
+        key_part = f"[{route_key}] " if route_key else ""
+        self._emit("TASK", f"外部调度 {ext['title']} 步骤 {key_part}{label}", "running", trace_id=ext["trace_id"])
+
+    def _build_ext_failure(
+        self,
+        ext: dict,
+        code: str,
+        detail: str = "",
+        source: str = "forkai",
+        ts: str = "",
+        level: int | None = None,
+    ) -> dict:
+        info = describe_code(code, detail=detail, source=source, ts=ts, level=level)
+        node_label = ext.get("last_label") or ext.get("last_key") or "执行阶段"
+        if ext.get("last_key") and ext.get("last_label"):
+            node_label = f"[{ext['last_key']}] {ext['last_label']}"
+        return {
+            **info,
+            "flowId": f"external:{ext['route']}",
+            "flowName": ext["title"],
+            "nodeId": ext.get("last_key") or None,
+            "nodeLabel": node_label,
+            "occurredAt": now_ms(),
+        }
+
+    def _finish_external(self, state: dict, ext: dict, term_state: str | None) -> None:
+        ended_ts = now_ms()
+        dur_ms = max(0, ended_ts - int(ext.get("started_ts") or ended_ts))
+        new_te = self._detect_ext_new_task_error(state, ext)
+        faults = extract_faults(state)
+        base_active = ext.get("base_active_codes") or set()
+        new_load_err = None
+        for item in faults["active"]:
+            code = str(item.get("code") or "")
+            if code in _PALLET_LOAD_ACTIVE_CODES and code not in base_active:
+                new_load_err = item
+                break
+
+        failure = None
+        if state.get("alarm") == "estop":
+            final_status = "failed"
+            failure = self._build_ext_failure(ext, "FORKAI_ESTOP_ABORT", "外部调度任务执行期间车端触发急停")
+        elif new_te:
+            final_status = "failed"
+            failure = self._build_ext_failure(
+                ext,
+                str(new_te.get("code") or ""),
+                str(new_te.get("detail") or ""),
+                source="task",
+                ts=str(new_te.get("ts") or ""),
+                level=new_te.get("level"),
+            )
+        elif term_state == "FAIL":
+            final_status = "failed"
+            if new_load_err:
+                failure = self._build_ext_failure(
+                    ext,
+                    str(new_load_err.get("code") or ""),
+                    str(new_load_err.get("detail") or ""),
+                    source=str(new_load_err.get("source") or "runtime"),
+                    ts=str(new_load_err.get("ts") or ""),
+                    level=new_load_err.get("level"),
+                )
+            else:
+                failure = self._build_ext_failure(ext, "FORKAI_ROUTE_FAILED", "车端外部路线返回 FAIL")
+        elif term_state == "INTERRUPT":
+            final_status = "cancelled"
+        elif new_load_err:
+            final_status = "failed"
+            failure = self._build_ext_failure(
+                ext,
+                str(new_load_err.get("code") or ""),
+                str(new_load_err.get("detail") or ""),
+                source=str(new_load_err.get("source") or "runtime"),
+                ts=str(new_load_err.get("ts") or ""),
+                level=new_load_err.get("level"),
+            )
+        else:
+            final_status = "succeeded"
+
+        steps = ext["steps"]
+        if steps and steps[-1].get("status") == "running":
+            steps[-1]["status"] = (
+                "done"
+                if final_status == "succeeded"
+                else ("failed" if final_status == "failed" else "skipped")
+            )
+        if self._tracer is not None:
+            self._tracer.mission_set_steps(ext["trace_id"], steps)
+            self._tracer.mission_status(ext["trace_id"], final_status)
+
+        fork_info = state.get("fork_info") if isinstance(state.get("fork_info"), dict) else {}
+        h = fork_info.get("fork_height")
+        extra = f" · 叉高 {h}mm" if isinstance(h, (int, float)) else ""
+        if final_status == "succeeded":
+            self._emit("TASK", f"外部调度 {ext['title']} 完成{extra}", "ok", dur_ms=dur_ms, trace_id=ext["trace_id"])
+        elif final_status == "failed":
+            brief = f"[{failure['code']}] {failure['title']}" if failure and failure.get("code") else ""
+            self._emit(
+                "TASK",
+                f"外部调度 {ext['title']} 失败 {brief}".strip(),
+                "fail",
+                data=failure,
+                dur_ms=dur_ms,
+                trace_id=ext["trace_id"],
+            )
+        else:
+            self._emit("TASK", f"外部调度 {ext['title']} 已取消", "warn", dur_ms=dur_ms, trace_id=ext["trace_id"])
+
+        if self._history is not None:
+            rid = ext.get("route_id") or ""
+            record = {
+                "flowId": f"external:{ext['route']}:{rid}" if rid else f"external:{ext['route']}",
+                "flowName": ext["title"],
+                "source": "external",
+                "routeName": ext["route"],
+                "routeId": rid,
+                "startedTs": ext["started_ts"],
+                "endedTs": ended_ts,
+                "status": final_status,
+                "failedNodeId": (ext.get("last_key") or None) if final_status == "failed" else None,
+            }
+            if final_status == "failed" and failure:
+                record["failure"] = failure
+            try:
+                self._history.append(record)
+            except Exception as e:
+                print(f"[forkai-core] 外部任务历史写入异常: {e}", flush=True)
+
+    def _sync_external(self, state: dict, cur: dict) -> None:
+        cur_route = cur.get("routes")
+        cur_route_status = str(cur.get("route_status") or "").lower()
+        cur_ext_active = (
+            _is_external_route_name(cur_route)
+            and cur_route_status not in _TERMINAL_ROUTE_STATUS
+            and not self._is_forkai_busy()
+        )
+        if self._ext is not None:
+            ext = self._ext
+            term_state = self._detect_ext_route_terminal(state, ext)
+            cur_id = str(cur.get("route_id") or "").strip()
+            same_id = not cur_id or not ext["route_id"] or cur_id == ext["route_id"]
+            same_route = (
+                cur_ext_active
+                and str(cur_route or "").strip() == ext["route"]
+                and same_id
+                and term_state is None
+            )
+            if not same_route:
+                self._finish_external(state, ext, term_state)
+                self._ext = None
+                if cur_ext_active:
+                    self._start_external(state, cur)
+            else:
+                self._update_external_step(cur)
+        elif cur_ext_active:
+            self._start_external(state, cur)
 
     def _diff(self, state: dict) -> None:
         cur = self._snap(state)
         prev = self._prev
         if cur["mode"] != prev.get("mode"):
-            a = _MODE_MAP.get(prev.get("mode") or "", prev.get("mode") or "未知")
-            b = _MODE_MAP.get(cur["mode"] or "", cur["mode"] or "未知")
+            a = _EXT_MODE_MAP.get(prev.get("mode") or "", prev.get("mode") or "未知")
+            b = _EXT_MODE_MAP.get(cur["mode"] or "", cur["mode"] or "未知")
             self._emit("OBS", f"模式 {a} → {b}")
         prev_route, cur_route = prev.get("routes"), cur["routes"]
-        if prev_route in _IDLE_ROUTES and cur_route not in _IDLE_ROUTES and cur_route:
+        prev_is_ext = self._ext is not None or _is_external_route_name(prev_route)
+        cur_is_ext = _is_external_route_name(cur_route)
+        if not cur_is_ext and prev_route in _IDLE_ROUTES and cur_route not in _IDLE_ROUTES and cur_route:
             self._emit("TASK", f"车端路线 {cur_route} 开始", "running")
-        if prev_route not in _IDLE_ROUTES and prev_route and cur_route == "TEMP_DEFAULT":
+        if not prev_is_ext and prev_route not in _IDLE_ROUTES and prev_route and cur_route == "TEMP_DEFAULT":
             fork_info = state.get("fork_info") if isinstance(state.get("fork_info"), dict) else {}
             h = fork_info.get("fork_height")
             extra = f" · 叉高 {h}mm" if isinstance(h, (int, float)) else ""
             self._emit("TASK", f"车端路线 {prev_route} 结束{extra}")
             self._close_route_mission()
+        self._sync_external(state, cur)
         if cur["alarm"] != prev.get("alarm"):
             alarm = cur["alarm"] or "normal"
             if alarm != "normal":
@@ -118,6 +499,10 @@ class StateObserver:
                 if self._baseline:
                     self._prev = self._snap(state)
                     self._baseline = False
+                    try:
+                        self._sync_external(state, self._prev)
+                    except Exception as e:
+                        print(f"[forkai-core] trace 异常: {e}", flush=True)
                     continue
                 try:
                     self._diff(state)

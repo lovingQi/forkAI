@@ -90,7 +90,7 @@ class Tracer:
         if (
             source == "voice"
             and self._mission
-            and self._mission.get("source") == "flow"
+            and self._mission.get("source") in ("flow", "external")
             and self._mission.get("status") in ("running", "paused")
         ):
             return
@@ -99,6 +99,13 @@ class Tracer:
             and self._mission
             and self._mission.get("source") == "route"
             and self._mission.get("status") == "running"
+        ):
+            return
+        if (
+            source == "external"
+            and self._mission
+            and self._mission.get("source") in ("flow", "route")
+            and self._mission.get("status") in ("running", "paused")
         ):
             return
         self._mission = {
@@ -110,6 +117,13 @@ class Tracer:
             "endedTs": None,
             "steps": [dict(s) for s in (steps or [])],
         }
+        self._broadcast_mission()
+
+    @_guard
+    def mission_set_steps(self, trace_id, steps) -> None:
+        if not self._same(trace_id):
+            return
+        self._mission["steps"] = [dict(s) for s in (steps or [])]
         self._broadcast_mission()
 
     @_guard

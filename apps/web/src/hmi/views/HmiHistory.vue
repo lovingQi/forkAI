@@ -12,7 +12,7 @@
           <div class="main">
             <div class="top">
               <h2>{{ item.flowName || item.flowId }}</h2>
-              <span class="src-chip">{{ item.source === 'hmi' ? '车载屏' : '后台' }}</span>
+              <span class="src-chip" :class="{ external: item.source === 'external' }">{{ sourceChip(item.source) }}</span>
             </div>
             <div class="sub hmi-num">
               <span><HmiIcon name="clock" :size="15" /> {{ when(item.startedTs) || '-' }}</span>
@@ -55,13 +55,21 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { getHmiHistory } from '@/hmi/api/hmi'
+import { useTraceStore } from '@/stores/trace'
 import { sourceLabel } from '@/utils/faults'
 import HmiIcon from '@/hmi/components/HmiIcon.vue'
 
+const trace = useTraceStore()
 const items = ref<Array<Record<string, any>>>([])
 const expandedIndex = ref<number | null>(null)
+
+function sourceChip(src?: string) {
+  if (src === 'hmi') return '车载屏'
+  if (src === 'external') return '外部调度'
+  return '后台'
+}
 
 function hasFailureInfo(item: Record<string, any>) {
   return Boolean(item.failure && typeof item.failure === 'object' && item.failure.code)
@@ -108,9 +116,22 @@ function duration(item: Record<string, any>) {
   return `${sec} 秒`
 }
 
-onMounted(async () => {
+async function refresh() {
   items.value = await getHmiHistory(50)
+}
+
+onMounted(() => {
+  void refresh()
 })
+
+watch(
+  () => trace.mission?.endedTs,
+  (ended, prev) => {
+    if (ended && ended !== prev) {
+      void refresh()
+    }
+  }
+)
 </script>
 
 <style scoped>
@@ -284,6 +305,11 @@ onMounted(async () => {
   font-size: 13px;
   font-weight: 700;
   flex-shrink: 0;
+}
+
+.src-chip.external {
+  background: var(--hmi-accent-soft);
+  color: var(--hmi-accent);
 }
 
 .sub {

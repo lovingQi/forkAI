@@ -51,6 +51,7 @@ const sourceLabel = computed(() => {
   if (s === 'voice') return 'VOICE'
   if (s === 'flow') return 'FLOW'
   if (s === 'route') return 'ROUTE'
+  if (s === 'external') return 'EXTERNAL · 外部调度'
   return 'SKILL TIMELINE'
 })
 const statusEn = computed(() => (mission.value?.status || 'idle').toUpperCase())
@@ -113,7 +114,7 @@ onBeforeUnmount(() => clearInterval(timer))
 .badge.failed { color: var(--hud-danger); }
 .badge.paused { color: var(--hud-warn); }
 .elapsed { color: var(--hud-muted); font-family: var(--hud-mono); font-size: 12px; }
-.steps { display: flex; flex-direction: column; gap: 8px; }
+.steps { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; overflow: auto; }
 .step {
   position: relative;
   display: grid;

@@ -16,6 +16,7 @@ CORE_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CORE_ROOT))
 
 from app.events import EventBus  # noqa: E402
+from app.hmi.history import FlowHistory  # noqa: E402
 from app.trace_observer import StateObserver  # noqa: E402
 from app.tracer import Tracer  # noqa: E402
 
@@ -196,6 +197,221 @@ def test_offline() -> None:
         kept["source"] == "flow" and kept["status"] == "running" and kept["steps"][0]["status"] == "running",
         str(kept["status"]),
     )
+
+    # ---- 外部调度（如 7273）路线追踪、步骤切换、终态归因与 history.jsonl 落盘 ----
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        hist_path = Path(tmpdir) / "history.jsonl"
+        hist = FlowHistory(hist_path)
+        tr_ext = Tracer(_Bus(), 100)
+        obs_ext = StateObserver({}, None, tr_ext, history=hist)
+        arm(obs_ext, "TEMP_DEFAULT", "Idle")
+
+        # 1) 内部路线（voice_/console_/ActiveMode）不应误判为外部调度
+        obs_ext._diff({
+            "mode": "ModeFocklift",
+            "status": "ModeFocklift,lifting",
+            "current_routes": {"id": "", "key": "a", "routes": "voice_focklift_123", "status": "running"},
+            "alarm": "normal",
+            "battery": 80,
+            "charing": False,
+        })
+        check("voice_ 路线不误判为 external", tr_ext.current_mission() is None and len(hist.recent(10)) == 0)
+
+        obs_ext._diff({
+            "mode": "Idle",
+            "status": "Idle",
+            "current_routes": {"id": "", "key": "a", "routes": "TEMP_DEFAULT", "status": "running"},
+            "alarm": "normal",
+            "battery": 80,
+            "charing": False,
+        })
+
+        # 2) 7273 外部路线启动与多步切换
+        obs_ext._diff({
+            "mode": "ModeFollowBack",
+            "status": "ModeFollowBack,follow to p1",
+            "current_routes": {"id": "", "key": "a11", "routes": "follow_backp1-p2", "status": "running"},
+            "alarm": "normal",
+            "battery": 65,
+            "charing": False,
+            "faults": {"active": [], "task_error": None, "last_route_result": None},
+        })
+        m1 = tr_ext.current_mission()
+        check(
+            "7273 外部路线自动建 external mission",
+            bool(m1)
+            and m1["source"] == "external"
+            and m1["title"] == "follow_backp1-p2"
+            and m1["status"] == "running"
+            and m1["steps"][0]["call"] == "key=a11 · ModeFollowBack"
+            and "follow to p1" in m1["steps"][0]["label"],
+            str(m1),
+        )
+        # 运行中的外部路线不被语音任务覆盖
+        tr_ext.mission_begin("voice-block", "voice", "问电量", [{"id": "s0", "status": "running"}])
+        check("运行中外部路线不被语音覆盖", tr_ext.current_mission()["source"] == "external")
+
+        # 步骤切换：a11 -> a -> a111 (Wait)
+        obs_ext._diff({
+            "mode": "ModeFollowBack",
+            "status": "ModeFollowBack,follow to p2",
+            "current_routes": {"id": "", "key": "a", "routes": "follow_backp1-p2", "status": "running"},
+            "alarm": "normal",
+            "battery": 65,
+            "charing": False,
+            "faults": {"active": [], "task_error": None, "last_route_result": None},
+        })
+        obs_ext._diff({
+            "mode": "Wait",
+            "status": "Wait,waiting",
+            "current_routes": {"id": "", "key": "a111", "routes": "follow_backp1-p2", "status": "running"},
+            "alarm": "normal",
+            "battery": 65,
+            "charing": False,
+            "faults": {"active": [], "task_error": None, "last_route_result": None},
+        })
+        m2 = tr_ext.current_mission()
+        check(
+            "外部路线步骤切换更新 mission steps",
+            len(m2["steps"]) == 3
+            and m2["steps"][0]["status"] == "done"
+            and m2["steps"][1]["status"] == "done"
+            and m2["steps"][2]["status"] == "running"
+            and "key=a111" in m2["steps"][2]["call"],
+            str(m2["steps"]),
+        )
+        ext_traces = [e for e in tr_ext.history(100) if e["traceId"] == m2["traceId"] and e["cat"] == "TASK"]
+        check("外部路线 TRACE 记起止与步骤切换", len(ext_traces) >= 3, str([e["msg"] for e in ext_traces]))
+
+        # 3) 外部路线正常结束并写入 history.jsonl
+        obs_ext._diff({
+            "mode": "Idle",
+            "status": "Idle",
+            "current_routes": {"id": "", "key": "a", "routes": "TEMP_DEFAULT", "status": "running"},
+            "alarm": "normal",
+            "battery": 65,
+            "charing": False,
+            "faults": {"active": [], "task_error": None, "last_route_result": {"routes": "follow_backp1-p2", "state": "SUCCESS", "seq": 1}},
+        })
+        m3 = tr_ext.current_mission()
+        recs = hist.recent(10)
+        check(
+            "外部路线成功收口并落盘 history",
+            m3["status"] == "succeeded"
+            and m3["steps"][-1]["status"] == "done"
+            and len(recs) == 1
+            and recs[0]["source"] == "external"
+            and recs[0]["flowName"] == "follow_backp1-p2"
+            and recs[0]["status"] == "succeeded",
+            str(recs),
+        )
+
+        # 4) 外部路线失败（带 task_error 错误码）并落盘 failure 详情
+        obs_ext._diff({
+            "mode": "ModeAutoGetPallet",
+            "status": "ModeAutoGetPallet,detecting",
+            "current_routes": {"id": "job42", "key": "pick1", "routes": "ums_pick_A1", "status": "running"},
+            "alarm": "normal",
+            "battery": 64,
+            "charing": False,
+            "faults": {"active": [], "task_error": None, "last_route_result": {"routes": "follow_backp1-p2", "state": "SUCCESS", "seq": 1}},
+        })
+        obs_ext._diff({
+            "mode": "Idle",
+            "status": "Idle",
+            "current_routes": {"id": "", "key": "a", "routes": "TEMP_DEFAULT", "status": "running"},
+            "alarm": "normal",
+            "battery": 64,
+            "charing": False,
+            "faults": {
+                "active": [],
+                "task_error": {"code": "ERROR1016", "detail": "相机无法识别到栈板", "seq": 9, "ts": "2026-12-17 15:00:00"},
+                "last_route_result": {"routes": "ums_pick_A1", "state": "FAIL", "seq": 2},
+            },
+        })
+        m4 = tr_ext.current_mission()
+        recs2 = hist.recent(10)
+        check(
+            "外部路线失败记录错误码与步骤",
+            m4["status"] == "failed"
+            and recs2[0]["source"] == "external"
+            and recs2[0]["flowName"] == "ums_pick_A1 #job42"
+            and recs2[0]["status"] == "failed"
+            and recs2[0]["failedNodeId"] == "pick1"
+            and recs2[0]["failure"]["code"] == "ERROR1016",
+            str(recs2[0]),
+        )
+
+        # 5) 外部路线被中断（INTERRUPT 且无报错）记为 cancelled
+        obs_ext._diff({
+            "mode": "ModeFollowBack",
+            "status": "ModeFollowBack,follow to p3",
+            "current_routes": {"id": "", "key": "s1", "routes": "ums_move_p3", "status": "running"},
+            "alarm": "normal",
+            "battery": 64,
+            "charing": False,
+            "faults": {
+                "active": [],
+                "task_error": {"code": "ERROR1016", "detail": "相机无法识别到栈板", "seq": 9, "ts": "2026-12-17 15:00:00"},
+                "last_route_result": {"routes": "ums_pick_A1", "state": "FAIL", "seq": 2},
+            },
+        })
+        obs_ext._diff({
+            "mode": "Idle",
+            "status": "Idle",
+            "current_routes": {"id": "", "key": "a", "routes": "TEMP_DEFAULT", "status": "running"},
+            "alarm": "normal",
+            "battery": 64,
+            "charing": False,
+            "faults": {
+                "active": [],
+                "task_error": {"code": "ERROR1016", "detail": "相机无法识别到栈板", "seq": 9, "ts": "2026-12-17 15:00:00"},
+                "last_route_result": {"routes": "ums_move_p3", "state": "INTERRUPT", "seq": 3},
+            },
+        })
+        recs3 = hist.recent(10)
+        check(
+            "外部路线 INTERRUPT 且无新错记为 cancelled（不复用旧 task_error）",
+            tr_ext.current_mission()["status"] == "cancelled"
+            and recs3[0]["status"] == "cancelled"
+            and "failure" not in recs3[0],
+            str(recs3[0]),
+        )
+
+        # 6) 连续切换两条外部路线 + 步骤上限裁剪（最多 8 步）
+        for i in range(12):
+            obs_ext._diff({
+                "mode": "ModeFollowBack" if i % 2 == 0 else "Wait",
+                "status": f"step {i}",
+                "current_routes": {"id": "", "key": f"k{i}", "routes": "loop_route", "status": "running"},
+                "alarm": "normal",
+                "battery": 64,
+                "charing": False,
+            })
+        check("循环外部路线步骤列表裁剪上限为 8", len(tr_ext.current_mission()["steps"]) == 8)
+
+        # 7) 服务启动首帧（baseline）车已在跑外部路线时立即挂载
+        tr_base = Tracer(_Bus(), 50)
+        obs_base = StateObserver({}, None, tr_base, history=hist)
+        init_state = {
+            "mode": "ModeFollowBack",
+            "status": "ModeFollowBack,follow to p1",
+            "current_routes": {"id": "", "key": "a11", "routes": "follow_backp1-p2", "status": "running"},
+            "alarm": "normal",
+            "battery": 65,
+            "charing": False,
+        }
+        obs_base._prev = obs_base._snap(init_state)
+        obs_base._baseline = False
+        obs_base._sync_external(init_state, obs_base._prev)
+        check(
+            "首帧已在跑外部路线立即建 mission",
+            bool(tr_base.current_mission())
+            and tr_base.current_mission()["source"] == "external"
+            and tr_base.current_mission()["title"] == "follow_backp1-p2",
+        )
 
 
 async def _ctx_child(tracer: Tracer) -> None:

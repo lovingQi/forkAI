@@ -1,14 +1,14 @@
 <template>
   <div class="hmi-shell">
-    <HmiStatusBar v-if="!flowBusy" />
+    <HmiStatusBar v-if="!taskBusy" />
     <div class="hmi-body">
       <router-view />
       <HmiIdleScreen v-if="showIdle" @wake="wake" />
-      <HmiRunningPanel v-if="flowBusy" />
+      <HmiRunningPanel v-if="taskBusy" />
       <HmiTaskFailureModal />
-      <HmiFaultDrawer v-if="!flowBusy" />
+      <HmiFaultDrawer v-if="!taskBusy" />
       <HmiEstopBanner />
-      <HmiVoiceOverlay v-if="hmi.voiceOpen && !flowBusy" />
+      <HmiVoiceOverlay v-if="hmi.voiceOpen && !taskBusy" />
     </div>
   </div>
 </template>
@@ -42,8 +42,14 @@ const hadDark = ref(false)
 let swallowTimer = 0
 const showIdle = computed(() => idle.value || swallowing.value)
 const flowBusy = computed(() => session.flowStatus === 'running' || session.flowStatus === 'paused')
+const externalBusy = computed(
+  () =>
+    trace.mission?.source === 'external' &&
+    (trace.mission.status === 'running' || trace.mission.status === 'paused')
+)
+const taskBusy = computed(() => flowBusy.value || externalBusy.value)
 
-watch(flowBusy, (busy) => {
+watch(taskBusy, (busy) => {
   if (busy) {
     hmi.faultDrawerOpen = false
     hmi.voiceOpen = false

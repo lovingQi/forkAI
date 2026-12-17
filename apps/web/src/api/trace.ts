@@ -43,7 +43,7 @@ export interface MissionStep {
 
 export interface Mission {
   traceId: string
-  source: 'voice' | 'flow' | string
+  source: 'voice' | 'flow' | 'route' | 'external' | string
   title: string
   status: 'running' | 'waiting' | 'paused' | 'succeeded' | 'failed' | 'cancelled' | string
   startedTs: number

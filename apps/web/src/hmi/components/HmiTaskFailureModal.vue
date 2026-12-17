@@ -94,6 +94,7 @@ import { useRouter } from 'vue-router'
 import { useHmiStore } from '@/hmi/stores/hmi'
 import { useRobotStore } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
+import { useTraceStore } from '@/stores/trace'
 import { formatFaultTime, sourceLabel } from '@/utils/faults'
 import HmiIcon from '@/hmi/components/HmiIcon.vue'
 
@@ -101,10 +102,16 @@ const router = useRouter()
 const hmi = useHmiStore()
 const robot = useRobotStore()
 const session = useSessionStore()
+const trace = useTraceStore()
 
 const flowBusy = computed(() => session.flowStatus === 'running' || session.flowStatus === 'paused')
+const externalBusy = computed(
+  () =>
+    trace.mission?.source === 'external' &&
+    (trace.mission.status === 'running' || trace.mission.status === 'paused')
+)
 const failure = computed(() => session.activeFailure)
-const visible = computed(() => !flowBusy.value && Boolean(failure.value))
+const visible = computed(() => !flowBusy.value && !externalBusy.value && Boolean(failure.value))
 
 const sourceText = computed(() => sourceLabel(failure.value?.source))
 const timeText = computed(() => formatFaultTime(failure.value?.ts || failure.value?.occurredAt))
