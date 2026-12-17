@@ -76,18 +76,29 @@ export class RobotWs {
   private low: WsChannel
   private highConnected = false
   private lowConnected = false
+  private laserEnabled = false
   private onStatus?: StatusHandler
 
-  constructor(onMessage: MessageHandler, onStatus?: StatusHandler, wsBase = config.wsBase) {
+  constructor(onMessage: MessageHandler, onStatus?: StatusHandler, wsBase = config.wsBase, initialLaser = false) {
     this.onStatus = onStatus
-    this.high = new WsChannel(`${wsBase}/high`, onMessage, (ok) => {
+    this.laserEnabled = initialLaser
+    this.high = new WsChannel(`${wsBase}/high?laser=${initialLaser ? '1' : '0'}`, onMessage, (ok) => {
       this.highConnected = ok
+      if (ok) this.high.send({ laser: this.laserEnabled })
       this.emitStatus()
     })
     this.low = new WsChannel(`${wsBase}/low`, onMessage, (ok) => {
       this.lowConnected = ok
       this.emitStatus()
     })
+  }
+
+  setLaser(enabled: boolean) {
+    if (this.laserEnabled === enabled) return
+    this.laserEnabled = enabled
+    if (this.highConnected) {
+      this.high.send({ laser: enabled })
+    }
   }
 
   private emitStatus() {

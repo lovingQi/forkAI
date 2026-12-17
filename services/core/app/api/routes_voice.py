@@ -23,7 +23,7 @@ from ..asr.cloud import (
     probe_asr_model,
     transcribe,
 )
-from ..asr.kws import AdaptiveSpeechVad, sanitize_wake_word
+from ..asr.kws import AdaptiveSpeechVad, StandbySilenceGate, sanitize_wake_word
 from ..asr.pcm_wav import pcm16_stats, pcm16_to_wav
 from ..config import now_ms, save_runtime_models
 from ..nlu.llm import LLM_CATALOG, LLM_CATALOG_IDS, current_llm_model
@@ -885,6 +885,12 @@ async def ws_wake(ws: WebSocket):
         max_utterance_s=float(kws_cfg.get("max_utterance_s", 12.0)),
         min_speech_rms=float(kws_cfg.get("min_speech_rms", 350.0)),
     )
+    silence_gate = StandbySilenceGate(
+        sample_rate=sr,
+        min_rms=float(kws_cfg.get("gate_rms", 120.0)),
+        hangover_s=float(kws_cfg.get("gate_hangover_s", 1.5)),
+        preroll_s=float(kws_cfg.get("gate_preroll_s", 0.4)),
+    )
 
     kws_ver, spotter, kws_stream = kws.create_stream()
     state = "standby"  # standby | wait_tts | listening | recognizing
@@ -922,6 +928,7 @@ async def ws_wake(ws: WebSocket):
         nonlocal state, empty_streak
         empty_streak = 0
         vad.reset()
+        silence_gate.reset()
         if spotter is not None and kws_stream is not None:
             spotter.reset_stream(kws_stream)
         state = "standby"
@@ -951,17 +958,21 @@ async def ws_wake(ws: WebSocket):
                 if kind == "pause":
                     paused = True
                     vad.reset()
+                    silence_gate.reset()
                     if spotter is not None and kws_stream is not None:
                         spotter.reset_stream(kws_stream)
                 elif kind == "resume":
                     paused = False
+                    silence_gate.reset()
                     if state == "listening":
                         _, cont_s = _wake_settings()
                         vad.reset(timeout_s=float(cont_s if cont_s > 0 else 10))
                 elif kind == "tts_state":
                     tts_speaking = bool(ev.get("speaking"))
-                    if not tts_speaking and spotter is not None and kws_stream is not None:
-                        spotter.reset_stream(kws_stream)
+                    if not tts_speaking:
+                        silence_gate.reset()
+                        if spotter is not None and kws_stream is not None:
+                            spotter.reset_stream(kws_stream)
                 elif kind == "tts_done":
                     tts_speaking = False
                     if state == "wait_tts":
@@ -995,8 +1006,14 @@ async def ws_wake(ws: WebSocket):
 
             if state == "standby":
                 _ensure_kws_stream()
-                hit = await asyncio.to_thread(kws.feed, spotter, kws_stream, data_bytes, sr)
+                feed_pcm, went_idle = silence_gate.filter(data_bytes)
+                if went_idle and spotter is not None and kws_stream is not None:
+                    spotter.reset_stream(kws_stream)
+                if not feed_pcm:
+                    continue
+                hit = await asyncio.to_thread(kws.feed, spotter, kws_stream, feed_pcm, sr)
                 if hit:
+                    silence_gate.reset()
                     _arm_for_dialog(cont_s if cont_s > 0 else 10)
                     wake_text = render("wake_ack")
                     spoken = await synthesize(wake_text, "wake", cfg)

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=forkAI Kiosk (Openbox)
+Comment=Lightweight non-compositing X11 Openbox session for forkAI Kiosk
+Exec=/usr/local/lib/forkai-kiosk/xsession-openbox.sh
+Type=Application
+DesktopNames=Openbox

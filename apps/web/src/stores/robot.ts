@@ -1,3 +1,4 @@
+import { markRaw } from 'vue'
 import { defineStore } from 'pinia'
 import { RobotWs } from '@/api/ws'
 import { getState, getMap, getParamsInfo } from '@/api/http'
@@ -42,6 +43,13 @@ function parsePointsString(s?: string): Point[] {
 
 let wsClient: RobotWs | null = null
 let mapRefreshSeq = 0
+let laserConsumers = 0
+let lastLaserParseAt = 0
+const LASER_MIN_INTERVAL_MS = 200
+
+function tripleChanged(a: [number, number, number], b: [number, number, number]): boolean {
+  return a[0] !== b[0] || a[1] !== b[1] || a[2] !== b[2]
+}
 
 export const useRobotStore = defineStore('robot', {
   state: () => ({
@@ -84,39 +92,66 @@ export const useRobotStore = defineStore('robot', {
 
   actions: {
     applyHigh(msg: any) {
-      if (msg.vel) this.vel = parseTriple(msg.vel)
-      if (msg.pose) this.pose = parseTriple(msg.pose)
-      if (msg.laser_data && Array.isArray(msg.laser_data.data)) {
-        this.laserGroups = msg.laser_data.data.map((g: any) => ({
-          name: typeof g?.name === 'string' ? g.name.trim() : '',
-          points: parsePointsString(g?.points)
-        }))
+      if (msg.vel) {
+        const nextVel = parseTriple(msg.vel)
+        if (tripleChanged(this.vel, nextVel)) this.vel = nextVel
+      }
+      if (msg.pose) {
+        const nextPose = parseTriple(msg.pose)
+        if (tripleChanged(this.pose, nextPose)) this.pose = nextPose
+      }
+      if (laserConsumers > 0 && msg.laser_data && Array.isArray(msg.laser_data.data)) {
+        const now = performance.now()
+        if (now - lastLaserParseAt >= LASER_MIN_INTERVAL_MS) {
+          lastLaserParseAt = now
+          this.laserGroups = markRaw(
+            msg.laser_data.data.map((g: any) => ({
+              name: typeof g?.name === 'string' ? g.name.trim() : '',
+              points: parsePointsString(g?.points)
+            }))
+          )
+        }
       }
       if (msg.path_points && Array.isArray(msg.path_points.points)) {
-        this.pathPoints = msg.path_points.points.map((p: any) => ({ x: p.x, y: p.y }))
+        this.pathPoints = markRaw(msg.path_points.points.map((p: any) => ({ x: p.x, y: p.y })))
       }
       if (msg.route_plan && typeof msg.route_plan === 'object') {
-        const points = Array.isArray(msg.route_plan.points)
-          ? msg.route_plan.points.map((p: any) => ({ x: Number(p.x) || 0, y: Number(p.y) || 0 }))
-          : []
-        this.routePlan = {
-          status: typeof msg.route_plan.status === 'string' ? msg.route_plan.status : 'idle',
-          version: Number(msg.route_plan.version) || 0,
-          points
+        const status = typeof msg.route_plan.status === 'string' ? msg.route_plan.status : 'idle'
+        const version = Number(msg.route_plan.version) || 0
+        const rawPts = Array.isArray(msg.route_plan.points) ? msg.route_plan.points : []
+        if (
+          this.routePlan.status !== status ||
+          this.routePlan.version !== version ||
+          this.routePlan.points.length !== rawPts.length
+        ) {
+          const points = rawPts.map((p: any) => ({ x: Number(p.x) || 0, y: Number(p.y) || 0 }))
+          this.routePlan = markRaw({ status, version, points })
         }
       }
       if (msg.clearances && Array.isArray(msg.clearances.points)) {
-        this.clearances = msg.clearances.points.map((p: any) => ({ x: p.x, y: p.y }))
-      }
-      if (msg.robot_size) {
-        this.robotSize = {
-          width: msg.robot_size.width || 0,
-          length: msg.robot_size.length || 0,
-          length_front: msg.robot_size.length_front || 0,
-          length_rear: msg.robot_size.length_rear || 0
+        const rawClr = msg.clearances.points
+        if (rawClr.length || this.clearances.length) {
+          this.clearances = markRaw(rawClr.map((p: any) => ({ x: p.x, y: p.y })))
         }
       }
-      this.lastUpdate = Date.now()
+      if (msg.robot_size) {
+        const w = msg.robot_size.width || 0
+        const l = msg.robot_size.length || 0
+        const lf = msg.robot_size.length_front || 0
+        const lr = msg.robot_size.length_rear || 0
+        if (
+          this.robotSize.width !== w ||
+          this.robotSize.length !== l ||
+          this.robotSize.length_front !== lf ||
+          this.robotSize.length_rear !== lr
+        ) {
+          this.robotSize = { width: w, length: l, length_front: lf, length_rear: lr }
+        }
+      }
+      const nowMs = Date.now()
+      if (nowMs - this.lastUpdate >= 1000) {
+        this.lastUpdate = nowMs
+      }
     },
 
     applyLow(msg: any) {
@@ -194,6 +229,22 @@ export const useRobotStore = defineStore('robot', {
       }
     },
 
+    acquireLaser() {
+      laserConsumers += 1
+      if (laserConsumers === 1) {
+        lastLaserParseAt = 0
+        wsClient?.setLaser(true)
+      }
+    },
+
+    releaseLaser() {
+      if (laserConsumers > 0) laserConsumers -= 1
+      if (laserConsumers === 0) {
+        wsClient?.setLaser(false)
+        if (this.laserGroups.length) this.laserGroups = markRaw([])
+      }
+    },
+
     connectWs() {
       if (wsClient) return
       wsClient = new RobotWs(
@@ -201,7 +252,8 @@ export const useRobotStore = defineStore('robot', {
         (connected) => {
           this.connected = connected
         },
-        config.wsBase
+        config.wsBase,
+        laserConsumers > 0
       )
       wsClient.connect()
     },

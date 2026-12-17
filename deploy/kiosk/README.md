@@ -26,6 +26,7 @@ sudo reboot
 | `VNC_PASSWORD` | `133233` | VNC 登录密码（1~8 位） |
 | `VNC_INTERFACE` | 空（全部网卡） | 指定网卡名则仅监听该网卡，留空监听全部网卡 |
 | `KIOSK_BROWSER` | `auto` | `auto`（优先原生 Firefox，其次原生 Chromium）\| `firefox` \| `chromium` |
+| `KIOSK_SESSION` | `openbox` | `openbox`（默认，安装轻量无合成 X11 会话替代 `gnome-shell`，消除无 GPU 车机 `llvmpipe` 软渲染 120%+ CPU 占用；若离线无法安装则自动回退 `gnome`）\| `gnome`（沿用原 GNOME 桌面） |
 | `MIC_PATTERN` | `AIUI-USB-MC\|XF_AIUI\|usb-XF_\|iFLYTEK` | PulseAudio 输入源匹配正则（忽略 `.monitor`） |
 | `SPEAKER_VOLUME` | `80%` | 开机自动设置的默认扬声器音量（留空则不调整） |
 | `JARVIS_VOLUME` | `50%` | 单独为 `jarvis-g` 应用音频流设置的 PulseAudio 音量（留空则不调整），用于平衡车端提示音与车载屏 TTS 响度 |
@@ -62,4 +63,4 @@ sudo bash deploy/kiosk/install-kiosk.sh --uninstall
 sudo reboot
 ```
 
-卸载会停用用户服务、删除 `/usr/local/lib/forkai-kiosk/`、sudoers、udev 规则及 autostart，并从 `/etc/gdm3/custom.conf.forkai.bak` 还原 GDM3 配置。
+卸载会停用用户服务、删除 `/usr/local/lib/forkai-kiosk/`、`/usr/share/xsessions/forkai-kiosk.desktop`、sudoers、udev 规则及 autostart，并从备份还原 GDM3、AccountsService 与 ALSA 配置。

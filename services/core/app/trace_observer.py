@@ -483,7 +483,7 @@ class StateObserver:
             while True:
                 await asyncio.sleep(self._poll_ms / 1000.0)
                 try:
-                    state = await self._jarvis.get_state()
+                    state = await self._jarvis.get_state(max_age_s=0.5)
                 except Exception:
                     self._fail_streak += 1
                     if self._fail_streak >= 3 and not self._lost:

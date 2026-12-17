@@ -1204,6 +1204,10 @@ onBeforeUnmount(() => {
   backdrop-filter: blur(6px);
 }
 
+:global([data-hmi-kiosk="1"]) .card-badge {
+  backdrop-filter: none;
+}
+
 .card-badge.ok {
   background: rgba(5, 150, 105, 0.92);
   color: #ffffff;

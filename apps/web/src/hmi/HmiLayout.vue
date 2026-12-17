@@ -49,6 +49,15 @@ const externalBusy = computed(
 )
 const taskBusy = computed(() => flowBusy.value || externalBusy.value)
 
+watch(
+  () => consoleStore.isKiosk,
+  (isKiosk) => {
+    if (isKiosk) document.documentElement.dataset.hmiKiosk = '1'
+    else delete document.documentElement.dataset.hmiKiosk
+  },
+  { immediate: true }
+)
+
 watch(taskBusy, (busy) => {
   if (busy) {
     hmi.faultDrawerOpen = false
@@ -91,6 +100,7 @@ onBeforeUnmount(() => {
   window.clearTimeout(swallowTimer)
   document.documentElement.classList.toggle('dark', hadDark.value)
   delete document.documentElement.dataset.hmiTheme
+  delete document.documentElement.dataset.hmiKiosk
 })
 </script>
 

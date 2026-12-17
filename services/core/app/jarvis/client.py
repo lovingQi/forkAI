@@ -3,6 +3,7 @@
 - get_state/get_map/get_params：非 2xx 或网络异常抛 JarvisError("jarvis state 500" 风格)。
 - control：任何 HTTP 状态都尝试解析 JSON 返回（TS 版不抛错）；仅网络异常抛 JarvisError。
 """
+import asyncio
 import time
 
 import httpx
@@ -35,6 +36,9 @@ class JarvisClient:
         self._map_cache_gen = 0
         self._last_state_map_name = ""
         self.last_fork_info: dict | None = None
+        self._state_cache: dict | None = None
+        self._state_cache_at = 0.0
+        self._state_inflight: asyncio.Future | None = None
 
     def _url(self, path: str) -> str:
         return f"{self._base}{path}"
@@ -48,18 +52,41 @@ class JarvisClient:
             raise JarvisError(f"jarvis {label} {res.status_code}")
         return res.json()
 
-    async def get_state(self):
-        state = await self._get("/api/state", "state")
-        if isinstance(state, dict):
-            fi = state.get("fork_info")
-            if isinstance(fi, dict):
-                self.last_fork_info = dict(fi)
-            mname = str(state.get("map_name") or "").strip()
-            if mname:
-                if self._last_state_map_name and mname != self._last_state_map_name:
-                    self.invalidate_map_cache()
-                self._last_state_map_name = mname
-        return state
+    async def get_state(self, max_age_s: float = 0.0):
+        if max_age_s > 0.0 and self._state_cache is not None:
+            if (time.monotonic() - self._state_cache_at) <= max_age_s:
+                return self._state_cache
+        inflight = self._state_inflight
+        if inflight is not None and not inflight.done():
+            return await asyncio.shield(inflight)
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+        self._state_inflight = fut
+        try:
+            state = await self._get("/api/state", "state")
+            if isinstance(state, dict):
+                self._state_cache = state
+                self._state_cache_at = time.monotonic()
+                fi = state.get("fork_info")
+                if isinstance(fi, dict):
+                    self.last_fork_info = dict(fi)
+                mname = str(state.get("map_name") or "").strip()
+                if mname:
+                    if self._last_state_map_name and mname != self._last_state_map_name:
+                        self.invalidate_map_cache()
+                    self._last_state_map_name = mname
+            if not fut.done():
+                fut.set_result(state)
+            return state
+        except BaseException as exc:
+            if not fut.done():
+                fut.set_exception(exc)
+                # 防止无其他等待者时触发 Future exception was never retrieved
+                fut.exception()
+            raise
+        finally:
+            if self._state_inflight is fut:
+                self._state_inflight = None
 
     def invalidate_map_cache(self) -> None:
         """切图或编辑当前地图重载后立即失效站点名与坐标缓存。"""
@@ -107,6 +134,7 @@ class JarvisClient:
 
     async def post_config(self, data: dict):
         """POST /api/config。车端 avoid 段是整段覆盖，调用方需提交合并后的整段。"""
+        self._state_cache_at = 0.0
         try:
             res = await self._client.post(self._url("/api/config"), json=data or {})
         except httpx.HTTPError as e:
@@ -117,6 +145,7 @@ class JarvisClient:
             return {}
 
     async def control(self, action: str, payload: dict | None = None, timeout: float | None = None):
+        self._state_cache_at = 0.0
         try:
             kwargs: dict = {"json": payload or {}}
             if timeout is not None:

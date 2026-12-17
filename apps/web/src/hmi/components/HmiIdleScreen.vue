@@ -12,7 +12,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, watch } from 'vue'
 import { useRobotStore } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
 import EyesFace from '@/hmi/eyes/EyesFace.vue'
@@ -29,13 +29,17 @@ let downY = 0
 let dragged = false
 let moved = false
 
-function mood(): EyeMood {
+const currentMood = computed<EyeMood>(() => {
   if (session.listening) return 'listening'
   if (session.speaking) return 'speaking'
   if (!robot.connected || (robot.alarm && robot.alarm !== 'normal')) return 'sad'
   if (robot.battery < 20 && !robot.charging) return 'sleepy'
   return 'normal'
-}
+})
+
+watch(currentMood, (m) => {
+  if (!downAt) engine.setMood(m)
+})
 
 function onDown(ev: PointerEvent) {
   downAt = performance.now()
@@ -64,25 +68,19 @@ function onUp() {
   const quick = performance.now() - downAt < 250 && !moved
   downAt = 0
   engine.clearLook()
+  engine.setMood(currentMood.value)
   if (quick) emit('wake')
 }
 
-let alive = true
-
 onMounted(() => {
   engine.reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  engine.start()
-  const tick = () => {
-    if (!alive) return
-    if (!downAt) engine.setMood(mood())
-    Object.assign(pose, engine.pose)
-    requestAnimationFrame(tick)
-  }
-  requestAnimationFrame(tick)
+  engine.setMood(currentMood.value)
+  engine.start((next) => {
+    Object.assign(pose, next)
+  })
 })
 
 onBeforeUnmount(() => {
-  alive = false
   engine.stop()
 })
 </script>

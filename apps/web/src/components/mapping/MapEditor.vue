@@ -2399,6 +2399,7 @@ watch(
 )
 
 onMounted(() => {
+  robot.acquireLaser()
   initSession()
   if (stageRef.value) {
     resizeObserver = new ResizeObserver(() => {
@@ -2410,6 +2411,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  robot.releaseLaser()
   window.clearTimeout(longTimer)
   if (rafId) cancelAnimationFrame(rafId)
   resizeObserver?.disconnect()

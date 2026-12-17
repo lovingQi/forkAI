@@ -80,9 +80,14 @@ asr:
 kws:
   enabled: true
   model_dir: models/kws/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01
-  num_threads: 2
+  # ARM64/RK3588 实测 num_threads=2 会触发 ONNX Runtime 线程池帧间自旋（CPU 38.5%），设为 1 降至 ~9% 且延迟更低
+  num_threads: 1
   keywords_score: 1.5
   keywords_threshold: 0.25
+  # 待命静音门控：连续静音超过 gate_hangover_s 后暂停喂入 KWS，有声瞬间连同前导缓冲恢复；设 0 关闭门控
+  gate_rms: 120
+  gate_hangover_s: 1.5
+  gate_preroll_s: 0.4
   continuous_timeout_s: 15
   silence_end_s: 1.2
   max_utterance_s: 12.0

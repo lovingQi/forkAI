@@ -30,6 +30,8 @@ VNC_PASSWORD="${VNC_PASSWORD:-133233}"
 VNC_INTERFACE="${VNC_INTERFACE:-}"
 # auto（默认优先原生 Firefox，其次原生 Chromium）| firefox | chromium
 KIOSK_BROWSER="${KIOSK_BROWSER:-auto}"
+# openbox（默认，无合成器消除 llvmpipe 120%+ CPU 占用）| gnome（沿用 GNOME 桌面）
+KIOSK_SESSION="${KIOSK_SESSION:-openbox}"
 MIC_PATTERN="${MIC_PATTERN:-AIUI-USB-MC|XF_AIUI|usb-XF_|iFLYTEK}"
 SPEAKER_VOLUME="${SPEAKER_VOLUME:-80%}"
 JARVIS_VOLUME="${JARVIS_VOLUME:-50%}"
@@ -44,6 +46,10 @@ SUDOERS_FILE="/etc/sudoers.d/forkai-kiosk"
 UDEV_RULE="/etc/udev/rules.d/99-forkai-mic.rules"
 GDM_CONF="/etc/gdm3/custom.conf"
 GDM_BAK="/etc/gdm3/custom.conf.forkai.bak"
+XSESSION_DESKTOP="/usr/share/xsessions/forkai-kiosk.desktop"
+ACCOUNTS_FILE="/var/lib/AccountsService/users/${KIOSK_USER}"
+ACCOUNTS_BAK="/var/lib/AccountsService/users/${KIOSK_USER}.forkai.bak"
+ACCOUNTS_CREATED="/var/lib/AccountsService/users/${KIOSK_USER}.forkai.created"
 ASOUND_CONF="/etc/asound.conf"
 ASOUND_BAK="/etc/asound.conf.forkai.bak"
 UROBOT_DROPIN_DIR="/etc/systemd/system/urobot.service.d"
@@ -78,8 +84,24 @@ uninstall_all() {
     "$UDEV_RULE" \
     "$SUDOERS_FILE" \
     "$TOKEN_HELPER" \
-    "$ENV_FILE"
+    "$ENV_FILE" \
+    "$XSESSION_DESKTOP"
   rm -rf "$LIB_DIR" "$ENV_DIR"
+
+  if [ -f "$ACCOUNTS_BAK" ]; then
+    cp -a "$ACCOUNTS_BAK" "$ACCOUNTS_FILE"
+    rm -f "$ACCOUNTS_BAK"
+    log "已还原 ${ACCOUNTS_FILE}"
+  elif [ -f "$ACCOUNTS_CREATED" ]; then
+    rm -f "$ACCOUNTS_FILE" "$ACCOUNTS_CREATED"
+    log "已移除 ${ACCOUNTS_FILE}"
+  elif [ -f "$ACCOUNTS_FILE" ] && grep -q '^XSession=forkai-kiosk$' "$ACCOUNTS_FILE" 2>/dev/null; then
+    sed -i '/^XSession=forkai-kiosk$/d' "$ACCOUNTS_FILE"
+    log "已清理 ${ACCOUNTS_FILE} 中的 forkai-kiosk 会话配置"
+  fi
+  if [ -f "${KIOSK_HOME}/.dmrc" ] && grep -q '^Session=forkai-kiosk$' "${KIOSK_HOME}/.dmrc" 2>/dev/null; then
+    rm -f "${KIOSK_HOME}/.dmrc"
+  fi
 
   if [ -f "$GDM_BAK" ]; then
     cp "$GDM_BAK" "$GDM_CONF"
@@ -134,10 +156,27 @@ case "$KIOSK_BROWSER" in
   *) die "不支持的 KIOSK_BROWSER=${KIOSK_BROWSER}（仅支持 auto|firefox|chromium）" ;;
 esac
 
+case "$KIOSK_SESSION" in
+  openbox|gnome) ;;
+  *) die "不支持的 KIOSK_SESSION=${KIOSK_SESSION}（仅支持 openbox|gnome）" ;;
+esac
+
+# 若选择 openbox 但尚未安装，尝试自动安装；离线安装失败则平滑回退 gnome 避免无法登录桌面
+ACTIVE_SESSION="$KIOSK_SESSION"
+if [ "$ACTIVE_SESSION" = "openbox" ] && ! command -v openbox >/dev/null 2>&1; then
+  log "未检测到 openbox，尝试通过 apt-get 安装轻量无合成窗口管理器..."
+  if DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openbox; then
+    log "openbox 安装完成"
+  else
+    warn "openbox 安装失败（可能处于离线环境），本次自动回退 KIOSK_SESSION=gnome；联网后可手动 apt install openbox 再重跑本脚本"
+    ACTIVE_SESSION="gnome"
+  fi
+fi
+
 # ---------- 2. 安装独立运行时脚本到 /usr/local/lib/forkai-kiosk ----------
 log "安装运行时脚本到 ${LIB_DIR}"
 install -d -m 0755 "$LIB_DIR"
-for f in desktop-boot.sh select-kiosk-mic.sh set-jarvis-volume.sh udev-mic-trigger.sh start-vnc.sh start-kiosk.sh; do
+for f in desktop-boot.sh xsession-openbox.sh select-kiosk-mic.sh set-jarvis-volume.sh udev-mic-trigger.sh start-vnc.sh start-kiosk.sh; do
   install -m 0755 -o root -g root "${SCRIPT_DIR}/scripts/${f}" "${LIB_DIR}/${f}"
 done
 install -m 0755 -o root -g root "${SCRIPT_DIR}/scripts/read-kiosk-token.sh" "$TOKEN_HELPER"
@@ -153,6 +192,7 @@ FORKAI_PORT=$(printf '%q' "$FORKAI_PORT")
 VNC_PASSWORD=$(printf '%q' "$VNC_PASSWORD")
 VNC_INTERFACE=$(printf '%q' "$VNC_INTERFACE")
 KIOSK_BROWSER=$(printf '%q' "$KIOSK_BROWSER")
+KIOSK_SESSION=$(printf '%q' "$ACTIVE_SESSION")
 MIC_PATTERN=$(printf '%q' "$MIC_PATTERN")
 SPEAKER_VOLUME=$(printf '%q' "$SPEAKER_VOLUME")
 JARVIS_VOLUME=$(printf '%q' "$JARVIS_VOLUME")
@@ -221,6 +261,78 @@ elif not found_daemon:
 
 conf_path.write_text("\n".join(out) + "\n", encoding="utf-8")
 PY
+
+# ---------- 5b. 配置 GDM3 默认桌面会话（openbox 轻量无合成 vs gnome）----------
+if [ "$ACTIVE_SESSION" = "openbox" ]; then
+  log "安装轻量无合成 X11 会话: ${XSESSION_DESKTOP}（消除 gnome-shell llvmpipe 软渲染开销）"
+  install -m 0644 -o root -g root "${SCRIPT_DIR}/templates/forkai-kiosk.desktop" "$XSESSION_DESKTOP"
+
+  install -d -m 0755 /var/lib/AccountsService/users
+  if [ -f "$ACCOUNTS_FILE" ]; then
+    if [ ! -f "$ACCOUNTS_BAK" ] && [ ! -f "$ACCOUNTS_CREATED" ]; then
+      cp -a "$ACCOUNTS_FILE" "$ACCOUNTS_BAK"
+      log "已备份原 AccountsService 配置到 ${ACCOUNTS_BAK}"
+    fi
+  else
+    touch "$ACCOUNTS_CREATED"
+  fi
+
+  python3 - "$ACCOUNTS_FILE" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+out = []
+in_user = False
+found_user = False
+managed_re = re.compile(r"^\s*(XSession|Session)\s*=")
+
+for line in lines:
+    stripped = line.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        if in_user:
+            out.append("XSession=forkai-kiosk")
+            in_user = False
+        out.append(line)
+        if stripped == "[User]":
+            in_user = True
+            found_user = True
+        continue
+    if in_user and managed_re.match(line):
+        continue
+    out.append(line)
+
+if in_user:
+    out.append("XSession=forkai-kiosk")
+elif not found_user:
+    if out:
+        out.append("")
+    out.append("[User]")
+    out.append("XSession=forkai-kiosk")
+    out.append("SystemAccount=false")
+
+path.write_text("\n".join(out) + "\n", encoding="utf-8")
+PY
+  chmod 0644 "$ACCOUNTS_FILE"
+
+  cat > "${KIOSK_HOME}/.dmrc" <<'EOF'
+[Desktop]
+Session=forkai-kiosk
+EOF
+  chown "$KIOSK_USER":"$KIOSK_GROUP" "${KIOSK_HOME}/.dmrc"
+  chmod 0644 "${KIOSK_HOME}/.dmrc"
+else
+  log "保持 GNOME X11 会话（KIOSK_SESSION=${ACTIVE_SESSION}）"
+  rm -f "$XSESSION_DESKTOP"
+  if [ -f "$ACCOUNTS_FILE" ] && grep -q '^XSession=forkai-kiosk$' "$ACCOUNTS_FILE" 2>/dev/null; then
+    sed -i '/^XSession=forkai-kiosk$/d' "$ACCOUNTS_FILE"
+  fi
+  if [ -f "${KIOSK_HOME}/.dmrc" ] && grep -q '^Session=forkai-kiosk$' "${KIOSK_HOME}/.dmrc" 2>/dev/null; then
+    rm -f "${KIOSK_HOME}/.dmrc"
+  fi
+fi
 
 # ---------- 6. 配置 udev 规则（USB 麦克风热插拔自动切回科大讯飞）----------
 log "安装 USB 麦克风 udev 规则: ${UDEV_RULE}"
@@ -296,6 +408,7 @@ log "安装完成！"
 log "配置摘要："
 log "  - 自动登录用户: ${KIOSK_USER} (X11 :0)"
 log "  - 仓库目录:     ${FORKAI_DIR} (端口 ${FORKAI_PORT})"
+log "  - 桌面会话:     ${ACTIVE_SESSION}（openbox 无合成省 CPU / gnome 原生桌面）"
 log "  - 浏览器策略:   ${KIOSK_BROWSER}"
 log "  - VNC 监听:     ${VNC_INTERFACE:-全部网卡}:5900"
 log "  - 麦克风匹配:   ${MIC_PATTERN}"

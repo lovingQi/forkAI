@@ -41,12 +41,61 @@ async function resolvePreferredMicDeviceId(): Promise<string | undefined> {
   return undefined
 }
 
-// 内联 worklet：把原始 float32 帧转交主线程（避免额外构建配置）
+// 内联 worklet：在音频线程内直接线性降采样到 16kHz PCM16 并攒满 100ms（1600 采样）后再 Transferable 投递，
+// 把跨线程 IPC 从 ~375 次/秒降到 10 次/秒，消除主线程频繁唤醒与 number[] GC 开销。
 const WORKLET_CODE = `
 class PcmTapProcessor extends AudioWorkletProcessor {
+  constructor(options) {
+    super()
+    const opts = (options && options.processorOptions) || {}
+    this.targetRate = opts.targetRate || 16000
+    this.chunkSamples = Math.max(160, Math.floor((this.targetRate * (opts.chunkMs || 100)) / 1000))
+    this.ratio = sampleRate / this.targetRate
+    this.phase = 0
+    this.lastSample = 0
+    this.hasPrev = false
+    this.out = new Int16Array(this.chunkSamples)
+    this.outPos = 0
+    this.port.onmessage = (e) => {
+      if (e.data && e.data.type === 'flush' && this.outPos > 1) {
+        const tail = this.out.slice(0, this.outPos)
+        this.outPos = 0
+        this.port.postMessage(tail.buffer, [tail.buffer])
+      }
+    }
+  }
   process(inputs) {
     const ch = inputs[0] && inputs[0][0]
-    if (ch && ch.length) this.port.postMessage(ch.slice(0))
+    if (!ch || !ch.length) return true
+    const len = ch.length
+    const ratio = this.ratio
+    let pos = this.phase
+    while (pos < len) {
+      let v
+      if (pos < 0) {
+        const frac = pos + 1
+        v = this.lastSample * (1 - frac) + ch[0] * frac
+      } else {
+        const i0 = Math.floor(pos)
+        const i1 = i0 + 1
+        if (i1 >= len) break
+        const frac = pos - i0
+        v = ch[i0] * (1 - frac) + ch[i1] * frac
+      }
+      if (v > 1) v = 1
+      else if (v < -1) v = -1
+      this.out[this.outPos++] = v < 0 ? v * 0x8000 : v * 0x7fff
+      if (this.outPos >= this.chunkSamples) {
+        const buf = this.out.buffer
+        this.out = new Int16Array(this.chunkSamples)
+        this.outPos = 0
+        this.port.postMessage(buf, [buf])
+      }
+      pos += ratio
+    }
+    this.lastSample = ch[len - 1]
+    this.hasPrev = true
+    this.phase = pos - len
     return true
   }
 }
@@ -57,6 +106,7 @@ export class MicCapture {
   private ctx: AudioContext | null = null
   private stream: MediaStream | null = null
   private node: AudioWorkletNode | ScriptProcessorNode | null = null
+  private workletNode: AudioWorkletNode | null = null
   private mute: GainNode | null = null
   private pending: number[] = []
   private srcRate = TARGET_RATE
@@ -85,14 +135,6 @@ export class MicCapture {
     if (this.ctx.state === 'suspended') await this.ctx.resume()
     this.srcRate = this.ctx.sampleRate
     const source = this.ctx.createMediaStreamSource(this.stream)
-    const emitChunk = (floats: Float32Array) => {
-      for (let i = 0; i < floats.length; i++) this.pending.push(floats[i])
-      const block = Math.max(1, Math.floor(this.srcRate * 0.1))
-      while (this.pending.length >= block) {
-        const seg = this.pending.splice(0, block)
-        this.emitPcm(seg)
-      }
-    }
     const mute = this.ctx.createGain()
     mute.gain.value = 0
     this.mute = mute
@@ -103,15 +145,31 @@ export class MicCapture {
         )
         await this.ctx.audioWorklet.addModule(url)
         URL.revokeObjectURL(url)
-        const node = new AudioWorkletNode(this.ctx, 'pcm-tap')
-        node.port.onmessage = (e) => emitChunk(e.data as Float32Array)
+        const node = new AudioWorkletNode(this.ctx, 'pcm-tap', {
+          processorOptions: { targetRate: TARGET_RATE, chunkMs: 100 }
+        })
+        node.port.onmessage = (e) => {
+          const buf = e.data
+          if (buf instanceof ArrayBuffer && buf.byteLength && this.onPcm) {
+            this.onPcm(buf)
+          }
+        }
         source.connect(node)
         node.connect(mute)
         mute.connect(this.ctx.destination)
         this.node = node
+        this.workletNode = node
         return
       } catch {
         /* 回落 ScriptProcessor */
+      }
+    }
+    const emitChunk = (floats: Float32Array) => {
+      for (let i = 0; i < floats.length; i++) this.pending.push(floats[i])
+      const block = Math.max(1, Math.floor(this.srcRate * 0.1))
+      while (this.pending.length >= block) {
+        const seg = this.pending.splice(0, block)
+        this.emitPcm(seg)
       }
     }
     const sp = this.ctx.createScriptProcessor(4096, 1, 1)
@@ -120,10 +178,19 @@ export class MicCapture {
     sp.connect(mute)
     mute.connect(this.ctx.destination)
     this.node = sp
+    this.workletNode = null
   }
 
   /** 松手时把不足 100ms 的尾巴也发出去。 */
   flush() {
+    if (this.workletNode) {
+      try {
+        this.workletNode.port.postMessage({ type: 'flush' })
+      } catch {
+        /* ignore */
+      }
+      return
+    }
     if (this.pending.length < 2) {
       this.pending = []
       return
@@ -162,6 +229,7 @@ export class MicCapture {
       this.node.disconnect()
       this.node = null
     }
+    this.workletNode = null
     if (this.mute) {
       this.mute.disconnect()
       this.mute = null

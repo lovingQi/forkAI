@@ -217,6 +217,20 @@ async function say(text: string) {
   to { transform: rotate(360deg); }
 }
 
+/* 车载屏无 GPU 软渲染：停用待机波纹，把按住与识别态降为低帧率步进动画 */
+:global([data-hmi-kiosk="1"]) .orb-stage:not(.holding):not(.recognizing) .w1 {
+  animation: none;
+  opacity: 0.32;
+}
+
+:global([data-hmi-kiosk="1"]) .orb-stage.holding .wave {
+  animation: orb-idle 1.4s steps(2, end) infinite;
+}
+
+:global([data-hmi-kiosk="1"]) .spin-arc {
+  animation: orb-spin 1.2s steps(12, end) infinite;
+}
+
 .hold {
   position: relative;
   z-index: 2;

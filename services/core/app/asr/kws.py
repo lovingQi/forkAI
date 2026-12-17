@@ -160,7 +160,7 @@ class KwsManager:
         if not model_dir.is_absolute():
             model_dir = CORE_ROOT / model_dir
         self._model_dir = model_dir
-        self._num_threads = int(kws_cfg.get("num_threads", 2))
+        self._num_threads = int(kws_cfg.get("num_threads", 1))
         self._keywords_file = data_root / "kws_keywords.txt"
 
         self._init_files()
@@ -284,7 +284,7 @@ class KwsManager:
         if spotter is None or stream is None or len(pcm16) < 2:
             return ""
         n = len(pcm16) // 2
-        samples = np.frombuffer(pcm16[: n * 2], dtype=np.int16).astype(np.float32) / 32768.0
+        samples = np.frombuffer(pcm16[: n * 2], dtype=np.int16).astype(np.float32) * (1.0 / 32768.0)
         stream.accept_waveform(sample_rate, samples)
         hit = ""
         while spotter.is_ready(stream):
@@ -301,8 +301,77 @@ def pcm16_rms(pcm16: bytes) -> float:
     n = len(pcm16) // 2
     if n <= 0:
         return 0.0
-    arr = np.frombuffer(pcm16[: n * 2], dtype=np.int16).astype(np.float64)
+    arr = np.frombuffer(pcm16[: n * 2], dtype=np.int16).astype(np.float32)
     return float(math.sqrt(float(np.mean(arr * arr))))
+
+
+class StandbySilenceGate:
+    """KWS 待命静音门控：长时间安静时跳过 ONNX 推理，有声瞬间连同 pre-roll 恢复，避免吞掉首字。"""
+
+    def __init__(
+        self,
+        sample_rate: int = 16000,
+        min_rms: float = 120.0,
+        hangover_s: float = 1.5,
+        preroll_s: float = 0.4,
+    ):
+        self.sample_rate = max(8000, int(sample_rate))
+        self.min_rms = max(0.0, float(min_rms))
+        self.hangover_ms = max(200.0, float(hangover_s) * 1000.0)
+        self.preroll_bytes = int(self.sample_rate * 2 * max(0.0, float(preroll_s)))
+        self._active = True
+        self._silent_ms = 0.0
+        self._preroll: collections.deque[bytes] = collections.deque()
+        self._preroll_size = 0
+
+    def reset(self) -> None:
+        self._active = True
+        self._silent_ms = 0.0
+        self._preroll.clear()
+        self._preroll_size = 0
+
+    def _push_preroll(self, chunk: bytes) -> None:
+        if self.preroll_bytes <= 0:
+            return
+        self._preroll.append(chunk)
+        self._preroll_size += len(chunk)
+        while self._preroll_size > self.preroll_bytes and len(self._preroll) > 1:
+            old = self._preroll.popleft()
+            self._preroll_size -= len(old)
+
+    def filter(self, pcm16: bytes) -> tuple[bytes, bool]:
+        """返回 (应喂给 KWS 的 PCM 字节, 是否刚进入休眠需要 reset_stream)。"""
+        if len(pcm16) < 2:
+            return b"", False
+        if self.min_rms <= 0.0:
+            return pcm16, False
+
+        dur_ms = (len(pcm16) // 2) * 1000.0 / self.sample_rate
+        rms = pcm16_rms(pcm16)
+
+        if rms >= self.min_rms:
+            self._silent_ms = 0.0
+            if not self._active:
+                self._active = True
+                if self._preroll:
+                    merged = b"".join(self._preroll) + pcm16
+                    self._preroll.clear()
+                    self._preroll_size = 0
+                    return merged, False
+            return pcm16, False
+
+        if self._active:
+            self._silent_ms += dur_ms
+            if self._silent_ms >= self.hangover_ms:
+                self._active = False
+                self._preroll.clear()
+                self._preroll_size = 0
+                self._push_preroll(pcm16)
+                return b"", True
+            return pcm16, False
+
+        self._push_preroll(pcm16)
+        return b"", False
 
 
 class AdaptiveSpeechVad:

@@ -327,4 +327,20 @@ const obstacleCallout = computed(() => (props.obstacleDir ? OBSTACLE_CALLOUTS[pr
     animation: none;
   }
 }
+
+/* 车载屏无 GPU 软渲染：静态化装饰脉冲，告警改用 2 阶低频闪烁（~1.5fps 替代 60fps） */
+:global([data-hmi-kiosk="1"]) .charge-ring,
+:global([data-hmi-kiosk="1"]) .hero-wrap.tone-danger .platform-halo {
+  animation: none;
+}
+
+:global([data-hmi-kiosk="1"]) .perimeter-zone .perimeter-ring,
+:global([data-hmi-kiosk="1"]) .lidar-ring.warn .ring-core,
+:global([data-hmi-kiosk="1"]) .lidar-ring.warn .ring-pulse,
+:global([data-hmi-kiosk="1"]) .lidar-ring.danger .ring-core,
+:global([data-hmi-kiosk="1"]) .lidar-ring.danger .ring-pulse,
+:global([data-hmi-kiosk="1"]) .avoid-zone .zone-arc {
+  animation-timing-function: steps(2, end);
+  animation-duration: 1.4s;
+}
 </style>

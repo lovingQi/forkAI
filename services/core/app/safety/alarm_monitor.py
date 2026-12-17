@@ -41,7 +41,7 @@ class AlarmMonitor:
             while True:
                 await asyncio.sleep(_POLL_S)
                 try:
-                    state = await jarvis.get_state()
+                    state = await jarvis.get_state(max_age_s=0.8)
                 except Exception:
                     continue  # jarvis 不可达静默跳过
                 alarm = state.get("alarm") if isinstance(state, dict) else None

@@ -18,14 +18,14 @@ if [ -z "${XAUTHORITY:-}" ]; then
   fi
 fi
 
-# 1. 禁用锁屏、息屏与休眠（车载屏需常亮）
-gsettings set org.gnome.desktop.session idle-delay 0 || true
-gsettings set org.gnome.desktop.screensaver lock-enabled false || true
-gsettings set org.gnome.desktop.screensaver idle-activation-enabled false || true
+# 1. 禁用锁屏、息屏与休眠（车载屏需常亮；Openbox 下 gsettings 忽略错误）
+gsettings set org.gnome.desktop.session idle-delay 0 2>/dev/null || true
+gsettings set org.gnome.desktop.screensaver lock-enabled false 2>/dev/null || true
+gsettings set org.gnome.desktop.screensaver idle-activation-enabled false 2>/dev/null || true
 gsettings set org.gnome.desktop.screensaver ubuntu-lock-on-suspend false 2>/dev/null || true
-gsettings set org.gnome.settings-daemon.plugins.power idle-dim false || true
-gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing' || true
-gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing' || true
+gsettings set org.gnome.settings-daemon.plugins.power idle-dim false 2>/dev/null || true
+gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing' 2>/dev/null || true
+gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing' 2>/dev/null || true
 
 if command -v xset >/dev/null 2>&1; then
   xset s off -dpms s noblank 2>/dev/null || true

@@ -178,6 +178,7 @@ async def _startup_log():
 
 @app.on_event("shutdown")
 async def _shutdown():
+    await ws_proxy.close_jarvis_ws_hubs(app)
     client = getattr(app.state, "mapping_http", None)
     if client is not None:
         await client.aclose()

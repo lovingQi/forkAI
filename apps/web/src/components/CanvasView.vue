@@ -1108,18 +1108,24 @@ function drawRobotAt(x: number, y: number, yaw: number) {
   ctx.fill()
 }
 
-function render() {
-  if (ctx && cv.value) {
-    drawGrid()
-    drawMap()
-    drawReplayOverlays()
-    drawPath()
-    drawRoutePlan()
-    drawClearances()
-    drawAvoidBox()
-    drawLaser()
-    drawRobot()
-    drawGhost()
+let lastRenderAt = 0
+const MIN_RENDER_INTERVAL_MS = 50 // ~20fps：无 GPU 车机避免 60fps 全量重绘
+
+function render(now = 0) {
+  if (!lastRenderAt || now - lastRenderAt >= MIN_RENDER_INTERVAL_MS) {
+    lastRenderAt = now || performance.now()
+    if (ctx && cv.value) {
+      drawGrid()
+      drawMap()
+      drawReplayOverlays()
+      drawPath()
+      drawRoutePlan()
+      drawClearances()
+      drawAvoidBox()
+      drawLaser()
+      drawRobot()
+      drawGhost()
+    }
   }
   raf = requestAnimationFrame(render)
 }
@@ -1133,6 +1139,7 @@ function resize() {
 }
 
 onMounted(() => {
+  store.acquireLaser()
   vehicleTopImage().then((image) => { topImage = image }).catch(() => { topFailed = true })
   ctx = cv.value!.getContext('2d')
   resize()
@@ -1150,6 +1157,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  store.releaseLaser()
   cancelAnimationFrame(raf)
   if (ro && wrap.value) ro.unobserve(wrap.value)
   const c = cv.value

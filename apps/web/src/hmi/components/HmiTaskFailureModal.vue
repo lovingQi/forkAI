@@ -159,6 +159,11 @@ function openHistory() {
   box-sizing: border-box;
 }
 
+:global([data-hmi-kiosk="1"]) .backdrop {
+  background: rgba(15, 23, 42, 0.84);
+  backdrop-filter: none;
+}
+
 .card {
   position: relative;
   overflow: hidden;

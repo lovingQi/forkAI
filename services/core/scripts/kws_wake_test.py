@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 from fastapi.testclient import TestClient
 
 from app.api.routes_voice import is_wake_sleep_phrase
-from app.asr.kws import AdaptiveSpeechVad, zh_phrase_to_kws_tokens
+from app.asr.kws import AdaptiveSpeechVad, StandbySilenceGate, zh_phrase_to_kws_tokens
 from app.main import app
 
 
@@ -79,6 +79,34 @@ def test_vad():
     print(f"[PASS] 2. 自适应 VAD 静音超时与起止端点检测 (captured {len(pcm_out)} bytes)")
 
 
+def test_silence_gate():
+    gate = StandbySilenceGate(sample_rate=16000, min_rms=120.0, hangover_s=0.5, preroll_s=0.3)
+    silent = _make_silence(0.1)
+    loud = _make_sine(440, 2000, 0.1)
+
+    went_idle_count = 0
+    fed_during_silence = 0
+    for _ in range(10):
+        out, went_idle = gate.filter(silent)
+        if went_idle:
+            went_idle_count += 1
+        if out:
+            fed_during_silence += 1
+    assert went_idle_count == 1, f"expected 1 idle transition, got {went_idle_count}"
+    assert fed_during_silence == 4, f"expected 4 hangover chunks before idle, got {fed_during_silence}"
+
+    # 休眠后持续静音完全跳过
+    for _ in range(5):
+        out, went_idle = gate.filter(silent)
+        assert out == b"" and not went_idle
+
+    # 突然来声：应带上 pre-roll 一起吐出，避免吞首字
+    woke, went_idle = gate.filter(loud)
+    assert not went_idle
+    assert len(woke) >= len(loud) * 3, f"expected pre-roll + loud chunk, got {len(woke)} bytes"
+    print(f"[PASS] 2b. 待命静音门控休眠跳过与 pre-roll 瞬时恢复 (woke {len(woke)} bytes)")
+
+
 def test_api_and_ws_wake():
     kws = app.state.kws
     assert kws.available, f"KWS model not available: {kws.status()}"
@@ -120,8 +148,8 @@ def test_api_and_ws_wake():
             assert m1["type"] == "wake_ready" and m1["status"]["available"]
             assert m2["type"] == "wake_state" and m2["state"] == "standby"
 
-            # 按 100ms 块喂入真实人声 wav + 尾静音
-            full = raw_pcm + _make_silence(0.6)
+            # 先喂 2.5s 纯静音触发静音门控休眠，再喂真实人声 wav + 尾静音，验证门控不会漏唤
+            full = _make_silence(2.5) + raw_pcm + _make_silence(0.6)
             chunk_size = 3200
             detected = None
             for i in range(0, len(full), chunk_size):
@@ -159,5 +187,6 @@ def test_api_and_ws_wake():
 if __name__ == "__main__":
     test_pinyin_tokens()
     test_vad()
+    test_silence_gate()
     test_api_and_ws_wake()
     print("ALL KWS WAKE TESTS PASSED")
