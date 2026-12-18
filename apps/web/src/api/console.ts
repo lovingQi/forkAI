@@ -75,9 +75,23 @@ export async function joinByTicket(ticket: string) {
   }
 }
 
+export type TlsStatus = {
+  enabled: boolean
+  active: boolean
+  port: number
+  hasCaCert: boolean
+  httpsUrl: string
+  caUrl: string
+}
+
+export async function getTlsStatus(): Promise<TlsStatus> {
+  const { data } = await http.get('/tls/status')
+  return data as TlsStatus
+}
+
 export async function getJoinTicket() {
   const { data } = await http.get('/pair/join-ticket')
-  return data as { ticket: string; expiresAt: number; url: string }
+  return data as { ticket: string; expiresAt: number; url: string; tls?: TlsStatus }
 }
 
 export async function getSetup() {

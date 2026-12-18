@@ -8,6 +8,14 @@ jarvis:
 server:
   host: 0.0.0.0
   port: 19000
+  # 局域网 HTTPS 旁路端口（证书文件存在时自动启用；车载屏本机 http://127.0.0.1:19000 不受影响）
+  tls:
+    enabled: true
+    host: 0.0.0.0
+    port: 19443
+    certFile: config/tls/server.crt
+    keyFile: config/tls/server.key
+    caFile: config/tls/ca.crt
 vehicleId: fork-01
 watchdogMs: 2000
 siteSessionTtlMs: 2700000

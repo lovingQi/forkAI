@@ -4,6 +4,7 @@ dist
 .DS_Store
 .env
 services/core/config/secrets.yaml
+services/core/config/tls/
 *.log
 apps/web/dist
 services/*/dist

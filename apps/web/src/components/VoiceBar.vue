@@ -25,6 +25,12 @@
       </el-button>
       <el-button type="danger" @click="onStop">停</el-button>
       <el-button @click="showText = !showText">文本调试</el-button>
+      <el-button v-if="insecureHttp && tlsHttpsUrl" type="warning" plain @click="openHttps">
+        切到 HTTPS 开麦
+      </el-button>
+      <el-button v-if="insecureHttp && tlsCaUrl" link type="info" @click="downloadCa">
+        下载根证书
+      </el-button>
       <el-popover placement="top" :width="420" trigger="click">
         <template #reference>
           <el-button>模型设置</el-button>
@@ -78,6 +84,7 @@ import {
   type VoiceProviderItem
 } from '@/api/http'
 import { AudioWs, MicCapture, type AudioFinalMessage } from '@/api/audio'
+import { getTlsStatus } from '@/api/console'
 
 const session = useSessionStore()
 const pttDown = ref(false)
@@ -101,6 +108,9 @@ const prewarming = ref(false)
 const cacheFiles = ref(0)
 const prewarmTotal = ref(0)
 const prewarmDone = ref(0)
+const insecureHttp = !window.isSecureContext
+const tlsHttpsUrl = ref('')
+const tlsCaUrl = ref('')
 let cachePoll: number | null = null
 const cacheHint = computed(() => {
   if (prewarming.value && prewarmTotal.value > 0) {
@@ -319,8 +329,32 @@ function flushPttToWs() {
   pttPrebuf.length = 0
 }
 
-async function ensureMic(): Promise<boolean> {
+function insecureMicTip(): string {
+  if (tlsHttpsUrl.value) {
+    return `当前为 HTTP 非安全地址无法开麦，请点击「切到 HTTPS 开麦」或访问 ${tlsHttpsUrl.value}`
+  }
+  return '当前为 HTTP 非安全地址，浏览器已禁用麦克风，请改用 HTTPS 访问或使用文本调试'
+}
+
+function openHttps() {
+  if (!tlsHttpsUrl.value) return
+  const target = tlsHttpsUrl.value.replace(/\/$/, '') + window.location.pathname + window.location.search + window.location.hash
+  window.location.href = target
+}
+
+function downloadCa() {
+  if (!tlsCaUrl.value) return
+  window.open(tlsCaUrl.value, '_blank')
+}
+
+async function ensureMic(silent = false): Promise<boolean> {
   if (micBroken) return false
+  if (insecureHttp || !navigator.mediaDevices?.getUserMedia) {
+    if (!silent) ElMessage.warning(insecureMicTip())
+    micBroken = true
+    showText.value = true
+    return false
+  }
   if (!capture) capture = new MicCapture()
   capture.setHandler(onMicPcm)
   if (capture.running) return true
@@ -328,7 +362,7 @@ async function ensureMic(): Promise<boolean> {
     await capture.start(onMicPcm)
     return true
   } catch {
-    ElMessage.warning('无法开麦（无权限或无设备），已回退文本输入')
+    if (!silent) ElMessage.warning('无法开麦（无权限或无设备），已回退文本输入')
     micBroken = true
     showText.value = true
     capture.stop()
@@ -406,7 +440,7 @@ function finishPttUtterance() {
 async function startPtt() {
   if (pttDown.value) return
   if (micBroken) {
-    ElMessage.info('麦克风不可用，请用文本调试')
+    ElMessage.info(insecureHttp ? insecureMicTip() : '麦克风不可用，请用文本调试')
     return
   }
   const gen = ++pttGen
@@ -577,7 +611,15 @@ function onWindowBlur() {
 onMounted(() => {
   void loadProviders(false)
   void refreshCache()
-  if (getPairToken()) void ensureMic()
+  if (insecureHttp) {
+    void getTlsStatus()
+      .then((st) => {
+        if (st.active && st.httpsUrl) tlsHttpsUrl.value = st.httpsUrl
+        if (st.hasCaCert && st.caUrl) tlsCaUrl.value = st.caUrl
+      })
+      .catch(() => {})
+  }
+  if (getPairToken()) void ensureMic(insecureHttp)
   window.addEventListener('keydown', onSpaceDown)
   window.addEventListener('keyup', onSpaceUp)
   window.addEventListener('blur', onWindowBlur)

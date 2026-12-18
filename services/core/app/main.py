@@ -35,6 +35,7 @@ from .safety.watchdog import MotionWatchdog
 from .session.manager import SessionManager
 from .taskflow.engine import FlowEngine
 from .taskflow.store import FlowStore
+from .tls import TlsSidecar
 from .trace_observer import StateObserver
 from .tracer import Tracer
 from .asr.cloud import close_asr_client
@@ -93,6 +94,7 @@ network = NetworkService(cfg, console_store.root)
 load_overrides(console_store.root / "utterance_overrides.json")
 console = ConsoleController(cfg, sessions, jarvis, watchdog, bus, flow_engine)
 params_svc = ParamsService(cfg, jarvis, console_store, sessions)
+tls_sidecar = TlsSidecar(cfg)
 
 app.state.cfg = cfg
 app.state.bus = bus
@@ -113,6 +115,7 @@ app.state.network = network
 app.state.flow_history = flow_history
 app.state.console = console
 app.state.params_svc = params_svc
+app.state.tls = tls_sidecar
 attach_prewarm_state(app)
 
 
@@ -174,10 +177,12 @@ async def _startup_log():
         start_prewarm(app)
     timeout = float((cfg.get("mapping") or {}).get("timeoutMs") or 30000) / 1000
     app.state.mapping_http = httpx.AsyncClient(timeout=timeout, trust_env=False)
+    await tls_sidecar.start(app)
 
 
 @app.on_event("shutdown")
 async def _shutdown():
+    await tls_sidecar.stop()
     await ws_proxy.close_jarvis_ws_hubs(app)
     client = getattr(app.state, "mapping_http", None)
     if client is not None:

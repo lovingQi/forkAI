@@ -38,6 +38,11 @@ export function useVoicePtt() {
 
   async function ensureMic() {
     if (micBroken.value) return false
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      ElMessage.warning('当前为 HTTP 非安全地址，浏览器已禁用麦克风，请改用 HTTPS 访问')
+      micBroken.value = true
+      return false
+    }
     if (!capture) capture = new MicCapture()
     capture.setHandler(onPcm)
     if (capture.running) return true
@@ -45,7 +50,7 @@ export function useVoicePtt() {
       await capture.start(onPcm)
       return true
     } catch {
-      ElMessage.warning('无法开麦')
+      ElMessage.warning('无法开麦（无权限或无可用麦克风设备）')
       micBroken.value = true
       capture.stop()
       capture = null

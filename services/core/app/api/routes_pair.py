@@ -2,7 +2,7 @@
 import secrets
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from ..console.net import resolve_public_host
 from .deps import read_body, require_local
@@ -117,7 +117,52 @@ async def join_ticket(request: Request, _client_id: str = Depends(require_local)
     issued = sessions.issue_join_ticket()
     cfg = request.app.state.cfg
     host = await resolve_public_host(cfg, request.app.state.jarvis)
-    port = cfg["server"]["port"]
+    http_port = cfg["server"]["port"]
     vehicle = cfg["vehicleId"]
-    url = f"http://{host}:{port}/?v={vehicle}&join={issued['ticket']}"
-    return {"ticket": issued["ticket"], "expiresAt": issued["expiresAt"], "url": url}
+    tls = getattr(request.app.state, "tls", None)
+    tls_status = tls.status(host, http_port) if tls is not None else {
+        "enabled": False,
+        "active": False,
+        "port": 19443,
+        "hasCaCert": False,
+        "httpsUrl": "",
+        "caUrl": "",
+    }
+    if tls_status.get("active"):
+        scheme = "https"
+        port = tls_status["port"]
+    else:
+        scheme = "http"
+        port = http_port
+    url = f"{scheme}://{host}:{port}/?v={vehicle}&join={issued['ticket']}"
+    return {
+        "ticket": issued["ticket"],
+        "expiresAt": issued["expiresAt"],
+        "url": url,
+        "tls": tls_status,
+    }
+
+
+@router.get("/api/tls/status")
+async def tls_status(request: Request):
+    cfg = request.app.state.cfg
+    host = await resolve_public_host(cfg, request.app.state.jarvis)
+    http_port = cfg["server"]["port"]
+    tls = getattr(request.app.state, "tls", None)
+    if tls is None:
+        return {"enabled": False, "active": False, "port": 19443, "hasCaCert": False, "httpsUrl": "", "caUrl": ""}
+    return tls.status(host, http_port)
+
+
+@router.get("/api/tls/ca.crt")
+async def tls_ca_cert(request: Request):
+    tls = getattr(request.app.state, "tls", None)
+    ca_path = tls.ca_cert_path() if tls is not None else None
+    if ca_path is None:
+        return JSONResponse(status_code=404, content={"succeed": False, "error": "ca_not_configured"})
+    return FileResponse(
+        ca_path,
+        media_type="application/x-x509-ca-cert",
+        filename="easyfork-ca.crt",
+        headers={"Cache-Control": "no-store, max-age=0"},
+    )
