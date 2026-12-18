@@ -1,5 +1,92 @@
 <template>
-  <div class="dashboard">
+  <!-- 手机端（< 768px）：分页主视图（地图/任务/车况/日志/算力）+ 底部常驻触屏语音条 -->
+  <div v-if="isMobile" class="dashboard-mobile">
+    <div class="m-tabs" role="tablist" aria-label="调试视图">
+      <button
+        v-for="tab in tabs"
+        :key="tab.id"
+        type="button"
+        role="tab"
+        :aria-selected="mobileTab === tab.id"
+        class="m-tab"
+        :class="{ active: mobileTab === tab.id }"
+        @click="mobileTab = tab.id"
+      >
+        <span>{{ tab.label }}</span>
+        <i v-if="tab.id === 'mission' && missionRunning" class="live-dot" />
+      </button>
+    </div>
+
+    <div class="m-stage">
+      <div v-show="mobileTab === 'map'" class="m-pane m-map-pane">
+        <CanvasView :show-map="true" enable-relocate enable-route-nav />
+        <div class="m-caption">
+          <NowCaption />
+        </div>
+      </div>
+      <div v-if="mobileTab === 'mission'" class="m-pane m-scroll-pane">
+        <MissionTimeline class="m-full" />
+      </div>
+      <div v-else-if="mobileTab === 'status'" class="m-pane m-scroll-pane">
+        <HudFrame title="STATUS" sub="车况" class="m-full">
+          <StatusPanel />
+        </HudFrame>
+      </div>
+      <div v-else-if="mobileTab === 'trace'" class="m-pane m-scroll-pane">
+        <TracePanel class="m-full" />
+      </div>
+      <div v-else-if="mobileTab === 'model'" class="m-pane m-scroll-pane">
+        <ModelPanel class="m-full" />
+      </div>
+    </div>
+
+    <div class="m-voice-dock">
+      <VoiceBar />
+    </div>
+  </div>
+
+  <!-- 平板端（768px ~ 1199px）：全幅地图 + 顶部面板抽屉切换 + 底部紧凑语音条 -->
+  <div v-else-if="isTablet" class="dashboard-tablet">
+    <div class="dash-map">
+      <CanvasView :show-map="true" enable-relocate enable-route-nav />
+    </div>
+
+    <div class="t-pills">
+      <button
+        v-for="tab in drawerTabs"
+        :key="tab.id"
+        type="button"
+        class="t-pill"
+        :class="{ active: tabletDrawer === tab.id }"
+        @click="toggleTabletDrawer(tab.id)"
+      >
+        <span>{{ tab.label }}</span>
+        <i v-if="tab.id === 'mission' && missionRunning" class="live-dot" />
+      </button>
+    </div>
+
+    <aside v-if="tabletDrawer" class="t-drawer">
+      <MissionTimeline v-if="tabletDrawer === 'mission'" class="m-full" />
+      <HudFrame v-else-if="tabletDrawer === 'status'" title="STATUS" sub="车况" class="m-full">
+        <StatusPanel />
+      </HudFrame>
+      <TracePanel v-else-if="tabletDrawer === 'trace'" class="m-full" />
+      <ModelPanel v-else-if="tabletDrawer === 'model'" class="m-full" />
+    </aside>
+
+    <div class="t-caption">
+      <NowCaption />
+    </div>
+
+    <div class="t-bottom">
+      <HudFrame title="VOICE" sub="语音控制" class="voice-frame">
+        <VoiceBar />
+      </HudFrame>
+    </div>
+  </div>
+
+  <!-- 桌面端（>= 1200px）：完整三栏 HUD 悬浮布局 -->
+  <div v-else class="dashboard">
     <div class="dash-map" :class="{ 'hud-on': trace.hudVisible }">
       <CanvasView :show-map="true" enable-relocate enable-route-nav />
     </div>
@@ -27,6 +114,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import CanvasView from '@/components/CanvasView.vue'
 import StatusPanel from '@/components/StatusPanel.vue'
 import VoiceBar from '@/components/VoiceBar.vue'
@@ -37,10 +125,47 @@ import NowCaption from '@/components/hud/NowCaption.vue'
 import TracePanel from '@/components/hud/TracePanel.vue'
 import { useTraceStore } from '@/stores/trace'
 
+type MobileTab = 'map' | 'mission' | 'status' | 'trace' | 'model'
+type DrawerTab = 'mission' | 'status' | 'trace' | 'model'
+
 const trace = useTraceStore()
+const width = ref(window.innerWidth)
+const isMobile = computed(() => width.value < 768)
+const isTablet = computed(() => width.value >= 768 && width.value < 1200)
+const missionRunning = computed(
+  () => trace.mission?.status === 'running' || trace.mission?.status === 'waiting'
+)
+
+const mobileTab = ref<MobileTab>('map')
+const tabletDrawer = ref<DrawerTab | null>('mission')
+
+const tabs: { id: MobileTab; label: string }[] = [
+  { id: 'map', label: '地图' },
+  { id: 'mission', label: '任务' },
+  { id: 'status', label: '车况' },
+  { id: 'trace', label: '日志' },
+  { id: 'model', label: '算力' }
+]
+const drawerTabs: { id: DrawerTab; label: string }[] = [
+  { id: 'mission', label: '任务' },
+  { id: 'status', label: '车况' },
+  { id: 'trace', label: '日志' },
+  { id: 'model', label: '算力' }
+]
+
+function toggleTabletDrawer(id: DrawerTab) {
+  tabletDrawer.value = tabletDrawer.value === id ? null : id
+}
+
+function onResize() {
+  width.value = window.innerWidth
+}
+onMounted(() => window.addEventListener('resize', onResize))
+onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 </script>
 
 <style scoped>
+/* ===== 桌面端 (>= 1200px) ===== */
 .dashboard {
   position: relative;
   height: 100%;
@@ -106,10 +231,156 @@ const trace = useTraceStore()
   .hud-caption { left: 392px; right: 432px; }
   .hud-bottom { grid-template-columns: 1fr 600px; }
 }
-@media (max-width: 900px) {
-  .hud-left,
-  .hud-right,
-  .hud-caption { display: none; }
-  .hud-bottom { grid-template-columns: 1fr; height: auto; max-height: 46%; }
+
+/* ===== 平板端 (768px ~ 1199px) ===== */
+.dashboard-tablet {
+  position: relative;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.t-pills {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 4;
+  display: flex;
+  gap: 6px;
+  background: rgba(5, 8, 6, 0.86);
+  border: 1px solid var(--hud-line);
+  padding: 4px;
+}
+.t-pill {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--hud-muted);
+  font-size: 13px;
+  padding: 6px 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.t-pill.active {
+  color: var(--hud-accent);
+  border-color: var(--hud-line-strong);
+  background: rgba(182, 255, 59, 0.1);
+}
+.t-drawer {
+  position: absolute;
+  top: 60px;
+  left: 12px;
+  bottom: 176px;
+  width: min(380px, 48vw);
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.t-caption {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 174px;
+  z-index: 2;
+  pointer-events: none;
+}
+.t-bottom {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 4;
+}
+
+/* ===== 手机端 (< 768px) ===== */
+.dashboard-mobile {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--hud-bg, #050806);
+}
+.m-tabs {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  padding: 6px 8px;
+  background: rgba(5, 8, 6, 0.94);
+  border-bottom: 1px solid var(--hud-line);
+}
+.m-tab {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--hud-muted);
+  font-size: 13px;
+  padding: 6px 4px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 4px;
+}
+.m-tab.active {
+  color: var(--hud-accent);
+  border-color: var(--hud-line-strong);
+  background: rgba(182, 255, 59, 0.1);
+  font-weight: 700;
+}
+.m-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+.m-pane {
+  height: 100%;
+  width: 100%;
+  box-sizing: border-box;
+}
+.m-map-pane {
+  position: relative;
+}
+.m-caption {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 3;
+  pointer-events: none;
+}
+.m-scroll-pane {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.m-full {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+.m-voice-dock {
+  flex: none;
+  padding: 8px 10px;
+  background: rgba(8, 12, 9, 0.96);
+  border-top: 1px solid var(--hud-line-strong);
+}
+
+.live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--hud-accent, #b6ff3b);
+  display: inline-block;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 1; }
 }
 </style>

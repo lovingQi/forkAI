@@ -107,15 +107,15 @@ async def main() -> int:
         again = await c.post(f"{BASE}/api/pair/join", json={"ticket": second["ticket"]})
         jj = joined.json()
         site = (await c.get(f"{BASE}/api/site", headers={"Authorization": f"Bearer {jj.get('pairToken', '')}"})).json()
-        holder_ok = site.get("session", {}) and site["session"].get("holderClientId") == jj.get("clientId")
+        holder_ok = bool(site.get("session")) and site["session"].get("holderClientId") == jj.get("clientId")
         check(
-            "5.凭证一次有效且扫码取得控制权",
+            "5.凭证一次有效且扫码只配对不自动解锁现场",
             "join=" in second.get("url", "")
             and stale.status_code == 400
             and joined.status_code == 200
             and jj.get("local") is False
             and again.status_code == 400
-            and holder_ok,
+            and not holder_ok,
             f"stale={stale.status_code} join={joined.status_code} again={again.status_code} holder={holder_ok}",
         )
 

@@ -119,11 +119,19 @@ class SessionManager:
 
     def get_site_public(self) -> dict:
         self._ensure_site_valid()
+        now = now_ms()
+        sess = None
+        if self._site:
+            sess = {
+                **self._site,
+                "remainingMs": max(0, int(self._site["expiresAt"]) - now),
+            }
         return {
             "vehicleId": self._cfg["vehicleId"],
             "nonce": self._site_nonce,
             "code": self._site_code,
-            "session": dict(self._site) if self._site else None,
+            "serverNow": now,
+            "session": sess,
         }
 
     def _ensure_site_valid(self) -> None:

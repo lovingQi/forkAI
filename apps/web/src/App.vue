@@ -1,8 +1,28 @@
 <template>
   <div class="app-root">
-    <header v-if="route.name !== 'boot' && !isHmi" class="app-header">
-      <div class="brand"><span class="brand-mark">EASYFORK</span><span class="brand-sub">玖物智能叉车</span></div>
-      <div class="meta">
+    <header v-if="route.name !== 'boot' && !isHmi" class="app-header" :class="{ 'is-mobile': isMobile }">
+      <div class="brand">
+        <span class="brand-mark">EASYFORK</span>
+        <span v-if="isMobile" class="conn-dot" :class="{ ok: robot.connected }" :title="robot.connected ? '车端已连接' : '车端未连接'" />
+        <span v-if="isMobile && session.iAmHolder" class="mobile-site-pill">现场 {{ remainMin }}m</span>
+        <span class="brand-sub">玖物智能叉车</span>
+      </div>
+
+      <!-- 手机端紧凑顶栏：急停常驻 + 状态与现场锁抽屉 -->
+      <div v-if="isMobile" class="meta mobile-meta">
+        <template v-if="session.paired">
+          <el-button size="small" @click="mobileMenuOpen = true">
+            {{ session.iAmHolder ? '现场/状态' : '状态' }}
+          </el-button>
+          <EstopButton />
+        </template>
+        <el-tag v-else :type="robot.connected ? 'success' : 'danger'" size="small" effect="dark">
+          {{ robot.connected ? '在线' : '离线' }}
+        </el-tag>
+      </div>
+
+      <!-- 桌面 / 平板顶栏 -->
+      <div v-else class="meta">
         <span class="veh">{{ session.vehicleId || '未选车' }}</span>
         <el-tag :type="robot.connected ? 'success' : 'danger'" size="small" effect="dark">
           {{ robot.connected ? '车端已连接' : '车端未连接' }}
@@ -25,7 +45,7 @@
           >
             收回控制权
           </el-button>
-          <el-button v-if="showHudToggle" size="small" @click="trace.hudVisible = !trace.hudVisible">HUD</el-button>
+          <el-button v-if="showHudToggle && !isTablet" size="small" @click="trace.hudVisible = !trace.hudVisible">HUD</el-button>
           <EstopButton />
         </template>
       </div>
@@ -39,7 +59,7 @@
       <AppNav v-if="showNav && navBottom && !isHmi" />
     </div>
 
-    <el-dialog v-model="siteVisible" title="现场授权 · SITE AUTHORIZATION" width="420px" class="auth-dialog">
+    <el-dialog v-model="siteVisible" title="现场授权 · SITE AUTHORIZATION" width="min(420px, 92vw)" class="auth-dialog">
       <p>车端一次性码：<strong class="auth-code">{{ session.siteCode }}</strong></p>
       <p class="auth-hint">输入 6 位现场码或扫码 nonce 获取点动权</p>
       <el-input v-model="siteInput" placeholder="输入现场码或使用扫码 nonce" />
@@ -51,9 +71,49 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="joinVisible" title="手机接入" width="420px">
+    <el-dialog v-model="joinVisible" title="手机接入" width="min(420px, 92vw)">
       <QrJoinPanel v-if="joinVisible" />
     </el-dialog>
+
+    <el-drawer
+      v-model="mobileMenuOpen"
+      direction="ttb"
+      size="auto"
+      title="车端状态与现场控制"
+      class="mobile-status-drawer"
+    >
+      <div class="m-drawer-body">
+        <div class="m-kv">
+          <span>车辆编号</span>
+          <strong>{{ session.vehicleId || '未选车' }}</strong>
+          <span>车端通信</span>
+          <el-tag :type="robot.connected ? 'success' : 'danger'" size="small" effect="dark">
+            {{ robot.connected ? '车端已连接' : '车端未连接' }}
+          </el-tag>
+          <span>配对状态</span>
+          <el-tag :type="session.paired ? 'success' : 'warning'" size="small">
+            {{ session.paired ? '已配对' : '未配对' }}
+          </el-tag>
+          <span>现场点动权</span>
+          <el-tag :type="session.iAmHolder ? 'success' : 'info'" size="small">
+            {{ session.iAmHolder ? `已持有（剩余 ${remainMin} 分钟）` : '未持有' }}
+          </el-tag>
+        </div>
+        <div class="m-actions">
+          <el-button type="primary" @click="mobileMenuOpen = false; openSite()">现场解锁</el-button>
+          <el-button v-if="session.iAmHolder" @click="mobileMenuOpen = false; endSite()">结束现场</el-button>
+          <el-button v-if="consoleStore.isKiosk" @click="mobileMenuOpen = false; joinVisible = true">手机接入</el-button>
+          <el-button
+            v-if="consoleStore.isKiosk && !session.iAmHolder && session.siteHolderId"
+            type="warning"
+            @click="mobileMenuOpen = false; reclaim()"
+          >
+            收回控制权
+          </el-button>
+        </div>
+        <p class="m-note">提示：界面急停为软件急停，不替代物理急停按钮。</p>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -78,8 +138,12 @@ const router = useRouter()
 const siteVisible = ref(false)
 const siteInput = ref('')
 const joinVisible = ref(false)
+const mobileMenuOpen = ref(false)
 const now = ref(Date.now())
-const navBottom = ref(window.innerWidth < 900)
+const viewportWidth = ref(window.innerWidth)
+const navBottom = computed(() => viewportWidth.value < 1024)
+const isMobile = computed(() => viewportWidth.value < 768)
+const isTablet = computed(() => viewportWidth.value >= 768 && viewportWidth.value < 1200)
 let tick: number | null = null
 
 const remainMin = computed(() => {
@@ -95,7 +159,8 @@ const showHudToggle = computed(() => route.name === 'dashboard')
 const canForce = computed(() => consoleStore.isKiosk || !!consoleStore.status?.allowRemoteForce)
 
 function onResize() {
-  navBottom.value = window.innerWidth < 900
+  viewportWidth.value = window.innerWidth
+  if (viewportWidth.value >= 768) mobileMenuOpen.value = false
 }
 function openSite(nonce = '') {
   session.refreshSite().catch(() => {})
@@ -247,19 +312,75 @@ body,
   border-bottom: 1px solid var(--hud-line, rgba(182, 255, 59, 0.22));
   z-index: 5;
 }
-.brand { display: flex; align-items: baseline; gap: 8px; }
+.brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .brand-mark {
   font-family: var(--hud-mono, Consolas, monospace);
   font-weight: 800;
   letter-spacing: 0.14em;
   color: var(--hud-accent, #b6ff3b);
+  white-space: nowrap;
 }
-.brand-sub { color: var(--hud-muted, #7f8f84); font-size: 13px; }
-.veh { font-family: var(--hud-mono, Consolas, monospace); font-size: 12px; }
+.brand-sub { color: var(--hud-muted, #7f8f84); font-size: 13px; white-space: nowrap; }
+.conn-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--hud-danger, #ff4d4f);
+  flex-shrink: 0;
+}
+.conn-dot.ok { background: #22c55e; }
+.mobile-site-pill {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(34, 197, 94, 0.55);
+  color: #4ade80;
+  white-space: nowrap;
+}
+.veh { font-family: var(--hud-mono, Consolas, monospace); font-size: 12px; white-space: nowrap; }
 .meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.mobile-meta { flex-wrap: nowrap; gap: 6px; flex-shrink: 0; }
+.app-header.is-mobile {
+  height: 52px;
+  min-height: 52px;
+  padding: 0 10px;
+  gap: 8px;
+}
+.m-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 6px;
+}
+.m-kv {
+  display: grid;
+  grid-template-columns: 84px 1fr;
+  gap: 8px 12px;
+  align-items: center;
+  font-size: 13px;
+}
+.m-kv span { color: var(--hud-muted, #7f8f84); }
+.m-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.m-actions .el-button { margin-left: 0; }
+.m-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--hud-danger, #ff4d4f);
+}
+@media (max-width: 1199px) {
+  .brand-sub { display: none; }
+  .app-header { padding: 4px 12px; min-height: 48px; }
+}
 .app-body { flex: 1; min-height: 0; display: flex; }
 .app-body.nav-bottom { flex-direction: column; }
 .app-main { flex: 1; min-width: 0; min-height: 0; padding: 12px; display: flex; flex-direction: column; }
+@media (max-width: 767px) {
+  .app-main { padding: 6px; }
+}
 .app-main.is-dash { padding: 0; }
 .app-main.is-boot { padding: 0; }
 .app-main.is-hmi { padding: 0; }

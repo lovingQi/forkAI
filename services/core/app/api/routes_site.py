@@ -2,6 +2,7 @@
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
+from ..config import now_ms
 from .deps import auth, read_body
 
 router = APIRouter()
@@ -46,11 +47,15 @@ async def site_unlock(request: Request, client_id: str = Depends(auth)):
             )
         return JSONResponse(status_code=400, content={"succeed": False, "error": "invalid"})
     session = result["session"]
+    now = now_ms()
+    remaining_ms = max(0, int(session["expiresAt"]) - now)
     request.app.state.bus.broadcast(
         "site_changed",
         {
             "holderClientId": session["holderClientId"],
             "expiresAt": session["expiresAt"],
+            "remainingMs": remaining_ms,
+            "serverNow": now,
             "stolen": bool(result.get("stolen")),
         },
     )
@@ -58,6 +63,8 @@ async def site_unlock(request: Request, client_id: str = Depends(auth)):
         "succeed": True,
         "siteSessionId": session["siteSessionId"],
         "expiresAt": session["expiresAt"],
+        "remainingMs": remaining_ms,
+        "serverNow": now,
         "holderClientId": session["holderClientId"],
     }
 

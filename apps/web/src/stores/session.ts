@@ -270,7 +270,13 @@ export const useSessionStore = defineStore('session', {
       if (msg.type === 'site_changed') {
         const wasHolder = this.iAmHolder
         this.siteHolderId = msg.payload?.holderClientId || ''
-        this.siteExpiresAt = msg.payload?.expiresAt || 0
+        if (typeof msg.payload?.remainingMs === 'number') {
+          this.siteExpiresAt = Date.now() + Math.max(0, msg.payload.remainingMs)
+        } else if (typeof msg.payload?.serverNow === 'number' && typeof msg.payload?.expiresAt === 'number') {
+          this.siteExpiresAt = Date.now() + Math.max(0, msg.payload.expiresAt - msg.payload.serverNow)
+        } else {
+          this.siteExpiresAt = msg.payload?.expiresAt || 0
+        }
         this.iAmHolder = !!this.siteHolderId && this.siteHolderId === this.clientId
         this.pushLog(this.iAmHolder ? '已获得现场点动权' : '现场点动权变更')
         if (wasHolder && !this.iAmHolder && msg.payload?.stolen) {
@@ -440,7 +446,13 @@ export const useSessionStore = defineStore('session', {
       this.siteCode = site.code
       this.siteNonce = site.nonce
       if (site.session) {
-        this.siteExpiresAt = site.session.expiresAt
+        if (typeof site.session.remainingMs === 'number') {
+          this.siteExpiresAt = Date.now() + Math.max(0, site.session.remainingMs)
+        } else if (typeof site.serverNow === 'number' && typeof site.session.expiresAt === 'number') {
+          this.siteExpiresAt = Date.now() + Math.max(0, site.session.expiresAt - site.serverNow)
+        } else {
+          this.siteExpiresAt = site.session.expiresAt
+        }
         this.siteHolderId = site.session.holderClientId
         this.iAmHolder = site.session.holderClientId === this.clientId
       } else {

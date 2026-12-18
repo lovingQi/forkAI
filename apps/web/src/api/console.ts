@@ -69,9 +69,9 @@ export async function joinByTicket(ticket: string) {
     expiresAt: number
     vehicleId: string
     local: boolean
-    siteSessionId: string
-    siteExpiresAt: number
-    holderClientId: string
+    siteSessionId?: string
+    siteExpiresAt?: number
+    holderClientId?: string
   }
 }
 

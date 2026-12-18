@@ -1201,6 +1201,24 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 6px;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: calc(100% - 20px);
+}
+@media (max-width: 767px) {
+  .canvas-toolbar {
+    top: 8px;
+    right: 8px;
+    left: 8px;
+    max-width: none;
+    gap: 4px;
+  }
+  .canvas-toolbar :deep(.el-button + .el-button) {
+    margin-left: 0;
+  }
+  .canvas-legend {
+    display: none;
+  }
 }
 .canvas-legend {
   position: absolute;

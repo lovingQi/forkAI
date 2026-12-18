@@ -4,6 +4,7 @@
       size="small"
       :type="latched ? 'warning' : 'danger'"
       class="estop"
+      title="软件急停，不替代物理急停"
       @click="onClick"
     >
       {{ latched ? '解除急停' : '急停' }}
@@ -66,5 +67,17 @@ async function onClick() {
   font-size: 12px;
   max-width: 8em;
   line-height: 1.2;
+}
+@media (max-width: 1199px) {
+  .estop-note {
+    display: none;
+  }
+}
+@media (max-width: 767px) {
+  .estop {
+    min-width: 64px;
+    height: 34px;
+    padding: 0 10px;
+  }
 }
 </style>

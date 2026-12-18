@@ -65,7 +65,10 @@
       <div class="line">{{ lines.ros }}</div>
       <p v-if="waiting" class="wait">{{ waiting }}</p>
       <p v-if="error" class="fail">{{ error }}</p>
-      <el-button v-if="error" @click="run">重试</el-button>
+      <div v-if="error" class="boot-actions">
+        <el-button v-if="joinExpired" type="primary" @click="goPair">直接进入配对页</el-button>
+        <el-button v-else @click="run">重试</el-button>
+      </div>
     </div>
   </div>
 </template>
@@ -121,6 +124,7 @@ const osKind = ref<'ios' | 'android' | 'desktop'>(detectOs())
 
 const cardEl = ref<HTMLElement | null>(null)
 const error = ref('')
+const joinExpired = ref(false)
 const waiting = ref('')
 const lines = reactive({
   core: '[ .. ] core',
@@ -274,11 +278,20 @@ async function enter() {
   await router.replace(safe ? next : session.paired ? '/' : '/pair')
 }
 
+function goPair() {
+  params.delete('join')
+  stripAuthQuery()
+  joinExpired.value = false
+  error.value = ''
+  void run()
+}
+
 async function run() {
   if (inFlight || disposed) return
   inFlight = true
   clearTimers()
   error.value = ''
+  joinExpired.value = false
 
   const urlKiosk = params.get('kiosk') || ''
   const storedKiosk = consoleStore.isKiosk ? consoleStore.kioskToken : ''
@@ -301,6 +314,14 @@ async function run() {
         waiting.value = ''
         error.value = '车载屏口令无效'
         if (kiosk) consoleStore.clearKiosk()
+        return
+      }
+      if (errCode === 'invalid_ticket') {
+        waiting.value = ''
+        joinExpired.value = true
+        params.delete('join')
+        stripAuthQuery()
+        error.value = '扫码凭证已过期或已刷新（安装证书期间可能已超时）。请重新扫车载屏二维码，或直接进入配对页。'
         return
       }
       if (status && status >= 400 && status < 500) {
@@ -492,5 +513,11 @@ onBeforeUnmount(() => {
 }
 .fail {
   color: var(--hud-danger, #ff4d4f);
+  line-height: 1.5;
+}
+.boot-actions {
+  margin-top: 12px;
+  display: flex;
+  gap: 10px;
 }
 </style>

@@ -78,25 +78,15 @@ async def pair_local(request: Request):
 
 @router.post("/api/pair/join")
 async def pair_join(request: Request):
-    """核销扫码凭证：配对并强制取得现场锁（视为车载屏授权的转交）。"""
+    """核销扫码凭证：仅完成配对，不自动解锁现场锁（需操作员主动解锁现场）。"""
     body = await read_body(request)
     sessions = request.app.state.sessions
     result = sessions.consume_join_ticket(str(body.get("ticket") or ""))
     if not result:
         return JSONResponse(status_code=400, content={"succeed": False, "error": "invalid_ticket"})
-    unlocked = sessions.unlock_site(result["clientId"], force=True, bypass_code=True)
-    session = unlocked["session"]
-    request.app.state.bus.broadcast(
-        "site_changed",
-        {
-            "holderClientId": session["holderClientId"],
-            "expiresAt": session["expiresAt"],
-            "stolen": bool(unlocked.get("stolen")),
-        },
-    )
     request.app.state.bus.broadcast(
         "join_consumed",
-        {"holderClientId": session["holderClientId"]},
+        {"clientId": result["clientId"]},
     )
     return {
         "succeed": True,
@@ -105,9 +95,6 @@ async def pair_join(request: Request):
         "clientId": result["clientId"],
         "vehicleId": request.app.state.cfg["vehicleId"],
         "local": False,
-        "siteSessionId": session["siteSessionId"],
-        "siteExpiresAt": session["expiresAt"],
-        "holderClientId": session["holderClientId"],
     }
 
 

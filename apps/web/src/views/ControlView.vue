@@ -1,6 +1,6 @@
 <template>
-  <div class="control">
-    <div class="map">
+  <div class="control" :class="{ 'map-collapsed': isNarrow && mapCollapsed }">
+    <div v-show="!isNarrow || !mapCollapsed" class="map">
       <CanvasView :show-map="true" :show-avoid-box="true" enable-route-nav />
     </div>
     <aside class="side">
@@ -9,6 +9,9 @@
         <span>{{ consoleStore.status?.avoidEnabled === false ? '避障关' : '避障开' }}</span>
         <span>{{ consoleStore.status?.forkBusy ? '货叉动作中' : '货叉空闲' }}</span>
         <span>{{ consoleStore.status?.estopLatched ? '急停锁定' : '未急停' }}</span>
+        <button v-if="isNarrow" type="button" class="map-toggle" @click="mapCollapsed = !mapCollapsed">
+          {{ mapCollapsed ? '展开地图' : '收起地图' }}
+        </button>
       </div>
       <div class="body">
         <template v-if="session.iAmHolder">
@@ -47,6 +50,8 @@ import { useSessionStore } from '@/stores/session'
 const session = useSessionStore()
 const consoleStore = useConsoleStore()
 const speed = ref(500)
+const isNarrow = ref(window.innerWidth < 900)
+const mapCollapsed = ref(false)
 const limits = computed(() => consoleStore.status?.limits.trans || { min: 100, max: 1000, step: 50, default: 500, unsafeMax: 300 })
 const avoidOn = computed(() => consoleStore.status?.avoidEnabled !== false)
 const speedMax = computed(() => (avoidOn.value ? limits.value.max : limits.value.unsafeMax))
@@ -82,7 +87,11 @@ async function onSoftStop() {
     ElMessage.error(consoleErrorMessage(e))
   }
 }
+function onResize() {
+  isNarrow.value = window.innerWidth < 900
+}
 onMounted(async () => {
+  window.addEventListener('resize', onResize)
   try {
     const status = await consoleStore.loadStatus()
     speed.value = status.limits.trans.default
@@ -91,6 +100,7 @@ onMounted(async () => {
   }
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('resize', onResize)
   consoleDriveStop().catch(() => {})
 })
 </script>
@@ -99,12 +109,29 @@ onBeforeUnmount(() => {
 .control { height: 100%; display: grid; grid-template-columns: 1fr 420px; min-height: 0; }
 .map { min-width: 0; min-height: 0; position: relative; }
 .side { border-left: 1px solid var(--hud-line, rgba(182, 255, 59, 0.22)); display: flex; flex-direction: column; min-height: 0; }
-.status { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px; font-size: 12px; color: var(--hud-muted, #7f8f84); }
+.status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px; font-size: 12px; color: var(--hud-muted, #7f8f84); }
+.map-toggle {
+  margin-left: auto;
+  border: 1px solid var(--hud-line-strong, rgba(182, 255, 59, 0.5));
+  background: transparent;
+  color: var(--hud-accent, #b6ff3b);
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
 .body { position: relative; flex: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 14px; }
 .speed, .avoid { display: grid; grid-template-columns: 48px 1fr; gap: 8px; align-items: center; }
 .hint { grid-column: 1 / -1; color: var(--hud-muted, #7f8f84); font-size: 12px; }
 .mask { position: absolute; inset: 0; display: grid; place-items: center; align-content: center; gap: 12px; background: rgba(5, 8, 6, 0.72); }
-@media (max-width: 900px) {
-  .control { grid-template-columns: 1fr; grid-template-rows: 240px 1fr; }
+@media (max-width: 1199px) {
+  .control { grid-template-columns: 1fr 350px; }
+}
+@media (max-width: 899px) {
+  .control { display: flex; flex-direction: column; }
+  .map { height: 210px; flex: none; }
+  .control.map-collapsed .map { height: 0; }
+  .side { border-left: 0; border-top: 1px solid var(--hud-line, rgba(182, 255, 59, 0.22)); flex: 1; min-height: 0; }
+  .body { padding: 10px; gap: 12px; }
 }
 </style>

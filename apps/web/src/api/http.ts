@@ -99,7 +99,8 @@ export async function getSite() {
     vehicleId: string
     nonce: string
     code: string
-    session: null | { siteSessionId: string; holderClientId: string; expiresAt: number }
+    serverNow?: number
+    session: null | { siteSessionId: string; holderClientId: string; expiresAt: number; remainingMs?: number }
   }
 }
 

@@ -104,6 +104,16 @@ function onUp() {
   justify-content: center;
   gap: 4px;
   cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+@media (max-width: 767px) {
+  .pad-btn {
+    min-height: 58px;
+    font-size: 13px;
+  }
 }
 .dir-ico {
   width: 22px;

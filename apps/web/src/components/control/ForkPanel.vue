@@ -137,6 +137,18 @@ function go(axis: 'lift' | 'extend', pos: number) {
   gap: 8px;
   align-items: center;
 }
+@media (max-width: 767px) {
+  .ops {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ops :deep(.el-button) {
+    margin-left: 0;
+  }
+  .ops :deep(.el-input-number) {
+    width: 100%;
+  }
+}
 .hmi-only-gauge,
 .hmi-range-note {
   display: none;

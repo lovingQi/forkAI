@@ -14,26 +14,28 @@
     <div class="row actions">
       <el-button
         type="primary"
+        class="ptt-btn"
         :class="{ holding: pttDown }"
         @mousedown.prevent="startPtt"
         @mouseup.prevent="endPtt"
         @mouseleave="endPtt"
         @touchstart.prevent="startPtt"
         @touchend.prevent="endPtt"
+        @touchcancel.prevent="endPtt"
       >
-        {{ pttDown ? '松开结束' : '按住说话 (空格)' }}
+        {{ pttDown ? '松开结束' : isMobile ? '按住说话' : '按住说话 (空格)' }}
       </el-button>
       <el-button type="danger" @click="onStop">停</el-button>
-      <el-button @click="showText = !showText">文本调试</el-button>
+      <el-button @click="showText = !showText">{{ isMobile ? '文本' : '文本调试' }}</el-button>
       <el-button v-if="insecureHttp && tlsHttpsUrl" type="warning" plain @click="openHttps">
-        切到 HTTPS 开麦
+        {{ isMobile ? 'HTTPS' : '切到 HTTPS 开麦' }}
       </el-button>
       <el-button v-if="insecureHttp && tlsCaUrl" link type="info" @click="downloadCa">
-        下载根证书
+        {{ isMobile ? '根证书' : '下载根证书' }}
       </el-button>
-      <el-popover placement="top" :width="420" trigger="click">
+      <el-popover placement="top" :width="isMobile ? 310 : 420" trigger="click">
         <template #reference>
-          <el-button>模型设置</el-button>
+          <el-button>{{ isMobile ? '模型' : '模型设置' }}</el-button>
         </template>
         <div class="model-pop">
           <el-select v-model="asrModel" class="model-select" placeholder="ASR" @visible-change="onAsrVisible" @change="onAsrChange">
@@ -87,8 +89,9 @@ import { AudioWs, MicCapture, type AudioFinalMessage } from '@/api/audio'
 import { getTlsStatus } from '@/api/console'
 
 const session = useSessionStore()
+const isMobile = ref(window.innerWidth < 768)
 const pttDown = ref(false)
-const showText = ref(true)
+const showText = ref(window.innerWidth >= 768)
 const debugText = ref('')
 const recognizing = ref(false)
 const partialText = ref('')
@@ -608,6 +611,10 @@ function onWindowBlur() {
   void endPtt()
 }
 
+function onResize() {
+  isMobile.value = window.innerWidth < 768
+}
+
 onMounted(() => {
   void loadProviders(false)
   void refreshCache()
@@ -620,6 +627,7 @@ onMounted(() => {
       .catch(() => {})
   }
   if (getPairToken()) void ensureMic(insecureHttp)
+  window.addEventListener('resize', onResize)
   window.addEventListener('keydown', onSpaceDown)
   window.addEventListener('keyup', onSpaceUp)
   window.addEventListener('blur', onWindowBlur)
@@ -628,6 +636,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   loadAbort?.abort()
   stopCachePoll()
+  window.removeEventListener('resize', onResize)
   window.removeEventListener('keydown', onSpaceDown)
   window.removeEventListener('keyup', onSpaceUp)
   window.removeEventListener('blur', onWindowBlur)
@@ -645,6 +654,12 @@ onBeforeUnmount(() => {
 <style scoped>
 .voice-bar { display: flex; flex-direction: column; gap: 8px; height: 100%; }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.actions .ptt-btn {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
 .actions .holding { box-shadow: 0 0 12px rgba(182, 255, 59, 0.45); }
 .model-pop { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .model-select { width: 180px; }
@@ -663,4 +678,27 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 .tts-engine { font-size: 12px; font-weight: 500; color: var(--hud-muted); }
+@media (max-width: 767px) {
+  .voice-bar { gap: 6px; height: auto; }
+  .row { gap: 6px; flex-wrap: nowrap; }
+  .row.actions { flex-wrap: wrap; }
+  .row.actions .el-button { margin-left: 0; }
+  .actions .ptt-btn { flex: 1 1 120px; min-height: 38px; }
+  .utter {
+    font-size: 13px;
+    min-height: 20px;
+    flex: 1;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .utter > span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tts-engine { display: none; }
+}
 </style>
