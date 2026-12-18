@@ -617,9 +617,96 @@ def test_offline() -> None:
                 f"mission={m_fb}",
             )
 
-            # 4) TASK_GET_PALLET / TASK_HEAD / TASK_RESET 均建 route mission
+            # 4) TASK_GET_PALLET 多轮编排：观察高度 → 取货高度 → 是否抬起(选要则问抬升高度) → 是否缩回 → 汇总确认
+            # 4a) 都不做（验证「不用了」作为 bool 否答不整单取消，且自动跳过抬升高度）→ 单条 get_pallet route + R1500 默认
+            class _InlineFlowStub:
+                def __init__(self):
+                    self.flows = []
+
+                def is_busy(self):
+                    return False
+
+                async def start_inline(self, flow):
+                    self.flows.append(flow)
+
+            ex._flow_engine = _InlineFlowStub()
+            r_gp0 = await ex.handle({"name": "TASK_GET_PALLET", "slots": {}, "raw_text": "识别栈板"}, ctx)
+            r_gp1 = await ex.handle({"name": "UNKNOWN", "slots": {}, "raw_text": "10厘米"}, {**ctx, "text": "10厘米"})
+            r_gp2 = await ex.handle({"name": "UNKNOWN", "slots": {}, "raw_text": "95毫米"}, {**ctx, "text": "95毫米"})
+            r_gp3 = await ex.handle({"name": "CANCEL", "slots": {}, "raw_text": "不用了"}, {**ctx, "text": "不用了"})
+            r_gp4 = await ex.handle({"name": "UNKNOWN", "slots": {}, "raw_text": "不需要"}, {**ctx, "text": "不需要"})
+            r_gp_go = await ex.handle({"name": "CONFIRM", "slots": {}, "raw_text": "确认"}, ctx)
+            m_gp = tr_v.current_mission()
+            gp_cmd = fj.routes[-1]["content"]["a"]
+            check(
+                "语音 TASK_GET_PALLET 仅取货（不抬升不缩回）追问并下发 R1500 默认 route",
+                r_gp0.get("speak_text") == "请告诉我观察高度，多少毫米"
+                and r_gp1.get("speak_text") == "请告诉我取货高度，多少毫米"
+                and r_gp2.get("speak_text") == "挡板触发后需要抬起货叉吗"
+                and r_gp3.get("speak_text") == "叉齿需要缩回吗"
+                and r_gp4.get("awaiting") is True
+                and (r_gp4.get("utterance_params") or {}).get("summary") == "栈板识别取货（观察高度100毫米，取货高度95毫米）"
+                and r_gp_go.get("ok") is True
+                and gp_cmd["cmd"] == "get_pallet"
+                and gp_cmd["observe_height"] == 100
+                and gp_cmd["get_pallet_height"] == 95
+                and gp_cmd["stop_dis"] == 350.0
+                and gp_cmd["need_extend"] is True
+                and gp_cmd["get_pallet"] is True
+                and len(ex._flow_engine.flows) == 0
+                and m_gp.get("source") == "route"
+                and m_gp.get("status") == "running",
+                f"steps={[r_gp0, r_gp1, r_gp2, r_gp3, r_gp4]} cmd={gp_cmd}",
+            )
+
+            # 4b) 要抬起 + 要缩回（验证 CONFIRM「是的」作肯定答复）→ 编排 3 节点成功串联内联任务流（get_pallet→focklift→forkextend(0)）
+            r_c0 = await ex.handle({"name": "TASK_GET_PALLET", "slots": {}, "raw_text": "识别栈板"}, ctx)
+            r_c1 = await ex.handle({"name": "UNKNOWN", "slots": {}, "raw_text": "95"}, {**ctx, "text": "95"})
+            r_c2 = await ex.handle({"name": "UNKNOWN", "slots": {}, "raw_text": "95"}, {**ctx, "text": "95"})
+            r_c3 = await ex.handle({"name": "CONFIRM", "slots": {}, "raw_text": "是的"}, {**ctx, "text": "是的"})
+            r_c4 = await ex.handle({"name": "UNKNOWN", "slots": {}, "raw_text": "20厘米"}, {**ctx, "text": "20厘米"})
+            r_c5 = await ex.handle({"name": "UNKNOWN", "slots": {}, "raw_text": "要"}, {**ctx, "text": "要"})
+            r_c_go = await ex.handle({"name": "CONFIRM", "slots": {}, "raw_text": "确认"}, ctx)
+            flow_gp = ex._flow_engine.flows[-1] if ex._flow_engine.flows else {}
+            check(
+                "语音 TASK_GET_PALLET 复合编排（取货→抬升200mm→缩回0mm）确认后启动 3 节点内联流",
+                r_c0.get("speak_text") == "请告诉我观察高度，多少毫米"
+                and r_c1.get("speak_text") == "请告诉我取货高度，多少毫米"
+                and r_c2.get("speak_text") == "挡板触发后需要抬起货叉吗"
+                and r_c3.get("speak_text") == "请告诉我抬升到多少毫米"
+                and r_c4.get("speak_text") == "叉齿需要缩回吗"
+                and r_c5.get("awaiting") is True
+                and (r_c5.get("utterance_params") or {}).get("summary")
+                == "栈板识别取货（观察高度95毫米，取货高度95毫米），完成后抬升货叉到200毫米并缩回货叉"
+                and r_c_go.get("ok") is True
+                and [n["type"] for n in flow_gp.get("nodes", [])] == ["get_pallet", "focklift", "forkextend"]
+                and flow_gp["nodes"][1]["params"]["pos"] == 200
+                and flow_gp["nodes"][2]["params"]["pos"] == 0
+                and flow_gp.get("edges")
+                == [
+                    {"from": "n1", "to": "n2", "on": "success"},
+                    {"from": "n2", "to": "n3", "on": "success"},
+                ],
+                f"steps={[r_c3, r_c4, r_c5]} flow={flow_gp}",
+            )
+
+            # 4c) 快捷答法「抬到18厘米」直接跳到问缩回 + 明确「取消」整单放弃
+            await ex.handle({"name": "TASK_GET_PALLET", "slots": {}, "raw_text": "识别栈板"}, ctx)
+            await ex.handle({"name": "UNKNOWN", "slots": {}, "raw_text": "95"}, {**ctx, "text": "95"})
+            await ex.handle({"name": "UNKNOWN", "slots": {}, "raw_text": "95"}, {**ctx, "text": "95"})
+            r_sc = await ex.handle({"name": "UNKNOWN", "slots": {}, "raw_text": "要，抬到18厘米"}, {**ctx, "text": "要，抬到18厘米"})
+            r_can = await ex.handle({"name": "CANCEL", "slots": {}, "raw_text": "取消"}, {**ctx, "text": "取消"})
+            check(
+                "TASK_GET_PALLET 快捷答高度直跳缩回追问且「取消」整单放弃",
+                r_sc.get("speak_text") == "叉齿需要缩回吗"
+                and r_can.get("utterance_key") == "cancel_ok"
+                and ex._dialogue.current("c1") is None,
+                f"sc={r_sc} can={r_can}",
+            )
+            ex._flow_engine = None
+
+            # TASK_HEAD / TASK_RESET 均建 route mission
             for it, want_cmd in [
-                ({"name": "TASK_GET_PALLET", "slots": {}, "raw_text": "识别栈板"}, "get_pallet"),
                 ({"name": "TASK_HEAD", "slots": {"angle": 90}, "raw_text": "原地转90度"}, "head"),
                 ({"name": "TASK_RESET", "slots": {"needforkreset": True}, "raw_text": "货叉复位"}, "reset_task"),
             ]:
@@ -732,6 +819,97 @@ def test_offline() -> None:
                 and bool(int_recs)
                 and int_recs[0]["status"] == "cancelled",
                 f"mission={tr_int.current_mission()} recs={int_recs}",
+            )
+
+            # 9) R1500 get_pallet 高度按 fork_down=78 自动抬升防泵超时 + 急停不等 TEMP_DEFAULT 立即收口带驱动故障
+            from app.jarvis.fork_limits import clamp_get_pallet_heights  # noqa: E402
+
+            gp_r1500_def = clamp_get_pallet_heights({}, {}, {"fork_down": 78, "fork_up": 1500})
+            gp_r1500 = clamp_get_pallet_heights(
+                {"observe_height": 75, "get_pallet_height": 75, "lift_height": 90},
+                {},
+                {"fork_down": 78, "fork_up": 1500},
+            )
+            gp_mock = clamp_get_pallet_heights(
+                {"observe_height": 75, "get_pallet_height": 75, "lift_height": 90},
+                {},
+                {"fork_down": 75, "fork_up": 210},
+            )
+            check(
+                "get_pallet 默认对齐 R1500(95/95/95, stop_dis=350, need_extend=True) 且低于 fork_down=78 自动抬升",
+                gp_r1500_def["observe_height"] == 95
+                and gp_r1500_def["get_pallet_height"] == 95
+                and gp_r1500_def["lift_height"] == 95
+                and gp_r1500_def["stop_dis"] == 350.0
+                and gp_r1500_def["need_extend"] is True
+                and gp_r1500_def["get_pallet"] is True
+                and gp_r1500["observe_height"] == 88
+                and gp_r1500["get_pallet_height"] == 88
+                and gp_r1500["lift_height"] == 90
+                and gp_mock["observe_height"] == 75
+                and gp_mock["get_pallet_height"] == 75
+                and gp_mock["lift_height"] == 90,
+                f"def={gp_r1500_def} r1500={gp_r1500} mock={gp_mock}",
+            )
+
+            tr_es = Tracer(_Bus(), 20)
+            hist_es = FlowHistory(Path(tmpdir) / "estop_history.jsonl")
+            obs_es = StateObserver({}, None, tr_es, history=hist_es)
+            arm(obs_es, "voice_get_pallet_99", "ModeAutoGetPallet")
+            tr_es.mission_begin("r-es", "route", "栈板识别取货", [{"id": "route", "call": "get_pallet()", "label": "相机识别栈板并取货", "status": "running", "inserted": False, "note": None}])
+            # 急停但车端 routes 仍停留在 voice_get_pallet_99（未回 TEMP_DEFAULT）
+            obs_es._diff({
+                "mode": "ModeAutoGetPallet",
+                "current_routes": {"routes": "voice_get_pallet_99"},
+                "alarm": "estop",
+                "battery": 81,
+                "charing": False,
+                "faults": {"active": [{"code": "0x0083", "detail": "Pump Timeout Error", "source": "driver", "level": 2}], "task_error": None, "last_route_result": None},
+            })
+            es_recs = hist_es.recent(5)
+            check(
+                "route 任务急停时不等 TEMP_DEFAULT 立即收口 failed 并记录驱动故障码",
+                tr_es.current_mission()["status"] == "failed"
+                and bool(es_recs)
+                and es_recs[0]["status"] == "failed"
+                and "0x0083" in (es_recs[0].get("failure") or {}).get("detail", ""),
+                f"mission={tr_es.current_mission()} rec={es_recs}",
+            )
+
+            # 10) Stop + ActiveMode 问「当前任务/车况」不再误报英文 ActiveMode/Stop + forkextend 结束日志打叉尺
+            class _StopActiveJarvis(_FakeJarvis):
+                async def get_state(self):
+                    return {
+                        "mode": "Stop",
+                        "battery": 82,
+                        "alarm": "normal",
+                        "current_routes": {"routes": "ActiveMode", "status": "running"},
+                        "fork_info": {"fork_height": 88, "fork_cur_dis": 2},
+                    }
+
+            ex_sa = IntentExecutor({}, _FakeSessions(), _StopActiveJarvis(["p1"]), None)
+            r_qt = await ex_sa.handle({"name": "QUERY_TASK", "slots": {}, "raw_text": "当前任务"}, ctx)
+            u_qt = render(r_qt.get("utterance_key") or "", r_qt.get("utterance_params") or {})
+            r_qs = await ex_sa.handle({"name": "QUERY_STATUS", "slots": {}, "raw_text": "车况"}, ctx)
+            u_qs = render(r_qs.get("utterance_key") or "", r_qs.get("utterance_params") or {})
+            tr_fe = Tracer(_Bus(), 20)
+            obs_fe = StateObserver({}, None, tr_fe)
+            arm(obs_fe, "voice_forkextend_123", "ModeFockExtend")
+            obs_fe._diff({
+                "mode": "Stop",
+                "current_routes": {"routes": "TEMP_DEFAULT"},
+                "alarm": "normal",
+                "battery": 82,
+                "charing": False,
+                "fork_info": {"fork_height": 497, "fork_cur_dis": 300},
+            })
+            fe_msgs = [e["msg"] for e in tr_fe.history(20) if e["cat"] == "TASK"]
+            check(
+                "Stop+ActiveMode 播报「当前没有任务/模式停止」且 forkextend 结束日志显示叉尺",
+                u_qt == "当前没有任务"
+                and u_qs == "电量百分之82，模式停止，当前没有任务，告警正常"
+                and any("叉尺 300mm" in m for m in fe_msgs),
+                f"qt={u_qt!r} qs={u_qs!r} fe={fe_msgs}",
             )
 
         asyncio.run(_verify_voice_autodrive())

@@ -13,8 +13,13 @@ import math
 import re
 import time
 
+from .config import now_ms
 from .faults import explain_current_faults, summarize_alarm_text
-from .jarvis.fork_limits import resolve_fork_extend_limits, resolve_fork_lift_limits
+from .jarvis.fork_limits import (
+    clamp_get_pallet_heights,
+    resolve_fork_extend_limits,
+    resolve_fork_lift_limits,
+)
 from .jarvis.route_nav import autodrive_mission, voice_task_mission
 from .jarvis.routes_builder import build_fork_extend_route, build_fork_route, build_route
 from .jarvis.station_names import find_dock_name, find_path_point_name
@@ -37,6 +42,10 @@ _ALARM_EXPLAIN = {
 # QUERY_MODE：真车 JMode 名 → 中文话术（依据各 JMode 构造函数名）
 _MODE_MAP = {
     "Idle": "空闲",
+    "Stop": "停止",
+    "Stopped": "停止",
+    "Wait": "等待",
+    "ModeWait": "等待",
     "ModeFocklift": "货叉任务",
     "ModeFockExtend": "货叉伸缩",
     "ModeResetTask": "任务复位",
@@ -44,11 +53,46 @@ _MODE_MAP = {
     "ModeFollowBack": "点到点任务",
     "ModeAutoGetPallet": "栈板取货",
     "ModeCharge": "充电",
+    "ModeFltCharge": "自动充电",
     "ModeGoto": "前往目标",
     "ModeAutoDrive": "自动导航",
     "ModeRouteNav": "自由导航",
     "ModeDrive": "行驶",
 }
+
+_INTERNAL_TASK_LABELS = (
+    ("focklift", "货叉升降"),
+    ("forkextend", "货叉伸缩"),
+    ("follow_back", "点到点任务"),
+    ("get_pallet", "栈板取货"),
+    ("reset_task", "任务复位"),
+    ("auto_drive", "自动导航"),
+    ("charge", "自动充电"),
+    ("head", "原地旋转"),
+    ("wait", "等待"),
+)
+
+
+def _active_task_display(state: dict) -> tuple[str | None, str]:
+    """返回 (中文任务名或 None, 状态串)。停止/空闲态的 ActiveMode 视作无任务。"""
+    current = state.get("current_routes") or {}
+    if not isinstance(current, dict):
+        return None, ""
+    routes_name = str(current.get("routes") or "").strip()
+    if not routes_name or routes_name == "TEMP_DEFAULT":
+        return None, ""
+    mode_raw = str(state.get("mode") or "").strip()
+    status = str(current.get("status") or "running").strip()
+    if routes_name == "ActiveMode":
+        if mode_raw in ("", "Stop", "Idle", "Stopped"):
+            return None, ""
+        return _MODE_MAP.get(mode_raw, mode_raw), status
+    if routes_name.startswith(("voice_", "console_")):
+        low = routes_name.lower()
+        for key, zh in _INTERNAL_TASK_LABELS:
+            if key in low:
+                return zh, status
+    return routes_name, status
 
 
 def _ok(key: str, kind: str) -> dict:
@@ -139,7 +183,17 @@ class IntentExecutor:
         # 解析为 UNKNOWN，应作为参数值消费而不是报错
         session = self._dialogue.current(client_id)
         if session is not None:
-            if name == "CANCEL":
+            raw_reply = ctx.get("text") or intent.get("raw_text") or ""
+            pending_bool = (
+                session["stage"] == "collect"
+                and bool(session.get("missing"))
+                and (session["schema"]["params"].get(session["missing"][0]) or {}).get("type") == "bool"
+            )
+            # bool 追问期间，「不要/不需要/不用了/不抬/不缩」作否（False），仅明确「取消/算了/停止确认/放弃」整单取消
+            hard_cancel = name == "CANCEL" and (
+                not pending_bool or bool(re.search(r"(取消|算了|停止确认|不做了|放弃)", raw_reply))
+            )
+            if hard_cancel or name == "FLOW_CANCEL":
                 self._dialogue.cancel(client_id)
                 return _ok("cancel_ok", "move")
             if name == "STOP":
@@ -153,12 +207,12 @@ class IntentExecutor:
                 # 避免"说好却执行了上一条任务"的歧义）
                 self._dialogue.cancel(client_id)
             else:  # collect：当前输入视为参数答案
-                if name == "CONFIRM":
-                    # 参数没收齐时说"确认"→ 重问当前参数
+                if name == "CONFIRM" and not pending_bool:
+                    # 非 bool 参数没收齐时说"确认"→ 重问当前参数
                     spec = session["schema"]["params"][session["missing"][0]]
                     return _speak(spec["ask"])
                 pending_param = session["missing"][0]
-                feed = self._dialogue.feed_collect(client_id, ctx.get("text") or intent.get("raw_text") or "")
+                feed = self._dialogue.feed_collect(client_id, raw_reply)
                 if feed["action"] in ("ask", "reask"):
                     if (
                         session.get("intent") == "TASK_FOLLOW_BACK"
@@ -193,6 +247,13 @@ class IntentExecutor:
                             )
                             return _fail("point_not_found", "fail_point_not_found")
                         session["slots"][k] = matched
+                    session["exec"]["slots"] = dict(session["slots"])
+                    summary = summary_for(session["intent"], session["slots"])
+                    session["summary"] = summary
+                    feed["summary"] = summary
+                elif session.get("intent") == "TASK_GET_PALLET":
+                    info = await self._latest_fork_info()
+                    session["slots"] = clamp_get_pallet_heights(session["slots"], self._cfg, info)
                     session["exec"]["slots"] = dict(session["slots"])
                     summary = summary_for(session["intent"], session["slots"])
                     session["summary"] = summary
@@ -622,6 +683,18 @@ class IntentExecutor:
         out["goal"] = matched
         return out, None
 
+    async def _latest_fork_info(self) -> dict | None:
+        info = getattr(self._jarvis, "last_fork_info", None)
+        if isinstance(info, dict):
+            return info
+        try:
+            st = await self._jarvis.get_state()
+            if isinstance(st, dict) and isinstance(st.get("fork_info"), dict):
+                return st["fork_info"]
+        except Exception:
+            pass
+        return None
+
     async def _handle_task(self, intent: dict, ctx: dict) -> dict:
         name = intent["name"]
         schema = TASK_SCHEMAS[name]
@@ -630,22 +703,34 @@ class IntentExecutor:
             slots, err = await self._validate_follow_back_points(slots)
             if err is not None:
                 return err
-        # 参数装配：用户槽位优先，缺省用 schema 默认
+        # 参数装配：用户槽位优先；voice_required 项不自动填默认（须逐项追问）；其余支持配置覆盖再回退 schema 默认
+        gp_cfg = (self._cfg.get("get_pallet") or {}) if name == "TASK_GET_PALLET" else {}
         params = {}
         for pname, spec in schema["params"].items():
             if slots.get(pname) is not None:
                 params[pname] = slots[pname]
+            elif spec.get("voice_required"):
+                continue
+            elif pname in gp_cfg and gp_cfg[pname] is not None:
+                params[pname] = gp_cfg[pname]
             elif "default" in spec:
                 params[pname] = spec["default"]
-        missing = [
-            pname
-            for pname, spec in schema["params"].items()
-            if spec.get("required") and params.get(pname) is None
-        ]
+        missing = []
+        for pname, spec in schema["params"].items():
+            if not (spec.get("required") or spec.get("voice_required")):
+                continue
+            if params.get(pname) is not None:
+                continue
+            cond = spec.get("when")
+            if cond and cond[0] in params and params[cond[0]] != cond[1]:
+                continue
+            missing.append(pname)
         if missing:
             # 缺 safety/required 参数 → 启动追问（ParamDialogue collect 阶段）
             self._dialogue.start_task_collect(ctx["client_id"], name, params, missing, schema)
             return _speak(schema["params"][missing[0]]["ask"])
+        if name == "TASK_GET_PALLET":
+            params = clamp_get_pallet_heights(params, self._cfg, await self._latest_fork_info())
         if schema.get("confirm"):
             # 参数齐但属安全关键任务 → 汇总确认后执行
             summary = summary_for(name, params)
@@ -658,7 +743,7 @@ class IntentExecutor:
                 "speak_style": "ok",
                 "awaiting": True,
             }
-        # head/get_pallet/charge/reset：参数齐直接执行（confirm=False 策略，见 schemas 注释）
+        # head/charge/reset：参数齐直接执行（confirm=False 策略，见 schemas 注释）
         return await self._exec_task(name, params)
 
     async def _exec_task(self, intent_name: str, params: dict) -> dict:
@@ -672,6 +757,73 @@ class IntentExecutor:
             params, err = await self._validate_charge_dock(params)
             if err is not None:
                 return err
+        elif cmd == "get_pallet":
+            params = clamp_get_pallet_heights(params, self._cfg, await self._latest_fork_info())
+            post_lift = bool(params.get("post_lift")) and params.get("post_lift_height") is not None
+            post_retract = bool(params.get("post_retract"))
+            gp_params = {
+                k: v for k, v in params.items() if k not in ("post_lift", "post_lift_height", "post_retract")
+            }
+            if post_lift or post_retract:
+                engine = self._flow_engine
+                if engine is None:
+                    return _fail_reason("任务流引擎未就绪")
+                if engine.is_busy():
+                    return _fail("flow_running", "fail_flow_running")
+                nodes = [{"id": "n1", "type": "get_pallet", "params": gp_params}]
+                edges = []
+                prev_id = "n1"
+                if post_lift:
+                    fcfg = self._cfg.get("fork") or {}
+                    nodes.append(
+                        {
+                            "id": "n2",
+                            "type": "focklift",
+                            "params": {
+                                "pos": int(params["post_lift_height"]),
+                                "wait": int(fcfg.get("wait", 20)),
+                                "tolerance": int(fcfg.get("tolerance", 20)),
+                            },
+                        }
+                    )
+                    edges.append({"from": prev_id, "to": "n2", "on": "success"})
+                    prev_id = "n2"
+                if post_retract:
+                    ecfg = ((self._cfg.get("console") or {}).get("forkExtend")) or {}
+                    rid = "n3" if post_lift else "n2"
+                    nodes.append(
+                        {
+                            "id": rid,
+                            "type": "forkextend",
+                            "params": {
+                                "pos": 0,
+                                "wait": int(ecfg.get("wait", 20)),
+                                "tolerance": int(ecfg.get("tolerance", 5)),
+                            },
+                        }
+                    )
+                    edges.append({"from": prev_id, "to": rid, "on": "success"})
+                inline_flow = {
+                    "id": f"voice_get_pallet_{now_ms()}",
+                    "name": summary_for(intent_name, params),
+                    "meta": {"source": "voice"},
+                    "nodes": nodes,
+                    "edges": edges,
+                }
+                t0 = time.perf_counter()
+                try:
+                    await engine.start_inline(inline_flow)
+                except FlowBusyError:
+                    self._act("start_inline get_pallet", {"cmd": "get_pallet", "nodes": len(nodes)}, t0, False)
+                    return _fail("flow_running", "fail_flow_running")
+                except Exception as e:
+                    self._act("start_inline get_pallet", {"cmd": "get_pallet", "nodes": len(nodes)}, t0, False)
+                    return _fail_reason(str(e) or "组合取货启动失败")
+                self._act("start_inline get_pallet", {"cmd": "get_pallet", "nodes": len(nodes)}, t0, True)
+                result = _ok(schema["utterance"], "move")
+                result["utterance_params"] = utterance_params_for(intent_name, params)
+                return result
+            params = gp_params
         try:
             route = build_route(cmd, params)
         except ValueError as e:
@@ -924,16 +1076,14 @@ class IntentExecutor:
                 "speak_style": "ok",
             }
         if name == "QUERY_TASK":
-            current = state.get("current_routes") or {}
-            routes_name = current.get("routes") if isinstance(current, dict) else None
-            # 真车无任务时 routes="TEMP_DEFAULT"（SetDefaultRICK，见 engine._judge_node 注释）
-            if routes_name and routes_name != "TEMP_DEFAULT":
+            task_name, task_status = _active_task_display(state)
+            if task_name:
                 return {
                     "ok": True,
                     "utterance_key": "query_task",
                     "utterance_params": {
-                        "routes": routes_name,
-                        "status": current.get("status") or "unknown",
+                        "routes": task_name,
+                        "status": task_status or "unknown",
                     },
                     "speak_kind": "query",
                     "speak_style": "ok",
@@ -954,13 +1104,8 @@ class IntentExecutor:
             # 车况聚合：电量 + 模式 + 当前任务 + 告警（task 文本在此预组，模板直接引用）
             battery = state.get("battery")
             mode_raw = state.get("mode") or "未知"
-            current = state.get("current_routes") or {}
-            routes_name = current.get("routes") if isinstance(current, dict) else None
-            task = (
-                f"正在执行{routes_name}"
-                if routes_name and routes_name != "TEMP_DEFAULT"
-                else "当前没有任务"
-            )
+            task_name, _ = _active_task_display(state)
+            task = f"正在执行{task_name}" if task_name else "当前没有任务"
             return {
                 "ok": True,
                 "utterance_key": "query_status",

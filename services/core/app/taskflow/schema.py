@@ -19,7 +19,7 @@
 """
 from ..tasks.schemas import TASK_SCHEMAS
 
-NODE_TYPES = {"focklift", "head", "follow_back", "get_pallet", "charge", "drive", "auto_drive", "wait"}
+NODE_TYPES = {"focklift", "forkextend", "head", "follow_back", "get_pallet", "charge", "drive", "auto_drive", "wait"}
 WAIT_MAX_S = 3600
 
 # route cmd → tasks/schemas.py 的意图名（复用其 required 参数定义）
@@ -66,10 +66,10 @@ def validate(flow) -> list:
         if ntype == "drive":
             if params.get("duration_s") is None:
                 errors.append(f"{nid}: drive 缺 required 参数 duration_s")
-        elif ntype == "focklift":
+        elif ntype in ("focklift", "forkextend"):
             for p in _FOCKLIFT_REQUIRED:
                 if params.get(p) is None:
-                    errors.append(f"{nid}: focklift 缺 required 参数 {p}")
+                    errors.append(f"{nid}: {ntype} 缺 required 参数 {p}")
         elif ntype == "auto_drive":
             goal = params.get("goal_name")
             if not isinstance(goal, str) or not goal.strip():

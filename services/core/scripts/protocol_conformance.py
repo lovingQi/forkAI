@@ -133,6 +133,22 @@ def test_h() -> None:
         check("h3. auto_drive 空 goal_name 拒绝", True)
     rt = build_route("reset_task", {"needforkreset": True})
     check("h3b. reset_task route 结构", rt["content"]["a"] == {"cmd": "reset_task", "needforkreset": True}, str(rt))
+    gp = build_route("get_pallet", {})["content"]["a"]
+    gp_explicit = build_route("get_pallet", {"stop_dis": 0.0, "need_extend": False})["content"]["a"]
+    fe = build_route("forkextend", {"pos": 0})["content"]["a"]
+    check(
+        "h3c. get_pallet 默认对齐 R1500 且支持 forkextend 任务流节点",
+        gp["observe_height"] == 95
+        and gp["get_pallet_height"] == 95
+        and gp["lift_height"] == 95
+        and gp["stop_dis"] == 350.0
+        and gp["need_extend"] is True
+        and gp["get_pallet"] is True
+        and gp_explicit["stop_dis"] == 0.0
+        and gp_explicit["need_extend"] is False
+        and fe == {"cmd": "forkextend", "pos": 0, "wait": 20, "tolerance": 5},
+        f"def={gp} explicit={gp_explicit} fe={fe}",
+    )
 
 
 async def main() -> int:

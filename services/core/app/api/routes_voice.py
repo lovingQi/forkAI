@@ -29,7 +29,7 @@ from ..config import now_ms, save_runtime_models
 from ..nlu.llm import LLM_CATALOG, LLM_CATALOG_IDS, current_llm_model
 from ..nlu.router import LLM_FAIL, clamp_max_intents, parse_intent
 from ..trace_labels import SENT_INTENTS, fmt_intents, intent_step
-from ..nlu.rules import correct_asr, match_wake_word, wake_word_pattern
+from ..nlu.rules import correct_asr, match_wake_word, parse_intent_rule, wake_word_pattern
 from ..speak import render, resolve_target
 from ..g2a import G2A_TTS_VOICES, is_g2a_tts
 from ..tts.cloud import current_tts_model, current_tts_voice, list_tts_models, list_tts_voices, tts_display_name
@@ -258,13 +258,37 @@ async def run_utterance(
             data={"metric": {"kind": "llm", "model": model, "where": "cloud", "ok": False}},
         )
 
-    intent_list = await parse_intent(
-        corrected,
-        getattr(request.app.state, "llm", None),
-        cfg,
-        nlu_meta,
-        _on_llm_start,
-    )
+    # 多轮追问/确认挂起期：追问续答与确认/取消/停止直达本地规则，不走云端 LLM
+    # （避免关规则快路径时 LLM 对「95」「要」「不要」「p1点」返回空数组 [] 导致续答被吞，同时消除每轮等待延迟）
+    dlg_session = executor._dialogue.current(client_id)
+    if dlg_session is not None and dlg_session.get("stage") == "collect":
+        hit = parse_intent_rule(corrected)
+        if hit.get("name") in ("STOP", "CANCEL", "FLOW_CANCEL", "CONFIRM"):
+            intent_list = [hit]
+        else:
+            intent_list = [{"name": "UNKNOWN", "slots": {}, "raw_text": corrected}]
+        nlu_meta = {"source": "rule", "dur_ms": 0}
+    elif dlg_session is not None and dlg_session.get("stage") == "confirm":
+        hit = parse_intent_rule(corrected)
+        if hit.get("name") in ("STOP", "CANCEL", "FLOW_CANCEL", "CONFIRM"):
+            intent_list = [hit]
+            nlu_meta = {"source": "rule", "dur_ms": 0}
+        else:
+            intent_list = await parse_intent(
+                corrected,
+                getattr(request.app.state, "llm", None),
+                cfg,
+                nlu_meta,
+                _on_llm_start,
+            )
+    else:
+        intent_list = await parse_intent(
+            corrected,
+            getattr(request.app.state, "llm", None),
+            cfg,
+            nlu_meta,
+            _on_llm_start,
+        )
     intent_list = coalesce_drive_intents(intent_list)
     _emit_nlu(tracer, trace_id, nlu_meta, intent_list, cfg)
     ctx = {"client_id": client_id, "channel": channel, "wake_ok": wake_ok, "text": corrected}
@@ -1073,6 +1097,8 @@ async def ws_wake(ws: WebSocket):
                         heard = ""
 
                 if not heard:
+                    asr_ms = int((time.perf_counter() - t_asr) * 1000)
+                    _emit(tr, "HEAR", "识别结果为空（唤醒聆听）", status="warn", dur_ms=asr_ms, trace_id=tid)
                     empty_streak += 1
                     if empty_streak >= 2:
                         await _enter_standby("timeout")
@@ -1081,6 +1107,16 @@ async def ws_wake(ws: WebSocket):
                     await _enter_listening(hint="没听清，请继续说，或说「退出」回到待命")
                     continue
 
+                asr_ms = int((time.perf_counter() - t_asr) * 1000)
+                _emit(
+                    tr,
+                    "HEAR",
+                    f"语音识别：{heard}",
+                    status="ok",
+                    dur_ms=asr_ms,
+                    trace_id=tid,
+                    data={"metric": {"kind": "asr", "model": model, "where": "cloud", "ok": True, "ms": asr_ms}},
+                )
                 empty_streak = 0
                 if is_wake_sleep_phrase(heard):
                     bye_spoken = await synthesize("好的，有需要随时叫我", "ok", cfg)

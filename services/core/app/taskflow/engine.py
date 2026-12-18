@@ -16,12 +16,13 @@ import asyncio
 import time
 
 from ..faults import describe_code, extract_faults
+from ..jarvis.fork_limits import clamp_get_pallet_heights
 from ..jarvis.routes_builder import build_route
 from ..jarvis.station_names import resolve_station_fields
 from ..speak import render
 from ..trace_labels import node_step
 from ..tts.service import synthesize
-from .schema import build_units, _group_map
+from .schema import build_units, _group_map, validate
 
 _NODE_TO_STEP = {
     "pending": "queued",
@@ -414,6 +415,18 @@ class FlowEngine:
         flow = await self._store.get(flow_id)
         if not flow:
             raise KeyError(flow_id)
+        await self._start_flow(flow)
+
+    async def start_inline(self, flow: dict) -> None:
+        """启动一次性内联任务流（不写入 store，如语音复合栈板取货：识别→抬升→缩回）。"""
+        if self.is_busy():
+            raise FlowBusyError("already_running")
+        errs = validate(flow)
+        if errs:
+            raise ValueError("; ".join(errs))
+        await self._start_flow(flow)
+
+    async def _start_flow(self, flow: dict) -> None:
         self._flow = flow
         meta = flow.get("meta") if isinstance(flow.get("meta"), dict) else {}
         self._flow_source = meta.get("source") or "backend"
@@ -677,6 +690,10 @@ class FlowEngine:
                     node, "FORKAI_POINT_MISSING", f"地图中不存在目标点：{goal_name}"
                 )
                 return False
+        if ntype == "get_pallet":
+            params = clamp_get_pallet_heights(
+                params, self._cfg, getattr(self._jarvis, "last_fork_info", None)
+            )
         route = build_route(ntype, params)
         route_name = route["name"]
         # 下发前采样基线（朝向 + 车端 task_error/last_route_result 序号），
@@ -1014,6 +1031,15 @@ class FlowEngine:
             if abs(h - target) <= tol:
                 return True, None, ""
             return False, "FORKAI_FORK_MISMATCH", f"当前叉高 {h:.0f}mm，目标 {target}±{tol}mm"
+        if ntype == "forkextend":
+            target = int(params.get("pos", 0))
+            tol = max(int(params.get("tolerance", 5)), 5)
+            cur_dis = (state.get("fork_info") or {}).get("fork_cur_dis")
+            if not isinstance(cur_dis, (int, float)):
+                return False, "FORKAI_FORK_MISMATCH", f"无法读取当前叉尺（目标 {target}mm）"
+            if abs(cur_dis - target) <= tol:
+                return True, None, ""
+            return False, "FORKAI_FORK_MISMATCH", f"当前叉尺 {cur_dis:.0f}mm，目标 {target}±{tol}mm"
         if ntype == "charge":
             if state.get("charing") is True:
                 return True, None, ""

@@ -5,12 +5,14 @@ route 节点格式（JMode* 执行，jarvis 侧已研究确认）：
   {"cmd":"head","angle":度(可负),"speed":度/秒,"steer_angle":0,"use_pid":true}
 - focklift（货叉 JModeFocklift）：
   {"cmd":"focklift","pos":mm,"wait":秒,"tolerance":mm}
+- forkextend（货叉伸缩 JModeFockExtend）：
+  {"cmd":"forkextend","pos":mm,"wait":秒,"tolerance":mm}
 - follow_back（点到点/盲叉 JModeFollowBack）：
   {"cmd":"follow_back","start_name":...,"target_name":...,"get_pallet":bool,
    "is_target":false,"rms_task":false,"init_task_id":""}
-- get_pallet（相机栈板识别 JModeAutoGetPallet）：
-  {"cmd":"get_pallet","get_pallet":true,"pallet_length":0.0,"stop_dis":0.0,
-   "lift_height":90,"observe_height":75,"get_pallet_height":75,"need_extend":false,
+- get_pallet（相机栈板识别 JModeAutoGetPallet，默认对齐 R1500 实测跑通参数）：
+  {"cmd":"get_pallet","get_pallet":true,"pallet_length":0.0,"stop_dis":350.0,
+   "lift_height":95,"observe_height":95,"get_pallet_height":95,"need_extend":true,
    "need_check":false,"pallet_x":0.0,"pallet_y":0.0,"need_scan_barcode":false}
 - charge（自动充电 JModeFltCharge）：
   {"cmd":"charge","goal":"充电桩名或auto","side":0,"angle":5,"waitTime":10}
@@ -68,6 +70,16 @@ def _build_focklift(params: dict) -> dict:
     }
 
 
+def _build_forkextend(params: dict) -> dict:
+    _require(params, "pos")
+    return {
+        "cmd": "forkextend",
+        "pos": int(params["pos"]),
+        "wait": int(params.get("wait", 20)),
+        "tolerance": int(params.get("tolerance", 5)),
+    }
+
+
 def _build_follow_back(params: dict) -> dict:
     _require(params, "start_name", "target_name")
     return {
@@ -82,20 +94,24 @@ def _build_follow_back(params: dict) -> dict:
 
 
 def _build_get_pallet(params: dict) -> dict:
-    # 全部有默认（schema 保证），缺 required 的情况不存在
+    # 全部有默认（对齐 R1500 实测跑通值）；显式传 0 / False 时不被默认值覆盖
+    def _pick(key: str, default):
+        v = params.get(key)
+        return default if v is None else v
+
     return {
         "cmd": "get_pallet",
-        "get_pallet": bool(params.get("get_pallet", True)),
-        "pallet_length": float(params.get("pallet_length", 0.0)),
-        "stop_dis": float(params.get("stop_dis", 0.0)),
-        "lift_height": params.get("lift_height", 90),
-        "observe_height": params.get("observe_height", 75),
-        "get_pallet_height": params.get("get_pallet_height", 75),
-        "need_extend": bool(params.get("need_extend", False)),
-        "need_check": bool(params.get("need_check", False)),
-        "pallet_x": float(params.get("pallet_x", 0.0)),
-        "pallet_y": float(params.get("pallet_y", 0.0)),
-        "need_scan_barcode": bool(params.get("need_scan_barcode", False)),
+        "get_pallet": bool(_pick("get_pallet", True)),
+        "pallet_length": float(_pick("pallet_length", 0.0)),
+        "stop_dis": float(_pick("stop_dis", 350.0)),
+        "lift_height": _pick("lift_height", 95),
+        "observe_height": _pick("observe_height", 95),
+        "get_pallet_height": _pick("get_pallet_height", 95),
+        "need_extend": bool(_pick("need_extend", True)),
+        "need_check": bool(_pick("need_check", False)),
+        "pallet_x": float(_pick("pallet_x", 0.0)),
+        "pallet_y": float(_pick("pallet_y", 0.0)),
+        "need_scan_barcode": bool(_pick("need_scan_barcode", False)),
     }
 
 
@@ -129,6 +145,7 @@ def _build_reset_task(params: dict) -> dict:
 _BUILDERS = {
     "head": _build_head,
     "focklift": _build_focklift,
+    "forkextend": _build_forkextend,
     "follow_back": _build_follow_back,
     "get_pallet": _build_get_pallet,
     "charge": _build_charge,

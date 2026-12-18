@@ -51,7 +51,7 @@ def system_prompt(max_intents: int) -> str:
 - QUERY_STATUS 查车况（电量/模式/当前任务/告警的综合状态）
 - TASK_HEAD 原地旋转/调头，slots: {{"angle": 角度数字}}（左/逆时针为正，右/顺时针为负；掉头=180）
 - TASK_FOLLOW_BACK 点到点跟车（从A到B / 从A去B / 盲叉取货），slots: {{"start_name": "起点", "target_name": "终点", "get_pallet": true或false}}
-- TASK_GET_PALLET 相机识别栈板取货 / TASK_CHARGE 回充或去充电桩充电，slots: {{"goal": "充电桩名,可省略"}}
+- TASK_GET_PALLET 相机识别栈板取货，slots 可选含 {{"observe_height": 毫米, "get_pallet_height": 毫米, "post_lift": true或false, "post_lift_height": 毫米, "post_retract": true或false}}（用户未提及的参数一律留空由系统逐项追问） / TASK_CHARGE 回充或去充电桩充电，slots: {{"goal": "充电桩名,可省略"}}
 - TASK_RESET 复位任务/货叉复位，slots: {{"needforkreset": true或false}}（提及货叉/叉尺复位时为 true，纯任务复位可省略）
 - CONFIRM 确认 / CANCEL 取消 / ACK_FAILURE 知道了、确认/清除报错弹窗
 - FLOW_START 执行任务流，slots: {{"name": "流程名"}}

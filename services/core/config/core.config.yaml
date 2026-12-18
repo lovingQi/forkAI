@@ -115,6 +115,14 @@ fork:
   wait: 20
   tolerance: 20
   confirm_threshold: 100
+# 栈板识别默认参数（对齐 R1500 实车跑通值；语音下发仍逐项追问三个高度，任务流及未口述参数走此处默认）
+get_pallet:
+  get_pallet: true
+  observe_height: 95
+  get_pallet_height: 95
+  lift_height: 95
+  stop_dis: 350.0
+  need_extend: true
 # NLU：规则快路径可关；关则非停止句全走 LLM。max_intents 1～8
 nlu:
   rules_enabled: true

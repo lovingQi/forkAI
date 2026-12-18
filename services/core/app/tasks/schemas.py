@@ -51,15 +51,62 @@ TASK_SCHEMAS = {
     },
     "TASK_GET_PALLET": {
         "route_cmd": "get_pallet",
-        "confirm": False,  # 全部参数有默认（lift_height=90 标 safety 但有默认）→ 直接执行
+        "confirm": True,  # 语音下发：依次追问观察高度/取货高度/是否抬起(及抬升高度)/是否缩回，再汇总确认
         "params": {
             "get_pallet": {"type": "bool", "required": False, "default": True},
             "pallet_length": {"type": "number", "required": False, "default": 0.0},
-            "stop_dis": {"type": "number", "required": False, "default": 0.0},
-            "lift_height": {"type": "number", "required": False, "safety": True, "default": 90},
-            "observe_height": {"type": "number", "required": False, "default": 75},
-            "get_pallet_height": {"type": "number", "required": False, "default": 75},
-            "need_extend": {"type": "bool", "required": False, "default": False},
+            "stop_dis": {"type": "number", "required": False, "default": 350.0},
+            "observe_height": {
+                "type": "number",
+                "unit": "mm",
+                "required": False,
+                "voice_required": True,
+                "safety": True,
+                "default": 95,
+                "ask": "请告诉我观察高度，多少毫米",
+            },
+            "get_pallet_height": {
+                "type": "number",
+                "unit": "mm",
+                "required": False,
+                "voice_required": True,
+                "safety": True,
+                "default": 95,
+                "ask": "请告诉我取货高度，多少毫米",
+            },
+            "post_lift": {
+                "type": "bool",
+                "required": False,
+                "voice_required": True,
+                "voice_only": True,
+                "safety": True,
+                "ask": "挡板触发后需要抬起货叉吗",
+            },
+            "post_lift_height": {
+                "type": "number",
+                "unit": "mm",
+                "required": False,
+                "voice_required": True,
+                "voice_only": True,
+                "safety": True,
+                "when": ("post_lift", True),
+                "ask": "请告诉我抬升到多少毫米",
+            },
+            "post_retract": {
+                "type": "bool",
+                "required": False,
+                "voice_required": True,
+                "voice_only": True,
+                "safety": True,
+                "ask": "叉齿需要缩回吗",
+            },
+            "lift_height": {
+                "type": "number",
+                "unit": "mm",
+                "required": False,
+                "default": 95,
+            },
+            "need_extend": {"type": "bool", "required": False, "default": True},
             "need_check": {"type": "bool", "required": False, "default": False},
             "pallet_x": {"type": "number", "required": False, "default": 0.0},
             "pallet_y": {"type": "number", "required": False, "default": 0.0},
@@ -99,7 +146,18 @@ def summary_for(intent: str, params: dict) -> str:
             s += "并取货"
         return s
     if intent == "TASK_GET_PALLET":
-        return f"栈板识别取货（叉高{params.get('lift_height', 90)}毫米）"
+        s = (
+            f"栈板识别取货（观察高度{params.get('observe_height')}毫米，"
+            f"取货高度{params.get('get_pallet_height')}毫米）"
+        )
+        post = []
+        if params.get("post_lift") and params.get("post_lift_height") is not None:
+            post.append(f"抬升货叉到{params.get('post_lift_height')}毫米")
+        if params.get("post_retract"):
+            post.append("缩回货叉")
+        if post:
+            s += "，完成后" + "并".join(post)
+        return s
     if intent == "TASK_CHARGE":
         g = params.get("goal")
         g_zh = "最近充电桩" if not g or g == "auto" else g

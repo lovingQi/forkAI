@@ -123,3 +123,45 @@ def resolve_fork_extend_limits(cfg: dict | None, fork_info: dict | None = None) 
         if isinstance(max_dis, (int, float)) and not isinstance(max_dis, bool) and max_dis > lo:
             hi = int(round(max_dis))
     return lo, hi
+
+
+def clamp_get_pallet_heights(
+    params: dict | None, cfg: dict | None = None, fork_info: dict | None = None
+) -> dict:
+    """填充 get_pallet 默认参数（对齐 R1500 实车值，可由 core.config.yaml 覆盖）并按车型实时 fork_down/fork_up 保护三个高度。"""
+    out = dict(params or {})
+    gp_cfg = (cfg or {}).get("get_pallet") or {}
+    if out.get("get_pallet") is None:
+        out["get_pallet"] = bool(gp_cfg.get("get_pallet", True))
+    if out.get("stop_dis") is None:
+        out["stop_dis"] = float(gp_cfg.get("stop_dis", 350.0))
+    if out.get("need_extend") is None:
+        out["need_extend"] = bool(gp_cfg.get("need_extend", True))
+
+    lo, hi = resolve_fork_lift_limits(cfg, fork_info)
+    # 若下发高度低于车型机械下限（如 R1500 fork_down=78mm），抬升至安全下限（lo+10mm）
+    safe_floor = min(hi, lo + 10) if lo > 75 else lo
+
+    def _safe_h(val, default_v: int) -> int:
+        try:
+            v = int(round(float(val))) if val is not None else default_v
+        except (TypeError, ValueError):
+            v = default_v
+        if v < lo:
+            return safe_floor
+        return max(lo, min(hi, v))
+
+    obs_def = int(gp_cfg.get("observe_height", 95))
+    get_def = int(gp_cfg.get("get_pallet_height", 95))
+    lift_def = int(gp_cfg.get("lift_height", 95))
+    obs_h = _safe_h(out.get("observe_height"), obs_def)
+    get_h = _safe_h(out.get("get_pallet_height"), get_def)
+    lift_h = _safe_h(out.get("lift_height"), lift_def)
+    if lift_h < get_h:
+        lift_h = get_h
+    out["observe_height"] = obs_h
+    out["get_pallet_height"] = get_h
+    out["lift_height"] = lift_h
+    if out.get("post_lift") and out.get("post_lift_height") is not None:
+        out["post_lift_height"] = _safe_h(out.get("post_lift_height"), get_h)
+    return out

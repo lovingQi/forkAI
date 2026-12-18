@@ -24,10 +24,42 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
+_UNIT_TO_MM = {"毫米": 1, "mm": 1, "厘米": 10, "cm": 10, "米": 1000, "m": 1000}
+_BOOL_NO_RE = re.compile(
+    r"(不需要|不用了?|不要了?|不必|不抬|不升|不缩|不收|不想|不行|不是|没必要|没有|别抬|别缩|别收|^(否|不|no|false)$)",
+    re.IGNORECASE,
+)
+_BOOL_YES_RE = re.compile(
+    r"(需要|是的|好的|可以|确认|确定|抬起|抬升|升起|抬到|升到|缩回|收回|回缩|^(要|是|好|行|对|对的|嗯|抬|升|缩|收|yes|true)$)",
+    re.IGNORECASE,
+)
+
+
+def _extract_mm(text: str):
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(毫米|mm|厘米|cm|米|m)?", text, re.IGNORECASE)
+    if not m:
+        return False, None
+    v = float(m.group(1))
+    unit = (m.group(2) or "毫米").lower()
+    return True, int(v * _UNIT_TO_MM.get(unit, 1) + 0.5)
+
+
 def _extract_value(spec: dict, text: str):
     """从用户回答提取参数值。返回 (ok, value)。"""
     ptype = spec.get("type", "name")
+    if ptype == "bool":
+        v = norm(text)
+        if not v:
+            return False, None
+        # 先判否定，避免「不要/不需要/不抬/不缩」误命中肯定词
+        if _BOOL_NO_RE.search(v):
+            return True, False
+        if _BOOL_YES_RE.search(v):
+            return True, True
+        return False, None
     if ptype == "number":
+        if spec.get("unit") == "mm":
+            return _extract_mm(text)
         m = re.search(r"-?\d+(?:\.\d+)?", text)
         if not m:
             return False, None
@@ -137,10 +169,29 @@ class ParamDialogue:
         pname = missing[0]
         spec = schema["params"][pname]
         ok, value = _extract_value(spec, text)
+        # 快捷答法：追问 post_lift 时用户直接报高度（如「抬到200」或「200毫米」），视作需要抬起并同时填入高度
+        shortcut_h = None
+        if pname == "post_lift" and not _BOOL_NO_RE.search(norm(text)):
+            h_ok, h_val = _extract_mm(text)
+            if h_ok:
+                ok, value = True, True
+                shortcut_h = h_val
         if not ok:
             return {"action": "reask", "prompt": spec["ask"]}
         session["slots"][pname] = value
         missing.pop(0)
+        if shortcut_h is not None and "post_lift_height" in schema["params"]:
+            session["slots"]["post_lift_height"] = shortcut_h
+            if "post_lift_height" in missing:
+                missing.remove("post_lift_height")
+        # 条件参数裁剪：依赖项已定且不满足 when 条件则自动跳过（如 post_lift=False 跳过 post_lift_height）
+        while missing:
+            nxt_spec = schema["params"][missing[0]]
+            cond = nxt_spec.get("when")
+            if cond and cond[0] in session["slots"] and session["slots"][cond[0]] != cond[1]:
+                missing.pop(0)
+                continue
+            break
         self.touch(client_id)
         if missing:
             nxt = missing[0]

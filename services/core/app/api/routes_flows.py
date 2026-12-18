@@ -26,6 +26,14 @@ _EXTRA_NODE_SCHEMAS = {
             "tolerance": {"type": "number", "required": False, "default": 20},
         },
     },
+    "forkextend": {
+        "route_cmd": "forkextend",
+        "params": {
+            "pos": {"type": "number", "required": True, "safety": True, "ask": "请告诉我目标叉尺（毫米）"},
+            "wait": {"type": "number", "required": False, "default": 20},
+            "tolerance": {"type": "number", "required": False, "default": 5},
+        },
+    },
     "drive": {
         "route_cmd": "drive",
         "params": {
@@ -52,8 +60,11 @@ _EXTRA_NODE_SCHEMAS = {
 
 @router.get("/api/tasks/schemas")
 async def task_schemas(_client_id: str = Depends(auth)):
-    """节点参数元信息（按 route cmd 建键）：5 任务 + drive。"""
-    by_cmd = {s["route_cmd"]: s for s in TASK_SCHEMAS.values()}
+    """节点参数元信息（按 route cmd 建键）：过滤仅语音编排使用的虚拟字段。"""
+    by_cmd = {}
+    for s in TASK_SCHEMAS.values():
+        params = {k: v for k, v in (s.get("params") or {}).items() if not v.get("voice_only")}
+        by_cmd[s["route_cmd"]] = {**s, "params": params}
     return {"schemas": {**by_cmd, **_EXTRA_NODE_SCHEMAS}}
 
 

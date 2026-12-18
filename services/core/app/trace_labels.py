@@ -75,6 +75,7 @@ INTENT_CALLS = {
 
 NODE_CALLS = {
     "focklift": ("fork.lift(pos={pos})", "货叉升降 {pos}mm"),
+    "forkextend": ("fork.extend(pos={pos})", "货叉伸缩 {pos}mm"),
     "head": ("task.head(angle={angle})", "原地旋转 {angle}°"),
     "follow_back": (
         "task.follow_back({start_name}→{target_name})",
@@ -128,6 +129,8 @@ def node_step(node: dict) -> dict:
     call, label = _pair(NODE_CALLS, ntype, params)
     if ntype == "wait" and params.get("time") == -1:
         label = "等待确认"
+    elif ntype == "forkextend" and params.get("pos") == 0:
+        label = "货叉缩回 0mm"
     return {
         "id": (node or {}).get("id") or "?",
         "call": call,

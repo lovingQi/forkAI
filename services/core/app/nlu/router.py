@@ -23,7 +23,7 @@ LLM_FAIL = "LLM_FAIL"
 
 _CONNECTOR_RE = re.compile(r"然后|接着|随后|之后|并且|而且|顺便|先|再|又|就|，|,")
 _FILLER_RE = re.compile(r"啊+|吧+|呀+|哦+|呃+|嗯+|哎+|一下")
-_NEGATION_RE = re.compile(r"不要|不是|别|不|改成|还是")
+_NEGATION_RE = re.compile(r"不要|不是|(?<![识分特区级])别|不|改成|还是")
 
 _SLOT_REQUIRED = {
     "TASK_HEAD": {"angle": (int, float)},

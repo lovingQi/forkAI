@@ -90,7 +90,19 @@ async def main() -> int:
         r = await say(c, token, "确认")
         ok4 = ok4 and r["succeed"] and r["utterance"].startswith("好的，从")
         r = await say(c, token, "识别栈板")
-        ok5 = r["succeed"] and r["intent"]["name"] == "TASK_GET_PALLET"
+        ok5 = r["succeed"] and r["utterance"] == "请告诉我观察高度，多少毫米"
+        r = await say(c, token, "100毫米")
+        ok5 = ok5 and r["utterance"] == "请告诉我取货高度，多少毫米"
+        r = await say(c, token, "100毫米")
+        ok5 = ok5 and r["utterance"] == "挡板触发后需要抬起货叉吗"
+        r = await say(c, token, "要")
+        ok5 = ok5 and r["utterance"] == "请告诉我抬升到多少毫米"
+        r = await say(c, token, "180毫米")
+        ok5 = ok5 and r["utterance"] == "叉齿需要缩回吗"
+        r = await say(c, token, "要")
+        ok5 = ok5 and r["utterance"].startswith("确认执行：")
+        r = await say(c, token, "确认")
+        ok5 = ok5 and r["succeed"] and "栈板识别取货" in r["utterance"]
         r = await say(c, token, "去1号充电桩充电")
         ok6 = r["succeed"] and r["intent"]["name"] == "TASK_CHARGE"
         await asyncio.sleep(2.5)

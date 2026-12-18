@@ -456,8 +456,12 @@ class StateObserver:
             self._emit("TASK", f"车端路线 {cur_route} 开始", "running")
         if not prev_is_ext and prev_route not in _IDLE_ROUTES and prev_route and cur_route == "TEMP_DEFAULT":
             fork_info = state.get("fork_info") if isinstance(state.get("fork_info"), dict) else {}
-            h = fork_info.get("fork_height")
-            extra = f" · 叉高 {h}mm" if isinstance(h, (int, float)) else ""
+            if "forkextend" in str(prev_route).lower() or prev.get("mode") == "ModeFockExtend":
+                d = fork_info.get("fork_cur_dis")
+                extra = f" · 叉尺 {d}mm" if isinstance(d, (int, float)) else ""
+            else:
+                h = fork_info.get("fork_height")
+                extra = f" · 叉高 {h}mm" if isinstance(h, (int, float)) else ""
             self._emit("TASK", f"车端路线 {prev_route} 结束{extra}")
         self._sync_route_mission(state, cur, prev_route)
         self._sync_external(state, cur)
@@ -497,6 +501,11 @@ class StateObserver:
         mode_l = str(cur.get("mode") or "").strip().lower()
         if (cur_route not in _IDLE_ROUTES and cur_route) or mode_l not in ("", "idle", "stop", "stopped"):
             self._route_track["seen_running"] = True
+        # 急停时车端路线可能停留在原任务名（不会回 TEMP_DEFAULT），需立即收口为 failed 避免 MISSION 与全屏页卡死
+        if cur.get("alarm") == "estop":
+            self._close_route_mission(state, mission, self._route_track)
+            self._route_track = None
+            return
         if cur_route != "TEMP_DEFAULT":
             return
         ended_from_active = prev_route not in _IDLE_ROUTES and bool(prev_route)
@@ -546,7 +555,16 @@ class StateObserver:
         failure = None
         if st.get("alarm") == "estop":
             final_status = "failed"
-            info = describe_code("FORKAI_ESTOP_ABORT", "任务执行期间车端触发急停", source="forkai")
+            active_faults = extract_faults(st).get("active") or []
+            if active_faults:
+                f0 = active_faults[0]
+                code_str = str(f0.get("code") or "").strip()
+                det_str = str(f0.get("detail") or "").strip()
+                extra_f = f"（{code_str}: {det_str}）" if code_str and det_str else (f"（{code_str or det_str}）" if (code_str or det_str) else "")
+                detail_msg = f"任务执行期间车端触发急停{extra_f}"
+            else:
+                detail_msg = "任务执行期间车端触发急停"
+            info = describe_code("FORKAI_ESTOP_ABORT", detail_msg, source="forkai")
             failure = {
                 **info,
                 "flowId": f"route:{trace_id}",
