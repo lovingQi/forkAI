@@ -10,6 +10,7 @@ run_utterance 遇到应中断复合指令链）。
 - ParamDialogue 统一管：TASK_* 缺参追问 → 集齐汇总确认；货叉超阈值安全确认
 """
 import math
+import re
 import time
 
 from .faults import explain_current_faults, summarize_alarm_text
@@ -77,6 +78,10 @@ def _fail_reason(reason: str) -> dict:
         "speak_kind": "fail",
         "speak_style": "fail",
     }
+
+
+def _natural_sort_key(text: str):
+    return [int(tok) if tok.isdigit() else tok for tok in re.split(r"(\d+)", str(text).casefold())]
 
 
 def _js_round(v: float) -> int:
@@ -235,6 +240,8 @@ class IntentExecutor:
             return await self._handle_flow_ctl("resume")
         if name == "FLOW_CANCEL":
             return await self._handle_flow_ctl("cancel")
+        if name == "ACK_FAILURE":
+            return self._handle_ack_failure()
 
         # 兼容历史 DOCK 意图：统一收口到 TASK_CHARGE（cmd="charge"，弃用 /api/control/dock）
         if name == "DOCK":
@@ -433,7 +440,7 @@ class IntentExecutor:
 
     async def _handle_fork(self, intent: dict, ctx: dict) -> dict:
         name = intent["name"]
-        if name in ("FORK_EXTEND_OUT", "FORK_EXTEND_IN", "FORK_EXTEND_TO"):
+        if name in ("FORK_EXTEND_OUT", "FORK_EXTEND_IN", "FORK_EXTEND_TO", "FORK_EXTEND_DELTA"):
             return await self._handle_fork_extend(intent, ctx)
         current = await self._current_fork_height()
         cfg = self._fork_cfg()
@@ -441,6 +448,13 @@ class IntentExecutor:
             pos, key, direction = cfg["max_pos"], "fork_up", "升"
         elif name == "FORK_LIFT_DOWN":
             pos, key, direction = cfg["min_pos"], "fork_down", "降"
+        elif name == "FORK_LIFT_DELTA":
+            if current is None:
+                return _fail_reason("无法读取当前叉高")
+            delta = int(round(intent["slots"].get("delta", 50)))
+            pos = max(cfg["min_pos"], min(cfg["max_pos"], int(round(current)) + delta))
+            key = "fork_to"
+            direction = "升" if pos >= current else "降"
         else:  # FORK_LIFT_TO
             n = intent["slots"].get("n", cfg["min_pos"])
             pos = max(cfg["min_pos"], min(cfg["max_pos"], int(n)))
@@ -467,6 +481,13 @@ class IntentExecutor:
             pos, key, direction = cfg["max_pos"], "fork_extend_out", "伸出"
         elif name == "FORK_EXTEND_IN":
             pos, key, direction = cfg["min_pos"], "fork_extend_in", "收回"
+        elif name == "FORK_EXTEND_DELTA":
+            if current is None:
+                return _fail_reason("无法读取当前叉尺位置")
+            delta = int(round(intent["slots"].get("delta", 50)))
+            pos = max(cfg["min_pos"], min(cfg["max_pos"], int(round(current)) + delta))
+            key = "fork_extend_to"
+            direction = "伸出" if pos >= current else "收回"
         else:  # FORK_EXTEND_TO
             n = intent["slots"].get("n", cfg["min_pos"])
             pos = max(cfg["min_pos"], min(cfg["max_pos"], int(n)))
@@ -762,7 +783,29 @@ class IntentExecutor:
             return _fail("flow_not_running", "flow_not_running")
         return _ok(f"flow_{action}d" if action != "cancel" else "flow_cancelled", "move")
 
+    def _handle_ack_failure(self) -> dict:
+        engine = self._flow_engine
+        if engine is None:
+            return _ok("ack_failure_none", "query")
+        had_unacked = engine.last_failure() is not None and not engine.is_failure_acked()
+        acked = engine.ack_failure()
+        if had_unacked and acked:
+            return _ok("ack_failure_ok", "query")
+        return _ok("ack_failure_none", "query")
+
     async def _handle_query(self, name: str) -> dict:
+        if name == "QUERY_MAP_POINTS":
+            pts = sorted(await self._jarvis.path_point_names(), key=_natural_sort_key)
+            if not pts:
+                return _ok("query_points_none", "query")
+            shown = "、".join(pts) if len(pts) <= 10 else "、".join(pts[:8]) + "等"
+            return {
+                "ok": True,
+                "utterance_key": "query_points",
+                "utterance_params": {"count": len(pts), "points": shown},
+                "speak_kind": "query",
+                "speak_style": "ok",
+            }
         try:
             state = await self._jarvis.get_state()
         except Exception:
@@ -808,6 +851,39 @@ class IntentExecutor:
                 "ok": True,
                 "utterance_key": "query_fork",
                 "utterance_params": {"n": n if n is not None else 0},
+                "speak_kind": "query",
+                "speak_style": "ok",
+            }
+        if name == "QUERY_FORK_EXTEND":
+            fork_info = state.get("fork_info") or {}
+            n = fork_info.get("fork_cur_dis")
+            return {
+                "ok": True,
+                "utterance_key": "query_fork_extend",
+                "utterance_params": {"n": _js_round(float(n)) if isinstance(n, (int, float)) else 0},
+                "speak_kind": "query",
+                "speak_style": "ok",
+            }
+        if name == "QUERY_LOCALIZATION":
+            loc_mode = str(state.get("localization_mode") or "").strip().upper()
+            status = "已丢失" if state.get("alarm") == "lost" else "正常"
+            score = state.get("score")
+            if isinstance(score, (int, float)) and not isinstance(score, bool):
+                return {
+                    "ok": True,
+                    "utterance_key": "query_localization",
+                    "utterance_params": {
+                        "mode": loc_mode,
+                        "status": status,
+                        "score": _js_round(float(score)),
+                    },
+                    "speak_kind": "query",
+                    "speak_style": "ok",
+                }
+            return {
+                "ok": True,
+                "utterance_key": "query_localization_noscore",
+                "utterance_params": {"mode": loc_mode, "status": status},
                 "speak_kind": "query",
                 "speak_style": "ok",
             }

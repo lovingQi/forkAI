@@ -22,9 +22,11 @@ FORK_INTENTS = [
     "FORK_LIFT_UP",
     "FORK_LIFT_DOWN",
     "FORK_LIFT_TO",
+    "FORK_LIFT_DELTA",
     "FORK_EXTEND_OUT",
     "FORK_EXTEND_IN",
     "FORK_EXTEND_TO",
+    "FORK_EXTEND_DELTA",
 ]
 
 # TASK_* 全部按运动级：needs_site + cabin 需唤醒
@@ -94,6 +96,33 @@ def _slot_fork_to(m: re.Match) -> dict:
     return {"n": int(mm + 0.5)}
 
 
+_DEFAULT_FORK_DELTA_MM = 50
+
+
+def _slot_fork_lift_delta(m: re.Match) -> dict:
+    """FORK_LIFT_DELTA：相对升降量（mm，升正降负；无数字时默认 ±50mm）。"""
+    groups = m.groups()
+    sign = -1 if re.search(r"降|低|放", m.group(0)) else 1
+    if len(groups) >= 1 and groups[0]:
+        value = float(groups[0])
+        unit = (groups[1] if len(groups) >= 2 and groups[1] else "毫米").lower()
+        mm = int(value * _UNIT_TO_MM.get(unit, 1) + 0.5)
+        return {"delta": sign * mm}
+    return {"delta": sign * _DEFAULT_FORK_DELTA_MM}
+
+
+def _slot_fork_extend_delta(m: re.Match) -> dict:
+    """FORK_EXTEND_DELTA：相对伸缩量（mm，伸正缩负；无数字时默认 ±50mm）。"""
+    groups = m.groups()
+    sign = -1 if re.search(r"收|缩|后缩", m.group(0)) else 1
+    if len(groups) >= 1 and groups[0]:
+        value = float(groups[0])
+        unit = (groups[1] if len(groups) >= 2 and groups[1] else "毫米").lower()
+        mm = int(value * _UNIT_TO_MM.get(unit, 1) + 0.5)
+        return {"delta": sign * mm}
+    return {"delta": sign * _DEFAULT_FORK_DELTA_MM}
+
+
 def _slot_head(m: re.Match) -> dict:
     """TASK_HEAD：角度（左/逆时针为正，右/顺时针为负；无方向默认正）；掉头=180；无角度 → {}。"""
     if m.re.pattern == r"掉头":
@@ -156,6 +185,16 @@ RULES = [
     # CONFIRM/CANCEL 必须在 STOP 之前："停止确认" 含 "停止"，先匹配先赢
     {"name": "CONFIRM", "patterns": [r"^(确认|是的|好|执行|对的?)$"]},
     {"name": "CANCEL", "patterns": [r"^(取消|算了|不用了|停止确认)$"]},
+    # 故障/报错确认（对应 /api/flow-engine/ack-failure；"确认报错"不与全匹配 CONFIRM 冲突）
+    {
+        "name": "ACK_FAILURE",
+        "patterns": [
+            r"^(?:我)?知道了$",
+            r"^(?:确认|清除|消除|关闭)报错$",
+            r"^(?:清除|消除)故障$",
+            r"^消警$",
+        ],
+    },
     # FLOW_* 流控意图：CANCEL 为全匹配不吞"取消任务"；"执行"单字归 CONFIRM（全匹配），
     # "执行XX" 才归 FLOW_START，互不冲突
     {"name": "FLOW_START", "patterns": [r"^(执行|开始|运行)(.+)$"], "slot": _slot_flow_name},
@@ -176,11 +215,15 @@ RULES = [
         ],
         "slot": _slot_head,
     },
-    {"name": "MOVE_FWD", "patterns": [r"前进", r"往前", r"向前", r"走吧", r"^走$"]},
-    {"name": "MOVE_BACK", "patterns": [r"后退", r"往后", r"向后", r"倒车"]},
-    {"name": "TURN_LEFT", "patterns": [r"左转", r"向左", r"往左"]},
-    {"name": "TURN_RIGHT", "patterns": [r"右转", r"向右", r"往右"]},
-    # 货叉伸缩须在 FORK_LIFT_* 之前，且 FORK_EXTEND_TO 在 OUT/IN 之前
+    # 叉尺查询必须在 FORK_EXTEND_* 之前（避免"货叉伸出多少"误触伸叉）
+    {
+        "name": "QUERY_FORK_EXTEND",
+        "patterns": [
+            r"叉尺(?:多少|多长|位置|距离|在哪)",
+            r"(?:货叉|叉尺)(?:伸出|前移|伸缩)(?:了)?(?:多少|多长|多远)",
+        ],
+    },
+    # 货叉伸缩须在 MOVE_FWD/MOVE_BACK 与 FORK_LIFT_* 之前（避免"往前伸一点/往后缩一点"误触点动）
     {
         "name": "FORK_EXTEND_TO",
         "patterns": [
@@ -190,6 +233,16 @@ RULES = [
         "slot": _slot_fork_to,
     },
     {
+        "name": "FORK_EXTEND_DELTA",
+        "patterns": [
+            r"(?:货叉|叉尺)?(?:再)?(?:伸出|前移|推出|伸)(?!到|至|为)(\d+(?:\.\d+)?)(毫米|mm|厘米|cm|米|m)?",
+            r"(?:货叉|叉尺)?(?:再)?(?:收回|缩回|后缩|缩|收)(?!到|至|为)(\d+(?:\.\d+)?)(毫米|mm|厘米|cm|米|m)?",
+            r"(?:货叉|叉尺)?(?:往前|向前)?(?:再)?(?:伸出?|前移|推出?)一?点点?",
+            r"(?:货叉|叉尺)?(?:往回|向回|向后|往后)?(?:再)?(?:收回?|缩回?|后缩)一?点点?",
+        ],
+        "slot": _slot_fork_extend_delta,
+    },
+    {
         "name": "FORK_EXTEND_OUT",
         "patterns": [r"(?:货叉|叉尺)?(?:伸出|前移|推出)(?:货叉|叉尺)?", r"伸叉"],
     },
@@ -197,18 +250,33 @@ RULES = [
         "name": "FORK_EXTEND_IN",
         "patterns": [r"(?:货叉|叉尺)?(?:收回|缩回|后缩)(?:货叉|叉尺)?", r"收叉"],
     },
+    {"name": "MOVE_FWD", "patterns": [r"前进", r"往前", r"向前", r"走吧", r"^走$"]},
+    {"name": "MOVE_BACK", "patterns": [r"后退", r"往后", r"向后", r"倒车"]},
+    {"name": "TURN_LEFT", "patterns": [r"左转", r"向左", r"往左"]},
+    {"name": "TURN_RIGHT", "patterns": [r"右转", r"向右", r"往右"]},
+    # 货叉相对微调必须在 FORK_LIFT_UP/DOWN/TO 之前："升一点/降一点/再升50毫米"走相对增量
+    {
+        "name": "FORK_LIFT_DELTA",
+        "patterns": [
+            r"(?:货叉)?(?:再)?(?:升|上升|升高|抬|抬高)(?!到|至|为)(\d+(?:\.\d+)?)(毫米|mm|厘米|cm|米|m)?",
+            r"(?:货叉)?(?:再)?(?:降|下降|降低|放低)(?!到|至|为)(\d+(?:\.\d+)?)(毫米|mm|厘米|cm|米|m)?",
+            r"(?:货叉)?(?:再)?(?:升|抬|高)一?点点?",
+            r"(?:货叉)?(?:再)?(?:降|放|低)一?点点?",
+        ],
+        "slot": _slot_fork_lift_delta,
+    },
     # 货叉意图须在 SPEED_SET 之前：FORK_LIFT_TO 的 "调到150毫米" 会被
     # SPEED_SET 的 /速度(?:调到|设为|到)?(\d{1,3})%?/ 之外规则误吞的风险点在于
     # 裸 "调到210"，因此货叉规则要求带 升/降 字眼、或 "货叉调"、或带长度单位；
     # SPEED_SET 保留 "速度" 前缀或 % 号，两者不冲突。
     {"name": "FORK_LIFT_UP",
-     "patterns": [r"升起|上升|抬起来?|升叉", r"升(一)?点", r"高一点"]},
+     "patterns": [r"升起|上升|抬起来?|升叉"]},
     {"name": "FORK_LIFT_DOWN",
-     "patterns": [r"放下|下降|降下来?|降叉", r"降(一)?点", r"低一点"]},
+     "patterns": [r"放下|下降|降下来?|降叉"]},
     {
         "name": "FORK_LIFT_TO",
         "patterns": [
-            r"(?:升|降)(?:到|至|为)?(\d+(?:\.\d+)?)(毫米|mm|厘米|cm|米|m)?",
+            r"(?:升|降)(?:到|至|为)(\d+(?:\.\d+)?)(毫米|mm|厘米|cm|米|m)?",
             r"货叉调(?:到|至|为)?(\d+(?:\.\d+)?)(毫米|mm|厘米|cm|米|m)?",
             r"调(?:到|至|为)?(\d+(?:\.\d+)?)(毫米|mm|厘米|cm|米|m)",
         ],
@@ -254,10 +322,27 @@ RULES = [
         "slot": _slot_charge,
     },
     {"name": "IDLE", "patterns": [r"空闲", r"待机"]},
+    # 点位查询必须在 GOTO_GOAL 之前（避免"能去哪些点"被 GOTO_GOAL 误吞）
+    {
+        "name": "QUERY_MAP_POINTS",
+        "patterns": [
+            r"(?:地图)?(?:都有|有)(?:哪些|什么|几个)(?:点位|站点|点)",
+            r"地图(?:点位|站点)",
+            r"(?:点位|站点)列表",
+            r"能去(?:哪些|什么)(?:点位|站点|点|地方)",
+        ],
+    },
     {
         "name": "GOTO_GOAL",
         "patterns": [r"去(?:往|到)?(.+?)(?:站点|点)?$", r"前往(.+)$"],
         "slot": _slot_goto,
+    },
+    # 定位查询必须在 QUERY_MODE / QUERY_STATUS 之前（"定位模式/定位状态/定位怎么样"）
+    {
+        "name": "QUERY_LOCALIZATION",
+        "patterns": [
+            r"定位(?:怎么样|正常吗|好不好|分(?:多少)?|分数|质量|状态|模式)",
+        ],
     },
     {"name": "QUERY_BATTERY", "patterns": [r"电量", r"还有多少电", r"电池"]},
     {"name": "QUERY_MODE", "patterns": [r"什么模式", r"当前模式", r"模式"]},

@@ -459,11 +459,17 @@ def test_offline() -> None:
         from app.speak import render  # noqa: E402
 
         class _FakeJarvis:
-            def __init__(self, pts, docks=None, fork_cur_dis=0):
+            def __init__(self, pts, docks=None, fork_cur_dis=0, fork_height=100):
                 self._pts = list(pts)
                 self._docks = list(docks or [])
                 self._fork_cur_dis = fork_cur_dis
-                self.last_fork_info = {"fork_down": 75, "fork_up": 1500, "fork_max_dis": 599, "fork_cur_dis": fork_cur_dis}
+                self.last_fork_info = {
+                    "fork_down": 75,
+                    "fork_up": 1500,
+                    "fork_max_dis": 599,
+                    "fork_cur_dis": fork_cur_dis,
+                    "fork_height": fork_height,
+                }
                 self.calls = []
                 self.routes = []
 
@@ -474,7 +480,12 @@ def test_offline() -> None:
                 return list(self._docks)
 
             async def get_state(self):
-                return {"fork_info": dict(self.last_fork_info)}
+                return {
+                    "fork_info": dict(self.last_fork_info),
+                    "score": 953,
+                    "localization_mode": "3d",
+                    "alarm": "normal",
+                }
 
             async def control(self, action, payload=None):
                 self.calls.append((action, payload))
@@ -639,7 +650,68 @@ def test_offline() -> None:
                 f"cf={r_ext_cf} last2={fj.routes[-2:]}",
             )
 
-            # 6) route mission 被 INTERRUPT 中止时收口为 cancelled
+            # 6) 货叉/叉尺相对微调（基于当前高度/前移加减，超阈值走确认，低阈值直接下发）
+            r_ld = await ex.handle({"name": "FORK_LIFT_DELTA", "slots": {"delta": 50}, "raw_text": "升一点"}, ctx)
+            r_ed = await ex.handle({"name": "FORK_EXTEND_DELTA", "slots": {"delta": 50}, "raw_text": "伸一点"}, ctx)
+            r_ld_big = await ex.handle({"name": "FORK_LIFT_DELTA", "slots": {"delta": 200}, "raw_text": "再升200毫米"}, ctx)
+            ex._dialogue.cancel("c1")
+            check(
+                "货叉与叉尺相对微调按当前值加减并保留超阈值安全确认",
+                r_ld.get("ok") is True
+                and fj.routes[-2]["content"]["a"]["cmd"] == "focklift"
+                and fj.routes[-2]["content"]["a"]["pos"] == 150
+                and r_ed.get("ok") is True
+                and fj.routes[-1]["content"]["a"]["cmd"] == "forkextend"
+                and fj.routes[-1]["content"]["a"]["pos"] == 70
+                and r_ld_big.get("awaiting") is True
+                and r_ld_big.get("utterance_key") == "confirm_fork",
+                f"last2={fj.routes[-2:]} big={r_ld_big}",
+            )
+
+            # 7) 查询点位、定位状态、叉尺位置与「知道了」确认报错
+            r_pts = await ex.handle({"name": "QUERY_MAP_POINTS", "slots": {}, "raw_text": "有哪些点位"}, ctx)
+            u_pts = render(r_pts.get("utterance_key") or "", r_pts.get("utterance_params") or {})
+            r_loc = await ex.handle({"name": "QUERY_LOCALIZATION", "slots": {}, "raw_text": "定位怎么样"}, ctx)
+            u_loc = render(r_loc.get("utterance_key") or "", r_loc.get("utterance_params") or {})
+            r_ext_q = await ex.handle({"name": "QUERY_FORK_EXTEND", "slots": {}, "raw_text": "叉尺多少"}, ctx)
+            u_ext_q = render(r_ext_q.get("utterance_key") or "", r_ext_q.get("utterance_params") or {})
+
+            class _AckEngine:
+                def __init__(self):
+                    self.acked = False
+                    self.fail = {"code": "ERROR1016"}
+
+                def is_busy(self):
+                    return False
+
+                def last_failure(self):
+                    return self.fail
+
+                def is_failure_acked(self):
+                    return self.acked
+
+                def ack_failure(self):
+                    self.acked = True
+                    return True
+
+            eng_ack = _AckEngine()
+            ex.set_flow_engine(eng_ack)
+            r_ack1 = await ex.handle({"name": "ACK_FAILURE", "slots": {}, "raw_text": "知道了"}, ctx)
+            u_ack1 = render(r_ack1.get("utterance_key") or "", {})
+            r_ack2 = await ex.handle({"name": "ACK_FAILURE", "slots": {}, "raw_text": "知道了"}, ctx)
+            u_ack2 = render(r_ack2.get("utterance_key") or "", {})
+            check(
+                "查询点位/定位/叉尺与语音「知道了」确认报错",
+                u_pts == "当前地图共有4个点位：p1、p2、p3、p4"
+                and u_loc == "当前3D定位正常，定位分953"
+                and u_ext_q == "当前叉尺位置20毫米"
+                and u_ack1 == "好的，已确认报错"
+                and eng_ack.acked is True
+                and u_ack2 == "当前没有待确认的报错",
+                f"pts={u_pts!r} loc={u_loc!r} ext={u_ext_q!r} ack={u_ack1!r}/{u_ack2!r}",
+            )
+
+            # 8) route mission 被 INTERRUPT 中止时收口为 cancelled
             tr_int = Tracer(_Bus(), 20)
             hist_int = FlowHistory(Path(tmpdir) / "int_history.jsonl")
             obs_int = StateObserver({}, None, tr_int, history=hist_int)

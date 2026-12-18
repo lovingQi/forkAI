@@ -25,6 +25,13 @@
 | query_mode | 当前模式{mode} | 问答 |
 | query_pose | 位置 X{x} Y{y} | 问答 |
 | query_fork | 叉高{n}毫米 | 问答 |
+| query_fork_extend | 当前叉尺位置{n}毫米 | 问答（叉尺前移距离） |
+| query_points | 当前地图共有{count}个点位：{points} | 问答（地图可用点位列表） |
+| query_points_none | 当前地图没有可用点位 | 问答（地图无点位） |
+| query_localization | 当前{mode}定位{status}，定位分{score} | 问答（定位模式、状态与定位分） |
+| query_localization_noscore | 当前{mode}定位{status} | 问答（无定位分字段时兜底） |
+| ack_failure_ok | 好的，已确认报错 | 交互（语音关闭任务失败弹窗） |
+| ack_failure_none | 当前没有待确认的报错 | 交互（无待确认报错） |
 | query_motor | 电机{state} | 问答 |
 | query_alarm | 告警状态{alarm} | 问答 |
 | query_status | 电量百分之{n}，模式{mode}，{task}，告警{alarm} | 问答 |

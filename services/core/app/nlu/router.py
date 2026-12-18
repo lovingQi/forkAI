@@ -28,7 +28,9 @@ _NEGATION_RE = re.compile(r"不要|不是|别|不|改成|还是")
 _SLOT_REQUIRED = {
     "TASK_HEAD": {"angle": (int, float)},
     "FORK_LIFT_TO": {"n": (int, float)},
+    "FORK_LIFT_DELTA": {"delta": (int, float)},
     "FORK_EXTEND_TO": {"n": (int, float)},
+    "FORK_EXTEND_DELTA": {"delta": (int, float)},
     "SPEED_SET": {"n": (int, float)},
     "GOTO_GOAL": {"goal": str},
     "FLOW_START": {"name": str},
@@ -127,6 +129,11 @@ def sanitize_slots(name: str, slots: dict, cfg: dict | None) -> dict:
         n = int(round(n))
         lo, hi = resolve_fork_extend_limits(cfg)
         out["n"] = max(lo, min(hi, n))
+    elif name in ("FORK_LIFT_DELTA", "FORK_EXTEND_DELTA"):
+        d = out.get("delta")
+        if isinstance(d, bool) or not isinstance(d, (int, float)):
+            return out
+        out["delta"] = int(round(d))
     elif name == "SPEED_SET":
         n = out.get("n")
         if isinstance(n, bool) or not isinstance(n, (int, float)):
