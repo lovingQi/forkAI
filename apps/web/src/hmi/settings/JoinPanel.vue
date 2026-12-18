@@ -29,7 +29,7 @@
       <div class="step-item">
         <span class="num hmi-num">2</span>
         <span>
-          使用浏览器扫码打开{{ tls?.active ? ' HTTPS 安全接入链接（支持麦克风语音）' : '接入链接' }}
+          使用浏览器扫码打开接入链接{{ tls?.active ? '（已装证书自动切 HTTPS 开麦，新设备自动弹出证书下载引导）' : '' }}
         </span>
       </div>
       <div class="step-item">

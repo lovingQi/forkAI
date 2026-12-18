@@ -91,7 +91,7 @@ export async function getTlsStatus(): Promise<TlsStatus> {
 
 export async function getJoinTicket() {
   const { data } = await http.get('/pair/join-ticket')
-  return data as { ticket: string; expiresAt: number; url: string; tls?: TlsStatus }
+  return data as { ticket: string; expiresAt: number; url: string; httpsUrl?: string; tls?: TlsStatus }
 }
 
 export async function getSetup() {

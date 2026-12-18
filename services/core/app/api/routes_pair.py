@@ -128,17 +128,17 @@ async def join_ticket(request: Request, _client_id: str = Depends(require_local)
         "httpsUrl": "",
         "caUrl": "",
     }
-    if tls_status.get("active"):
-        scheme = "https"
-        port = tls_status["port"]
-    else:
-        scheme = "http"
-        port = http_port
-    url = f"{scheme}://{host}:{port}/?v={vehicle}&join={issued['ticket']}"
+    url = f"http://{host}:{http_port}/?v={vehicle}&join={issued['ticket']}"
+    https_url = (
+        f"https://{host}:{tls_status['port']}/?v={vehicle}&join={issued['ticket']}"
+        if tls_status.get("active")
+        else ""
+    )
     return {
         "ticket": issued["ticket"],
         "expiresAt": issued["expiresAt"],
         "url": url,
+        "httpsUrl": https_url,
         "tls": tls_status,
     }
 

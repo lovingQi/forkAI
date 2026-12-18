@@ -143,10 +143,12 @@ async def run_tests() -> None:
                         )
                     ).json()
                     check(
-                        "扫码 join-ticket 自动切换为 HTTPS 端口",
-                        str(jt.get("url", "")).startswith("https://")
-                        and f":{HTTPS_PORT}/" in str(jt.get("url", "")),
-                        str(jt.get("url")),
+                        "扫码 join-ticket 返回统一引导入口并附带 HTTPS 目标地址",
+                        str(jt.get("url", "")).startswith("http://")
+                        and f":{HTTP_PORT}/" in str(jt.get("url", ""))
+                        and str(jt.get("httpsUrl", "")).startswith("https://")
+                        and f":{HTTPS_PORT}/" in str(jt.get("httpsUrl", "")),
+                        f"url={jt.get('url')} httpsUrl={jt.get('httpsUrl')}",
                     )
                 else:
                     print("[TLS] SKIP  扫码 join-ticket（当前用户无权读取 root 属主 kiosk.token）")

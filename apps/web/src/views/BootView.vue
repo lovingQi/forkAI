@@ -1,7 +1,64 @@
 <template>
   <div class="boot" :class="{ 'is-intro': phase === 'intro' }">
     <BootIntro v-if="phase === 'intro'" @done="beginCheck" @fallback="beginCheck" />
-    <div ref="cardEl" class="card" data-testid="boot-card">
+
+    <div v-if="phase === 'tls'" class="card tls-card" data-testid="boot-tls-guide">
+      <div class="mark">EASYFORK</div>
+      <template v-if="tlsProbing">
+        <div class="line">[ .. ] 正在检测安全语音通道 (HTTPS)…</div>
+      </template>
+      <template v-else>
+        <h2 class="tls-title">首次使用语音控制 · 安装内网根证书</h2>
+        <p class="tls-desc">
+          浏览器要求 HTTPS 安全连接才能启用麦克风语音。本设备尚未信任车端内部根证书，按下方两步安装一次后，以后访问车队内所有叉车都将自动进入 HTTPS 并直接开麦。
+        </p>
+
+        <div class="os-tabs">
+          <button type="button" class="os-tab" :class="{ active: osKind === 'ios' }" @click="osKind = 'ios'">
+            iOS / iPad
+          </button>
+          <button type="button" class="os-tab" :class="{ active: osKind === 'android' }" @click="osKind = 'android'">
+            Android
+          </button>
+          <button type="button" class="os-tab" :class="{ active: osKind === 'desktop' }" @click="osKind = 'desktop'">
+            Windows / macOS
+          </button>
+        </div>
+
+        <ol v-if="osKind === 'ios'" class="tls-steps">
+          <li>点击下方「下载根证书」，弹窗点<b>允许</b>下载配置描述文件。</li>
+          <li>打开系统 <b>设置 → 通用 → VPN 与设备管理</b> 安装描述文件。</li>
+          <li>打开 <b>设置 → 通用 → 关于本机 → 证书信任设置</b>，开启 <b>EasyFork LAN Root CA</b> 完全信任。</li>
+        </ol>
+        <ol v-else-if="osKind === 'android'" class="tls-steps">
+          <li>点击下方「下载根证书」保存 <b>easyfork-ca.crt</b> 到本机。</li>
+          <li>打开系统 <b>设置 → 安全（或隐私）→ 加密与凭据 → 安装证书 → CA 证书</b>，选择刚下载的文件即可。</li>
+        </ol>
+        <ol v-else class="tls-steps">
+          <li>点击下方「下载根证书」保存 <b>easyfork-ca.crt</b>。</li>
+          <li>Windows 双击安装到<b>受信任的根证书颁发机构</b>；macOS 拖入<b>钥匙串访问（系统）</b>并设为<b>始终信任</b>，然后重启浏览器。</li>
+        </ol>
+
+        <div class="tls-actions">
+          <el-button v-if="tlsHasCa" type="primary" size="large" @click="downloadCaCert">
+            ① 下载根证书 (easyfork-ca.crt)
+          </el-button>
+          <el-button type="success" size="large" :loading="tlsRechecking" @click="recheckAndEnterHttps">
+            ② 已安装并信任，进入 HTTPS
+          </el-button>
+        </div>
+
+        <p v-if="tlsRecheckMsg" class="tls-warn">{{ tlsRecheckMsg }}</p>
+
+        <div class="tls-footer">
+          <button type="button" class="text-link" @click="openHttpsDirectly">仍直接打开 HTTPS</button>
+          <span class="dot">·</span>
+          <button type="button" class="text-link" @click="skipHttpsGuide">暂不用语音，继续用 HTTP 进入</button>
+        </div>
+      </template>
+    </div>
+
+    <div v-else ref="cardEl" class="card" data-testid="boot-card">
       <div class="mark">EASYFORK</div>
       <div class="line">{{ lines.core }}</div>
       <div class="line">{{ lines.jarvis }}</div>
@@ -16,13 +73,14 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { getSelfCheck } from '@/api/console'
+import { getSelfCheck, getTlsStatus } from '@/api/console'
 import BootIntro from '@/components/boot/BootIntro.vue'
 import { useConsoleStore } from '@/stores/console'
 import { useRobotStore } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
 
 const RETRY_INTERVAL_MS = 2000
+const SKIP_HTTPS_KEY = 'forkai_skip_https_guide'
 
 const router = useRouter()
 const consoleStore = useConsoleStore()
@@ -30,7 +88,37 @@ const session = useSessionStore()
 const robot = useRobotStore()
 const params = new URLSearchParams(window.location.search)
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-const phase = ref<'intro' | 'check'>(reduceMotion ? 'check' : 'intro')
+
+function detectOs(): 'ios' | 'android' | 'desktop' {
+  const ua = navigator.userAgent || ''
+  if (/iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+    return 'ios'
+  }
+  if (/Android/i.test(ua)) return 'android'
+  return 'desktop'
+}
+
+function isSkippedHttps(): boolean {
+  try {
+    return window.sessionStorage.getItem(SKIP_HTTPS_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+const isKioskBoot = Boolean(params.get('kiosk') || (consoleStore.isKiosk && consoleStore.kioskToken))
+const shouldProbeTls = !window.isSecureContext && !isKioskBoot && !isSkippedHttps()
+
+const phase = ref<'tls' | 'intro' | 'check'>(
+  shouldProbeTls ? 'tls' : reduceMotion ? 'check' : 'intro'
+)
+const tlsProbing = ref(shouldProbeTls)
+const tlsRechecking = ref(false)
+const tlsRecheckMsg = ref('')
+const tlsHasCa = ref(false)
+const tlsHttpsOrigin = ref('')
+const osKind = ref<'ios' | 'android' | 'desktop'>(detectOs())
+
 const cardEl = ref<HTMLElement | null>(null)
 const error = ref('')
 const waiting = ref('')
@@ -44,6 +132,91 @@ let retryTimer: number | null = null
 let enterTimer: number | null = null
 let inFlight = false
 let disposed = false
+
+function buildHttpsTarget(origin: string): string {
+  return origin.replace(/\/$/, '') + window.location.pathname + window.location.search + window.location.hash
+}
+
+async function probeHttps(origin: string, timeoutMs = 2500): Promise<boolean> {
+  const ac = new AbortController()
+  const timer = window.setTimeout(() => ac.abort(), timeoutMs)
+  try {
+    const res = await fetch(`${origin.replace(/\/$/, '')}/api/health`, {
+      method: 'GET',
+      mode: 'cors',
+      cache: 'no-store',
+      signal: ac.signal
+    })
+    return res.ok
+  } catch {
+    return false
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
+async function checkLanTls() {
+  tlsProbing.value = true
+  try {
+    const st = await getTlsStatus()
+    if (disposed) return
+    if (!st.active || !st.port) {
+      phase.value = reduceMotion ? 'check' : 'intro'
+      if (phase.value === 'check') void run()
+      return
+    }
+    const origin = `https://${window.location.hostname}:${st.port}`
+    tlsHttpsOrigin.value = origin
+    tlsHasCa.value = Boolean(st.hasCaCert)
+    const trusted = await probeHttps(origin)
+    if (disposed) return
+    if (trusted) {
+      window.location.replace(buildHttpsTarget(origin))
+      return
+    }
+    tlsProbing.value = false
+  } catch {
+    if (disposed) return
+    phase.value = reduceMotion ? 'check' : 'intro'
+    if (phase.value === 'check') void run()
+  }
+}
+
+function downloadCaCert() {
+  window.location.href = '/api/tls/ca.crt'
+}
+
+async function recheckAndEnterHttps() {
+  if (!tlsHttpsOrigin.value || tlsRechecking.value) return
+  tlsRechecking.value = true
+  tlsRecheckMsg.value = ''
+  try {
+    const ok = await probeHttps(tlsHttpsOrigin.value, 3000)
+    if (ok) {
+      window.location.replace(buildHttpsTarget(tlsHttpsOrigin.value))
+      return
+    }
+    tlsRecheckMsg.value =
+      '暂未检测到根证书生效：请确认已在系统设置中开启完全信任后再试（部分浏览器需完全关闭重开一次）。'
+  } finally {
+    tlsRechecking.value = false
+  }
+}
+
+function openHttpsDirectly() {
+  if (!tlsHttpsOrigin.value) return
+  window.location.href = buildHttpsTarget(tlsHttpsOrigin.value)
+}
+
+function skipHttpsGuide() {
+  try {
+    window.sessionStorage.setItem(SKIP_HTTPS_KEY, '1')
+  } catch {
+    /* ignore */
+  }
+  phase.value = 'check'
+  void run()
+}
 
 function clearTimers() {
   if (retryTimer !== null) {
@@ -180,7 +353,11 @@ function beginCheck() {
 }
 
 onMounted(() => {
-  if (phase.value === 'check') void run()
+  if (phase.value === 'tls') {
+    void checkLanTls()
+  } else if (phase.value === 'check') {
+    void run()
+  }
 })
 
 onBeforeUnmount(() => {
@@ -195,6 +372,8 @@ onBeforeUnmount(() => {
   display: grid;
   place-items: center;
   position: relative;
+  padding: 16px;
+  box-sizing: border-box;
 }
 .boot.is-intro .card {
   opacity: 0;
@@ -206,12 +385,103 @@ onBeforeUnmount(() => {
   border: 1px solid var(--hud-line-strong, rgba(182, 255, 59, 0.55));
   font-family: var(--hud-mono, Consolas, monospace);
   background: var(--hud-bg, #050806);
+  box-sizing: border-box;
+}
+.tls-card {
+  font-family: inherit;
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 .mark {
   color: var(--hud-accent, #b6ff3b);
   letter-spacing: 0.2em;
   font-size: 28px;
-  margin-bottom: 16px;
+  font-family: var(--hud-mono, Consolas, monospace);
+  margin-bottom: 4px;
+}
+.tls-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--hud-text, #e8f5ec);
+}
+.tls-desc {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--hud-muted, #9fb3a6);
+}
+.os-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.os-tab {
+  border: 1px solid var(--hud-line, rgba(182, 255, 59, 0.25));
+  background: transparent;
+  color: var(--hud-muted, #9fb3a6);
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.os-tab.active {
+  border-color: var(--hud-accent, #b6ff3b);
+  color: var(--hud-accent, #b6ff3b);
+  background: rgba(182, 255, 59, 0.1);
+  font-weight: 700;
+}
+.tls-steps {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--hud-text, #e8f5ec);
+}
+.tls-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+.tls-actions :deep(.el-button) {
+  width: 100%;
+  margin-left: 0;
+}
+.tls-warn {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--hud-warn, #ffc53d);
+}
+.tls-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--hud-muted, #9fb3a6);
+}
+.text-link {
+  border: 0;
+  background: transparent;
+  color: var(--hud-muted, #9fb3a6);
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 2px 4px;
+  font-size: 13px;
+}
+.text-link:hover {
+  color: var(--hud-text, #e8f5ec);
+}
+.dot {
+  opacity: 0.5;
 }
 .line {
   margin: 6px 0;
