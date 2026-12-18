@@ -42,12 +42,12 @@ const hadDark = ref(false)
 let swallowTimer = 0
 const showIdle = computed(() => idle.value || swallowing.value)
 const flowBusy = computed(() => session.flowStatus === 'running' || session.flowStatus === 'paused')
-const externalBusy = computed(
+const missionBusy = computed(
   () =>
-    trace.mission?.source === 'external' &&
+    (trace.mission?.source === 'external' || trace.mission?.source === 'route') &&
     (trace.mission.status === 'running' || trace.mission.status === 'paused')
 )
-const taskBusy = computed(() => flowBusy.value || externalBusy.value)
+const taskBusy = computed(() => flowBusy.value || missionBusy.value)
 
 watch(
   () => consoleStore.isKiosk,

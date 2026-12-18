@@ -105,13 +105,13 @@ const session = useSessionStore()
 const trace = useTraceStore()
 
 const flowBusy = computed(() => session.flowStatus === 'running' || session.flowStatus === 'paused')
-const externalBusy = computed(
+const missionBusy = computed(
   () =>
-    trace.mission?.source === 'external' &&
+    (trace.mission?.source === 'external' || trace.mission?.source === 'route') &&
     (trace.mission.status === 'running' || trace.mission.status === 'paused')
 )
 const failure = computed(() => session.activeFailure)
-const visible = computed(() => !flowBusy.value && !externalBusy.value && Boolean(failure.value))
+const visible = computed(() => !flowBusy.value && !missionBusy.value && Boolean(failure.value))
 
 const sourceText = computed(() => sourceLabel(failure.value?.source))
 const timeText = computed(() => formatFaultTime(failure.value?.ts || failure.value?.occurredAt))

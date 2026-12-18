@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 from ..jarvis.client import JarvisError
 from ..jarvis.localize import localize_block_reason, localize_pose_payload
-from ..jarvis.route_nav import route_nav_block_reason, route_nav_mission, route_nav_payload
+from ..jarvis.route_nav import autodrive_mission, route_nav_block_reason, route_nav_mission, route_nav_payload
 from .deps import auth, read_body
 
 router = APIRouter()
@@ -94,6 +94,23 @@ async def _control_route_nav(request: Request, body: dict):
         if spec is not None and tracer is not None:
             trace_id = tracer.begin("route", spec["title"], bind=False)
             tracer.mission_begin(trace_id, spec["source"], spec["title"], spec["steps"])
+            tracer.emit("ACT", f"下发{spec['title']} · {spec['steps'][0]['label']}", status="ok", trace_id=trace_id)
+    return result
+
+
+async def _control_autodrive(request: Request, body: dict):
+    try:
+        result = await request.app.state.jarvis.control("autodrive", body)
+    except JarvisError as e:
+        return _reject(502, str(e))
+    if isinstance(result, dict) and result.get("succeed") is True:
+        goal = body.get("goal_name") if isinstance(body, dict) else ""
+        spec = autodrive_mission(goal if isinstance(goal, str) else "")
+        tracer = getattr(request.app.state, "tracer", None)
+        if spec is not None and tracer is not None:
+            trace_id = tracer.begin("route", spec["title"], bind=False)
+            tracer.mission_begin(trace_id, spec["source"], spec["title"], spec["steps"])
+            tracer.emit("ACT", f"下发到达 · {spec['steps'][0]['label']}", status="ok", trace_id=trace_id)
     return result
 
 
@@ -115,6 +132,8 @@ async def control(action: str, request: Request, client_id: str = Depends(auth))
         return await _control_localize(request, body)
     if action == "route_nav":
         return await _control_route_nav(request, body)
+    if action == "autodrive":
+        return await _control_autodrive(request, body)
     try:
         return await request.app.state.jarvis.control(action, body)
     except JarvisError as e:

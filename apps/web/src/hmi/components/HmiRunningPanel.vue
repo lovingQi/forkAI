@@ -51,7 +51,7 @@
         <div class="mission-ctx">
           <div class="ctx-row">
             <span class="ctx-label">当前任务</span>
-            <span v-if="isExternal" class="ext-pill">外部调度</span>
+            <span v-if="sourceBadge" class="ext-pill">{{ sourceBadge }}</span>
             <strong class="ctx-val">{{ missionTitle }}</strong>
             <span v-if="paused" class="ctx-pill warn">已暂停</span>
           </div>
@@ -68,7 +68,7 @@
     <div v-else class="content">
       <p class="name">
         <span class="live-dot" aria-hidden="true"></span>
-        <span v-if="isExternal" class="ext-pill">外部调度</span>
+        <span v-if="sourceBadge" class="ext-pill">{{ sourceBadge }}</span>
         <span>{{ missionTitle }}</span>
       </p>
       <h1>{{ current }}</h1>
@@ -98,6 +98,12 @@ const trace = useTraceStore()
 
 const paused = computed(() => session.flowStatus === 'paused' || trace.mission?.status === 'paused')
 const isExternal = computed(() => trace.mission?.source === 'external')
+const sourceBadge = computed(() => {
+  const src = trace.mission?.source
+  if (src === 'external') return '外部调度'
+  if (src === 'route') return '后台下发'
+  return ''
+})
 const missionTitle = computed(() => trace.mission?.title || '任务执行中')
 const modelLabel = computed(() => (robot.robotType ? robot.robotType.toUpperCase() : 'R1500'))
 const activeStep = computed(() => {

@@ -413,6 +413,47 @@ def test_offline() -> None:
             and tr_base.current_mission()["title"] == "follow_backp1-p2",
         )
 
+        # 8) 地图到达（autodrive / source=route）收口并写入 history.jsonl + 瞬时到位防卡死收口
+        hist_r = FlowHistory(Path(tmpdir) / "route_history.jsonl")
+        tr_ad = Tracer(_Bus(), 50)
+        obs_ad = StateObserver({}, None, tr_ad, history=hist_r)
+        arm(obs_ad, "ActiveMode", "ModeAutoDrive")
+        tr_ad.mission_begin(
+            "ad-1",
+            "route",
+            "前往 p1",
+            [{"id": "route", "call": "autodrive(goal=p1)", "label": "自动导航前往 p1", "status": "running", "inserted": False, "note": None}],
+        )
+        obs_ad._diff(vehicle("TEMP_DEFAULT", mode="Stop"))
+        ad_recs = hist_r.recent(10)
+        check(
+            "地图到达收口并落盘 history",
+            tr_ad.current_mission()["status"] == "succeeded"
+            and len(ad_recs) == 1
+            and ad_recs[0]["source"] == "backend"
+            and ad_recs[0]["flowName"] == "前往 p1"
+            and ad_recs[0]["status"] == "succeeded",
+            str(ad_recs),
+        )
+
+        # 瞬时到位（未观测到 ActiveMode 且在 TEMP_DEFAULT+Stop 停留 >=3s）防卡死收口
+        tr_fast = Tracer(_Bus(), 50)
+        obs_fast = StateObserver({}, None, tr_fast, history=hist_r)
+        arm(obs_fast, "TEMP_DEFAULT", "Stop")
+        tr_fast.mission_begin(
+            "ad-fast",
+            "route",
+            "前往 p2",
+            [{"id": "route", "call": "autodrive(goal=p2)", "label": "自动导航前往 p2", "status": "running", "inserted": False, "note": None}],
+        )
+        tr_fast._mission["startedTs"] -= 3500
+        obs_fast._diff(vehicle("TEMP_DEFAULT", mode="Stop"))
+        check(
+            "瞬时到位路线超时兜底收口防卡死",
+            tr_fast.current_mission()["status"] == "succeeded",
+            str(tr_fast.current_mission()),
+        )
+
 
 async def _ctx_child(tracer: Tracer) -> None:
     tracer.emit("OBS", "child")

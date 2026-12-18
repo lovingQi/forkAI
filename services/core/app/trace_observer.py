@@ -84,6 +84,7 @@ class StateObserver:
         self._fail_streak = 0
         self._lost = False
         self._ext: dict | None = None
+        self._route_track: dict | None = None
 
     async def start(self) -> None:
         if self._poll_ms <= 0 or self._tracer is None:
@@ -105,6 +106,8 @@ class StateObserver:
         route_id = str(cr.get("id") or "").strip() if isinstance(cr, dict) else ""
         route_key = str(cr.get("key") or "").strip() if isinstance(cr, dict) else ""
         route_status = str(cr.get("status") or "").strip() if isinstance(cr, dict) else ""
+        faults = extract_faults(state)
+        te = faults["task_error"]
         return {
             "mode": state.get("mode"),
             "raw_status": str(state.get("status") or "").strip(),
@@ -115,6 +118,8 @@ class StateObserver:
             "alarm": state.get("alarm") or "normal",
             "battery": state.get("battery"),
             "charing": state.get("charing"),
+            "task_err_seq": te.get("seq") if isinstance(te, dict) else None,
+            "task_err_sig": (str(te.get("code") or ""), str(te.get("ts") or "")) if isinstance(te, dict) else ("", ""),
         }
 
     def _emit(self, cat, msg, status="info", *, data=None, dur_ms=None, trace_id=None) -> None:
@@ -447,7 +452,7 @@ class StateObserver:
             h = fork_info.get("fork_height")
             extra = f" · 叉高 {h}mm" if isinstance(h, (int, float)) else ""
             self._emit("TASK", f"车端路线 {prev_route} 结束{extra}")
-            self._close_route_mission()
+        self._sync_route_mission(state, cur, prev_route)
         self._sync_external(state, cur)
         if cur["alarm"] != prev.get("alarm"):
             alarm = cur["alarm"] or "normal"
@@ -463,20 +468,104 @@ class StateObserver:
             self._emit("OBS", "开始充电" if cur["charing"] else "停止充电")
         self._prev = cur
 
-    def _close_route_mission(self) -> None:
+    def _sync_route_mission(self, state: dict, cur: dict, prev_route) -> None:
         tracer = self._tracer
         if tracer is None:
             return
         mission = tracer.current_mission()
-        if not mission:
-            return
-        if mission.get("source") != "route":
-            return
-        if mission.get("status") != "running":
+        if not mission or mission.get("source") != "route" or mission.get("status") != "running":
+            self._route_track = None
             return
         trace_id = mission.get("traceId")
-        tracer.mission_step(trace_id, "route", "done")
-        tracer.mission_status(trace_id, "succeeded")
+        if self._route_track is None or self._route_track.get("trace_id") != trace_id:
+            self._route_track = {
+                "trace_id": trace_id,
+                "seen_running": prev_route not in _IDLE_ROUTES and bool(prev_route),
+                "base_task_err_seq": self._prev.get("task_err_seq"),
+                "base_task_err_sig": self._prev.get("task_err_sig") or ("", ""),
+            }
+        cur_route = cur.get("routes")
+        mode_l = str(cur.get("mode") or "").strip().lower()
+        if (cur_route not in _IDLE_ROUTES and cur_route) or mode_l not in ("", "idle", "stop", "stopped"):
+            self._route_track["seen_running"] = True
+        if cur_route != "TEMP_DEFAULT":
+            return
+        ended_from_active = prev_route not in _IDLE_ROUTES and bool(prev_route)
+        started_ts = int(mission.get("startedTs") or 0)
+        idle_grace_expired = mode_l in ("", "idle", "stop", "stopped") and (
+            self._route_track["seen_running"] or (started_ts > 0 and now_ms() - started_ts >= 3000)
+        )
+        if not (ended_from_active or idle_grace_expired):
+            return
+        self._close_route_mission(state, mission, self._route_track)
+        self._route_track = None
+
+    def _close_route_mission(self, state: dict | None = None, mission: dict | None = None, track: dict | None = None) -> None:
+        tracer = self._tracer
+        if tracer is None:
+            return
+        if mission is None:
+            mission = tracer.current_mission()
+        if not mission or mission.get("source") != "route" or mission.get("status") != "running":
+            return
+        trace_id = mission.get("traceId")
+        st = state if isinstance(state, dict) else {}
+        new_te = self._detect_ext_new_task_error(st, track or {}) if st else None
+        ended_ts = now_ms()
+        title = str(mission.get("title") or "地图导航")
+        step_label = ""
+        steps = mission.get("steps") or []
+        if steps and isinstance(steps[0], dict):
+            step_label = str(steps[0].get("label") or "")
+        failure = None
+        if st.get("alarm") == "estop":
+            final_status = "failed"
+            info = describe_code("FORKAI_ESTOP_ABORT", "任务执行期间车端触发急停", source="forkai")
+            failure = {
+                **info,
+                "flowId": f"route:{trace_id}",
+                "flowName": title,
+                "nodeId": "route",
+                "nodeLabel": step_label or title,
+                "occurredAt": ended_ts,
+            }
+        elif new_te:
+            final_status = "failed"
+            info = describe_code(
+                str(new_te.get("code") or ""),
+                str(new_te.get("detail") or ""),
+                source="task",
+                ts=str(new_te.get("ts") or ""),
+                level=new_te.get("level"),
+            )
+            failure = {
+                **info,
+                "flowId": f"route:{trace_id}",
+                "flowName": title,
+                "nodeId": "route",
+                "nodeLabel": step_label or title,
+                "occurredAt": ended_ts,
+            }
+        else:
+            final_status = "succeeded"
+        tracer.mission_step(trace_id, "route", "done" if final_status == "succeeded" else "failed")
+        tracer.mission_status(trace_id, final_status)
+        if self._history is not None:
+            record = {
+                "flowId": f"route:{trace_id}",
+                "flowName": title,
+                "source": "backend",
+                "startedTs": mission.get("startedTs") or ended_ts,
+                "endedTs": ended_ts,
+                "status": final_status,
+                "failedNodeId": "route" if final_status == "failed" else None,
+            }
+            if final_status == "failed" and failure:
+                record["failure"] = failure
+            try:
+                self._history.append(record)
+            except Exception as e:
+                print(f"[forkai-core] 路线任务历史写入异常: {e}", flush=True)
 
     async def _run(self) -> None:
         try:

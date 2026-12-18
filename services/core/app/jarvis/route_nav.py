@@ -75,3 +75,23 @@ def route_nav_mission(payload: dict) -> dict | None:
             ],
         }
     return None
+
+
+def autodrive_mission(goal_name: str) -> dict | None:
+    if not isinstance(goal_name, str) or not goal_name.strip():
+        return None
+    goal = goal_name.strip()
+    return {
+        "source": "route",
+        "title": f"前往 {goal}",
+        "steps": [
+            {
+                "id": "route",
+                "call": f"autodrive(goal={goal})",
+                "label": f"自动导航前往 {goal}",
+                "status": "running",
+                "inserted": False,
+                "note": None,
+            }
+        ],
+    }

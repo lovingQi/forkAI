@@ -6,7 +6,7 @@ from pathlib import Path
 CORE_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CORE_ROOT))
 
-from app.jarvis.route_nav import route_nav_block_reason, route_nav_mission, route_nav_payload  # noqa: E402
+from app.jarvis.route_nav import autodrive_mission, route_nav_block_reason, route_nav_mission, route_nav_payload  # noqa: E402
 
 
 def check(name: str, got, expect) -> bool:
@@ -72,6 +72,25 @@ def main() -> int:
     )
     ok &= check("bad mission", route_nav_mission({"target": "goal"}), None)
     ok &= check("empty mission", route_nav_mission({"target": "slot", "goal_name": "  "}), None)
+    ok &= check(
+        "autodrive mission",
+        autodrive_mission(" p1 "),
+        {
+            "source": "route",
+            "title": "前往 p1",
+            "steps": [
+                {
+                    "id": "route",
+                    "call": "autodrive(goal=p1)",
+                    "label": "自动导航前往 p1",
+                    "status": "running",
+                    "inserted": False,
+                    "note": None,
+                }
+            ],
+        },
+    )
+    ok &= check("empty autodrive mission", autodrive_mission("  "), None)
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 
