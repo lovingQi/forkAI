@@ -43,3 +43,58 @@ test('用例16：语音浮层与手动操作', async ({ page, request }) => {
   await page.getByRole('button', { name: '手动操作' }).click()
   await stopped
 })
+
+test('用例16b：车载屏播放 cabin 通道 target=vehicle 播报，远端后台不串播', async ({ browser, request }) => {
+  test.setTimeout(60_000)
+  await releaseEstopViaKiosk(request)
+  await ensureSetupCompleted(request)
+
+  // 1) 打开车载屏 Kiosk
+  const kioskCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+  const kioskPage = await kioskCtx.newPage()
+  const kioskLogs: string[] = []
+  kioskPage.on('console', (msg) => kioskLogs.push(msg.text()))
+  await kioskPage.goto(`/?kiosk=${encodeURIComponent(kioskToken())}`)
+  await expect(kioskPage.getByTestId('hmi-home')).toBeVisible({ timeout: 20_000 })
+
+  // 2) 打开一个远端控制台页面（非 Kiosk）
+  const remoteCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } })
+  const remotePage = await remoteCtx.newPage()
+  const remoteLogs: string[] = []
+  remotePage.on('console', (msg) => remoteLogs.push(msg.text()))
+  const pairStart = await (await request.post('/api/pair/start')).json()
+  const pairConf = await (await request.post('/api/pair/confirm', { data: { code: pairStart.code } })).json()
+  await remotePage.addInitScript(
+    ({ token, cid }) => {
+      localStorage.setItem('forkai_pair_token', token)
+      localStorage.setItem('forkai_client_id', cid)
+      sessionStorage.removeItem('forkai_is_kiosk')
+    },
+    { token: pairConf.pairToken, cid: 'remote-test-client' }
+  )
+  await remotePage.goto('/#/')
+  await remotePage.waitForTimeout(1000)
+
+  // 3) 通过 cabin 通道发「停止」（规则直达不依赖云端 LLM，resolve_target("cabin","move")="vehicle"）
+  const res = await request.post('/api/voice/text', {
+    headers: { Authorization: `Bearer ${pairConf.pairToken}` },
+    data: { text: '停止', channel: 'cabin' }
+  })
+  expect(res.ok()).toBeTruthy()
+  const body = await res.json()
+  expect(body.target).toBe('vehicle')
+  expect(body.utterance).toBe('已停止')
+
+  await expect
+    .poll(() => kioskLogs.some((l) => l.includes('target=vehicle') && l.includes('kiosk=true') && l.includes('已停止')), {
+      timeout: 5000
+    })
+    .toBe(true)
+
+  // 远端非 Kiosk 不应播报 target=vehicle
+  await remotePage.waitForTimeout(400)
+  expect(remoteLogs.some((l) => l.includes('target=vehicle'))).toBe(false)
+
+  await kioskCtx.close()
+  await remoteCtx.close()
+})

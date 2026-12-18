@@ -53,6 +53,29 @@ function ttsEngineLabel(engine: string, hasAudio: boolean): string {
   return engine || '未知'
 }
 
+/**
+ * 判定当前前端是否应播放该条 TTS 事件：
+ * - both：车载屏与远端控制台均播放（如远程点动/急停/低电量）；
+ * - vehicle：仅车载屏 Kiosk 播放（如 /ws/wake 免唤醒 cabin 通道的任务、追问、确认与失败播报）；
+ * - device：仅发起该请求的本端播放（若未带 clientId 则兼容播放）。
+ */
+export function shouldPlayTtsEvent(
+  target: string,
+  isKiosk: boolean,
+  eventClientId?: string | null,
+  myClientId?: string | null
+): boolean {
+  if (target === 'both') return true
+  if (target === 'vehicle') return isKiosk
+  if (target === 'device') {
+    const eid = (eventClientId || '').trim()
+    const mid = (myClientId || '').trim()
+    if (!eid || !mid) return true
+    return eid === mid
+  }
+  return false
+}
+
 function playbackVolume(): number {
   try {
     if (!useConsoleStore().isKiosk) return 1
@@ -245,14 +268,18 @@ export const useSessionStore = defineStore('session', {
         const engineLabel = ttsEngineLabel(String(msg.payload?.ttsEngine || ''), !!audioBase64)
         this.lastTtsEngine = engineLabel
         this.pushLog(`TTS[${engineLabel}]: ${text}`)
-        const target = msg.payload?.target || 'device'
-        if (target === 'device' || target === 'both') {
+        const target = String(msg.payload?.target || 'device')
+        const eventClientId = msg.payload?.clientId ? String(msg.payload.clientId) : ''
+        let isKiosk = false
+        try {
+          isKiosk = useConsoleStore().isKiosk
+        } catch {
+          isKiosk = false
+        }
+        if (shouldPlayTtsEvent(target, isKiosk, eventClientId, this.clientId)) {
           const style = msg.payload?.style || 'ok'
           console.log(
-            '[forkai] tts 事件: engine=%s text=%s audioBase64长度=%d',
-            engineLabel,
-            text,
-            (audioBase64 || '').length
+            `[forkai] tts 事件: target=${target} kiosk=${isKiosk} engine=${engineLabel} text=${text} audioBase64长度=${(audioBase64 || '').length}`
           )
           // 有真实音频优先播放；否则回退浏览器 speechSynthesis
           if (audioBase64) {

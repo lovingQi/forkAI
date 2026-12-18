@@ -240,6 +240,8 @@ export function useWakeVoice() {
           session.lastUtterance = String(msg.utterance)
           hmi.wakeState = 'replying'
           hmi.wakeHint = String(msg.utterance)
+          echoBlocked = true
+          sendJson({ event: 'tts_state', speaking: true })
           armTtsWait(2500)
         }
       }
