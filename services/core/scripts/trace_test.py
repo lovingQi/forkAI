@@ -454,6 +454,216 @@ def test_offline() -> None:
             str(tr_fast.current_mission()),
         )
 
+        # 9) 语音 GOTO_GOAL 走 autodrive + 严格 PathPoint 校验 + route mission 建立与收口
+        from app.executor import IntentExecutor  # noqa: E402
+        from app.speak import render  # noqa: E402
+
+        class _FakeJarvis:
+            def __init__(self, pts, docks=None, fork_cur_dis=0):
+                self._pts = list(pts)
+                self._docks = list(docks or [])
+                self._fork_cur_dis = fork_cur_dis
+                self.last_fork_info = {"fork_down": 75, "fork_up": 1500, "fork_max_dis": 599, "fork_cur_dis": fork_cur_dis}
+                self.calls = []
+                self.routes = []
+
+            async def path_point_names(self):
+                return list(self._pts)
+
+            async def dock_names(self):
+                return list(self._docks)
+
+            async def get_state(self):
+                return {"fork_info": dict(self.last_fork_info)}
+
+            async def control(self, action, payload=None):
+                self.calls.append((action, payload))
+                return {"succeed": True}
+
+            async def start_route(self, route):
+                self.routes.append(route)
+                return {"succeed": True}
+
+        class _FakeSessions:
+            def has_site(self, _cid):
+                return True
+
+            def is_wake_armed(self, _cid):
+                return True
+
+        async def _verify_voice_autodrive():
+            fj = _FakeJarvis(["p1", "p2", "p3", "p4"], docks=["1号充电桩"], fork_cur_dis=20)
+            tr_v = Tracer(_Bus(), 80)
+            ex = IntentExecutor({}, _FakeSessions(), fj, None)
+            ex.set_tracer(tr_v)
+            ctx = {"client_id": "c1", "channel": "ptt"}
+
+            # 1) GOTO_GOAL → autodrive + route mission
+            voice_tid = tr_v.begin("utterance", "去P1点")
+            tr_v.mission_begin(voice_tid, "voice", "去P1点", [{"id": "s0", "status": "running"}])
+            res_ok = await ex.handle({"name": "GOTO_GOAL", "slots": {"goal": "P1点"}, "raw_text": "去P1点"}, ctx)
+            tr_v.mission_step(voice_tid, "s0", "sent")
+            tr_v.mission_status(voice_tid, "succeeded")
+            m_after = tr_v.current_mission()
+
+            calls_before = len(fj.calls)
+            res_miss = await ex.handle({"name": "GOTO_GOAL", "slots": {"goal": "p99"}, "raw_text": "去p99"}, ctx)
+            miss_utt = render(res_miss.get("utterance_key") or "", res_miss.get("utterance_params") or {})
+            check(
+                "语音 GOTO_GOAL 走 autodrive 并切为 route mission（不被 voice 收口覆盖）",
+                res_ok.get("ok") is True
+                and fj.calls == [("autodrive", {"goal_name": "p1"})]
+                and bool(m_after)
+                and m_after.get("source") == "route"
+                and m_after.get("status") == "running"
+                and m_after.get("title") == "前往 p1",
+                f"calls={fj.calls} mission={m_after}",
+            )
+            check(
+                "语音 GOTO_GOAL 不存在点位拦截并播报「未找到点位」",
+                res_miss.get("ok") is False
+                and res_miss.get("error_code") == "point_not_found"
+                and miss_utt == "未找到点位"
+                and len(fj.calls) == calls_before,
+                f"res={res_miss} utt={miss_utt!r} calls={fj.calls}",
+            )
+
+            # 2) 回充统一走 TASK_CHARGE(cmd=charge) + route mission；缺 Dock 时拦截报「未找到充电桩」
+            res_chg = await ex.handle({"name": "TASK_CHARGE", "slots": {}, "raw_text": "回充"}, ctx)
+            chg_utt = render(res_chg.get("utterance_key") or "", res_chg.get("utterance_params") or {})
+            m_chg = tr_v.current_mission()
+            check(
+                "语音回充统一走 TASK_CHARGE(cmd=charge) 并建 route mission",
+                res_chg.get("ok") is True
+                and chg_utt == "好的，前往最近充电桩充电"
+                and fj.routes[-1]["content"]["a"]["cmd"] == "charge"
+                and fj.routes[-1]["content"]["a"]["goal"] == "auto"
+                and m_chg.get("source") == "route"
+                and m_chg.get("status") == "running"
+                and "充电" in m_chg.get("title", ""),
+                f"utt={chg_utt!r} route={fj.routes[-1]} mission={m_chg}",
+            )
+
+            fj_nodock = _FakeJarvis(["p1", "p2"], docks=[])
+            ex_nd = IntentExecutor({}, _FakeSessions(), fj_nodock, None)
+            ex_nd.set_tracer(Tracer(_Bus(), 20))
+            res_nd = await ex_nd.handle({"name": "TASK_CHARGE", "slots": {}, "raw_text": "回充"}, ctx)
+            nd_utt = render(res_nd.get("utterance_key") or "", res_nd.get("utterance_params") or {})
+            res_nd_legacy = await ex_nd.handle({"name": "DOCK", "slots": {}, "raw_text": "回充"}, ctx)
+            check(
+                "地图无 Dock 时语音回充与旧 DOCK 均拦截报「未找到充电桩」且不下发车端",
+                res_nd.get("ok") is False
+                and res_nd.get("error_code") == "dock_not_found"
+                and nd_utt == "未找到充电桩"
+                and res_nd_legacy.get("error_code") == "dock_not_found"
+                and not fj_nodock.calls
+                and not fj_nodock.routes,
+                f"res={res_nd} utt={nd_utt!r}",
+            )
+
+            # 3) TASK_FOLLOW_BACK 严格 PathPoint 校验（直达 + 追问）+ route mission
+            routes_n = len(fj.routes)
+            res_fb_bad = await ex.handle(
+                {"name": "TASK_FOLLOW_BACK", "slots": {"start_name": "p1", "target_name": "p99"}, "raw_text": "从p1到p99"},
+                ctx,
+            )
+            fb_bad_utt = render(res_fb_bad.get("utterance_key") or "", res_fb_bad.get("utterance_params") or {})
+            check(
+                "TASK_FOLLOW_BACK 缺省终点直接拦截报「未找到点位」",
+                res_fb_bad.get("ok") is False
+                and res_fb_bad.get("error_code") == "point_not_found"
+                and fb_bad_utt == "未找到点位"
+                and len(fj.routes) == routes_n,
+                f"res={res_fb_bad} utt={fb_bad_utt!r}",
+            )
+            # 追问阶段输入不存在起点也立即拦截
+            r_ask = await ex.handle({"name": "TASK_FOLLOW_BACK", "slots": {"get_pallet": True}, "raw_text": "盲叉取货"}, ctx)
+            r_bad_start = await ex.handle({"name": "UNKNOWN", "slots": {}, "raw_text": "p88点"}, {**ctx, "text": "p88点"})
+            check(
+                "TASK_FOLLOW_BACK 追问阶段不存在起点立即拦截",
+                r_ask.get("awaiting") is True
+                and r_bad_start.get("ok") is False
+                and r_bad_start.get("error_code") == "point_not_found",
+                f"ask={r_ask} bad={r_bad_start}",
+            )
+            # 正常点到点：确认后下发并切 route mission
+            r_fb_cf = await ex.handle(
+                {"name": "TASK_FOLLOW_BACK", "slots": {"start_name": "P1点", "target_name": "P4点"}, "raw_text": "从P1点到P4点"},
+                ctx,
+            )
+            r_fb_go = await ex.handle({"name": "CONFIRM", "slots": {}, "raw_text": "确认"}, ctx)
+            m_fb = tr_v.current_mission()
+            check(
+                "TASK_FOLLOW_BACK 确认执行后建 route mission（RUNNING）",
+                r_fb_cf.get("awaiting") is True
+                and r_fb_go.get("ok") is True
+                and fj.routes[-1]["content"]["a"]["cmd"] == "follow_back"
+                and fj.routes[-1]["content"]["a"]["start_name"] == "p1"
+                and fj.routes[-1]["content"]["a"]["target_name"] == "p4"
+                and m_fb.get("source") == "route"
+                and m_fb.get("status") == "running"
+                and "p1→p4" in m_fb.get("title", ""),
+                f"mission={m_fb}",
+            )
+
+            # 4) TASK_GET_PALLET / TASK_HEAD / TASK_RESET 均建 route mission
+            for it, want_cmd in [
+                ({"name": "TASK_GET_PALLET", "slots": {}, "raw_text": "识别栈板"}, "get_pallet"),
+                ({"name": "TASK_HEAD", "slots": {"angle": 90}, "raw_text": "原地转90度"}, "head"),
+                ({"name": "TASK_RESET", "slots": {"needforkreset": True}, "raw_text": "货叉复位"}, "reset_task"),
+            ]:
+                r_t = await ex.handle(it, ctx)
+                m_t = tr_v.current_mission()
+                check(
+                    f"语音 {it['name']} 建 route mission（RUNNING）",
+                    r_t.get("ok") is True
+                    and fj.routes[-1]["content"]["a"]["cmd"] == want_cmd
+                    and m_t.get("source") == "route"
+                    and m_t.get("status") == "running",
+                    f"cmd={fj.routes[-1]['content']['a']} mission={m_t}",
+                )
+
+            # 5) 货叉伸缩语音控制：超阈值确认 + 确认后下发 voice_forkextend_*
+            r_ext_cf = await ex.handle({"name": "FORK_EXTEND_OUT", "slots": {}, "raw_text": "伸出货叉"}, ctx)
+            r_ext_go = await ex.handle({"name": "CONFIRM", "slots": {}, "raw_text": "确认"}, ctx)
+            r_ext_small = await ex.handle({"name": "FORK_EXTEND_TO", "slots": {"n": 50}, "raw_text": "叉尺调到50毫米"}, ctx)
+            check(
+                "货叉伸缩语音支持超阈值确认与直接下发 voice_forkextend",
+                r_ext_cf.get("awaiting") is True
+                and r_ext_cf.get("utterance_key") == "confirm_fork_extend"
+                and r_ext_go.get("ok") is True
+                and fj.routes[-2]["name"].startswith("voice_forkextend_")
+                and fj.routes[-2]["content"]["a"] == {"cmd": "forkextend", "pos": 599, "wait": 20, "tolerance": 5}
+                and r_ext_small.get("ok") is True
+                and fj.routes[-1]["content"]["a"] == {"cmd": "forkextend", "pos": 50, "wait": 20, "tolerance": 5},
+                f"cf={r_ext_cf} last2={fj.routes[-2:]}",
+            )
+
+            # 6) route mission 被 INTERRUPT 中止时收口为 cancelled
+            tr_int = Tracer(_Bus(), 20)
+            hist_int = FlowHistory(Path(tmpdir) / "int_history.jsonl")
+            obs_int = StateObserver({}, None, tr_int, history=hist_int)
+            arm(obs_int, "voice_head_1", "ModeHead")
+            tr_int.mission_begin("r-int", "route", "原地旋转 90°", [{"id": "route", "call": "head(angle=90)", "label": "原地旋转 90°", "status": "running", "inserted": False, "note": None}])
+            obs_int._diff({
+                "mode": "Stop",
+                "current_routes": {"routes": "TEMP_DEFAULT"},
+                "alarm": "normal",
+                "battery": 80,
+                "charing": False,
+                "faults": {"active": [], "task_error": None, "last_route_result": {"routes": "voice_head_1", "state": "INTERRUPT", "seq": 1}},
+            })
+            int_recs = hist_int.recent(5)
+            check(
+                "单条语音长任务被中断（INTERRUPT）收口为 cancelled",
+                tr_int.current_mission()["status"] == "cancelled"
+                and bool(int_recs)
+                and int_recs[0]["status"] == "cancelled",
+                f"mission={tr_int.current_mission()} recs={int_recs}",
+            )
+
+        asyncio.run(_verify_voice_autodrive())
+
 
 async def _ctx_child(tracer: Tracer) -> None:
     tracer.emit("OBS", "child")

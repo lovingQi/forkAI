@@ -85,7 +85,7 @@ async def main() -> int:
         ok2 = ok2 and pose1 != pose0
         r = await say(c, token, "升到150毫米")
         ok3 = r["succeed"] and r["intent"]["name"] == "FORK_LIFT_TO"
-        r = await say(c, token, "从A点到B点")
+        r = await say(c, token, "从p1点到p4点")
         ok4 = r["succeed"] and r["utterance"].startswith("确认执行：")
         r = await say(c, token, "确认")
         ok4 = ok4 and r["succeed"] and r["utterance"].startswith("好的，从")
@@ -103,8 +103,8 @@ async def main() -> int:
 
         # ---- 3. 参数追问 ----
         r1 = await say(c, token, "盲叉取货")
-        r2 = await say(c, token, "A点")
-        r3 = await say(c, token, "B点")
+        r2 = await say(c, token, "p1点")
+        r3 = await say(c, token, "p4点")
         r4 = await say(c, token, "确认")
         ok = (
             r1["utterance"] == "请告诉我起点"
@@ -115,11 +115,16 @@ async def main() -> int:
         check("3.参数追问(盲叉取货)", ok,
               f"{r1['utterance']!r}→{r2['utterance']!r}→{r3['utterance']!r}→{r4['utterance']!r}")
 
-        # ---- 4. 复合指令 ----
-        r = await say(c, token, "升到150毫米然后去A区")
+        # ---- 4. 复合指令（使用地图中存在的 PathPoint p1）+ 不存在点位拦截 ----
+        r = await say(c, token, "升到150毫米然后去p1点")
         names = [i["name"] for i in r.get("intents", [])]
-        check("4.复合指令双意图", r["succeed"] and names == ["FORK_LIFT_TO", "GOTO_GOAL"],
-              f"intents={names} last={r['utterance']!r}")
+        r_miss = await say(c, token, "去不存在的点")
+        check("4.复合指令双意图+缺省点位拦截",
+              r["succeed"] and names == ["FORK_LIFT_TO", "GOTO_GOAL"]
+              and (not r_miss["succeed"]) and r_miss.get("errorCode") == "point_not_found"
+              and r_miss.get("utterance") == "未找到点位",
+              f"intents={names} last={r['utterance']!r} miss={r_miss.get('utterance')!r}/{r_miss.get('errorCode')!r}")
+        await say(c, token, "停止")  # 结束 autodrive 动画，保证后续问答三连处于空闲态
 
         # ---- 5. 问答三连 ----
         r1 = await say(c, token, "速度多少")

@@ -6,7 +6,13 @@ from pathlib import Path
 CORE_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CORE_ROOT))
 
-from app.jarvis.route_nav import autodrive_mission, route_nav_block_reason, route_nav_mission, route_nav_payload  # noqa: E402
+from app.jarvis.route_nav import (  # noqa: E402
+    autodrive_mission,
+    route_nav_block_reason,
+    route_nav_mission,
+    route_nav_payload,
+    voice_task_mission,
+)
 
 
 def check(name: str, got, expect) -> bool:
@@ -91,6 +97,31 @@ def main() -> int:
         },
     )
     ok &= check("empty autodrive mission", autodrive_mission("  "), None)
+    ok &= check(
+        "voice_task_mission follow_back",
+        (voice_task_mission("TASK_FOLLOW_BACK", {"start_name": "p1", "target_name": "p4", "get_pallet": True}) or {}).get("title"),
+        "盲叉取货 p1→p4",
+    )
+    ok &= check(
+        "voice_task_mission charge auto",
+        (voice_task_mission("TASK_CHARGE", {"goal": "auto"}) or {}).get("title"),
+        "前往最近充电桩充电",
+    )
+    ok &= check(
+        "voice_task_mission reset fork",
+        (voice_task_mission("TASK_RESET", {"needforkreset": True}) or {}).get("title"),
+        "任务复位（含货叉复位）",
+    )
+    ok &= check(
+        "voice_task_mission head",
+        (voice_task_mission("TASK_HEAD", {"angle": 90}) or {}).get("title"),
+        "原地旋转 90°",
+    )
+    ok &= check(
+        "voice_task_mission get_pallet",
+        (voice_task_mission("TASK_GET_PALLET", {}) or {}).get("title"),
+        "栈板识别取货",
+    )
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 

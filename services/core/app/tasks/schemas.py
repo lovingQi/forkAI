@@ -78,6 +78,14 @@ TASK_SCHEMAS = {
         },
         "utterance": "task_charge",
     },
+    "TASK_RESET": {
+        "route_cmd": "reset_task",
+        "confirm": False,
+        "params": {
+            "needforkreset": {"type": "bool", "required": False, "default": False},
+        },
+        "utterance": "task_reset",
+    },
 }
 
 
@@ -93,7 +101,11 @@ def summary_for(intent: str, params: dict) -> str:
     if intent == "TASK_GET_PALLET":
         return f"栈板识别取货（叉高{params.get('lift_height', 90)}毫米）"
     if intent == "TASK_CHARGE":
-        return f"前往{params.get('goal')}充电"
+        g = params.get("goal")
+        g_zh = "最近充电桩" if not g or g == "auto" else g
+        return f"前往{g_zh}充电"
+    if intent == "TASK_RESET":
+        return "任务复位并复位货叉" if params.get("needforkreset") else "任务复位"
     return intent
 
 
@@ -104,5 +116,6 @@ def utterance_params_for(intent: str, params: dict) -> dict:
     if intent == "TASK_FOLLOW_BACK":
         return {"start": params.get("start_name"), "goal": params.get("target_name")}
     if intent == "TASK_CHARGE":
-        return {"goal": params.get("goal")}
+        g = params.get("goal")
+        return {"goal": "最近充电桩" if not g or g == "auto" else g}
     return {}

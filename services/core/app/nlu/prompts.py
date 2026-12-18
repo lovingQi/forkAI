@@ -8,12 +8,13 @@ INTENT_NAMES 同时供 router 做映射校验（不在集合内的 LLM 输出丢
 INTENT_NAMES = {
     "MOVE_FWD", "MOVE_BACK", "TURN_LEFT", "TURN_RIGHT",
     "SPEED_UP", "SPEED_DOWN", "SPEED_SET",
-    "STOP", "IDLE", "DOCK", "GOTO_GOAL",
+    "STOP", "IDLE", "GOTO_GOAL",
     "FORK_LIFT_UP", "FORK_LIFT_DOWN", "FORK_LIFT_TO",
+    "FORK_EXTEND_OUT", "FORK_EXTEND_IN", "FORK_EXTEND_TO",
     "QUERY_BATTERY", "QUERY_MODE", "QUERY_POSE",
     "QUERY_FORK_HEIGHT", "QUERY_MOTOR", "QUERY_ALARM",
     "QUERY_SPEED", "QUERY_TASK", "QUERY_ALARM_EXPLAIN", "QUERY_STATUS",
-    "TASK_HEAD", "TASK_FOLLOW_BACK", "TASK_GET_PALLET", "TASK_CHARGE",
+    "TASK_HEAD", "TASK_FOLLOW_BACK", "TASK_GET_PALLET", "TASK_CHARGE", "TASK_RESET",
     "CONFIRM", "CANCEL",
     "FLOW_START", "FLOW_PAUSE", "FLOW_RESUME", "FLOW_CANCEL",
 }
@@ -33,10 +34,12 @@ def system_prompt(max_intents: int) -> str:
 意图名与参数：
 - MOVE_FWD 前进 / MOVE_BACK 后退 / TURN_LEFT 左转 / TURN_RIGHT 右转
 - SPEED_UP 加速 / SPEED_DOWN 减速 / SPEED_SET 设置点动线速度幅度（mm/s），slots: {{"n": 数字，如 500、1000}}
-- STOP 停止 / IDLE 空闲待机 / DOCK 回充充电
+- STOP 停止 / IDLE 空闲待机
 - GOTO_GOAL 仅「去某地/前往某地」且没有起点时使用，slots: {{"goal": "站点名"}}
 - FORK_LIFT_UP 升起货叉 / FORK_LIFT_DOWN 放下货叉
 - FORK_LIFT_TO 货叉调到指定高度，slots: {{"n": 毫米}}（米×1000，厘米×10，默认毫米；2米=2000）
+- FORK_EXTEND_OUT 伸出/前移货叉 / FORK_EXTEND_IN 收回/缩回货叉
+- FORK_EXTEND_TO 货叉伸出或缩回到指定距离，slots: {{"n": 毫米}}（米×1000，厘米×10，默认毫米）
 - QUERY_BATTERY 查电量 / QUERY_MODE 查模式 / QUERY_POSE 查位置
 - QUERY_FORK_HEIGHT 查叉高 / QUERY_MOTOR 查电机 / QUERY_ALARM 查告警
 - QUERY_SPEED 查当前速度 / QUERY_TASK 查当前任务
@@ -44,7 +47,8 @@ def system_prompt(max_intents: int) -> str:
 - QUERY_STATUS 查车况（电量/模式/当前任务/告警的综合状态）
 - TASK_HEAD 原地旋转/调头，slots: {{"angle": 角度数字}}（左/逆时针为正，右/顺时针为负；掉头=180）
 - TASK_FOLLOW_BACK 点到点跟车（从A到B / 从A去B / 盲叉取货），slots: {{"start_name": "起点", "target_name": "终点", "get_pallet": true或false}}
-- TASK_GET_PALLET 相机识别栈板取货 / TASK_CHARGE 去充电桩充电，slots: {{"goal": "充电桩名,可省略"}}
+- TASK_GET_PALLET 相机识别栈板取货 / TASK_CHARGE 回充或去充电桩充电，slots: {{"goal": "充电桩名,可省略"}}
+- TASK_RESET 复位任务/货叉复位，slots: {{"needforkreset": true或false}}（提及货叉/叉尺复位时为 true，纯任务复位可省略）
 - CONFIRM 确认 / CANCEL 取消
 - FLOW_START 执行任务流，slots: {{"name": "流程名"}}
 - FLOW_PAUSE 暂停任务流 / FLOW_RESUME 继续任务流 / FLOW_CANCEL 取消任务流
@@ -86,7 +90,7 @@ def system_prompt(max_intents: int) -> str:
 输出：{{"intents": [{{"intent": "TASK_FOLLOW_BACK", "slots": {{"start_name": "p1", "target_name": "p4"}}}}]}}
 
 输入：先回充再空闲
-输出：{{"intents": [{{"intent": "DOCK", "slots": {{}}}}, {{"intent": "IDLE", "slots": {{}}}}]}}
+输出：{{"intents": [{{"intent": "TASK_CHARGE", "slots": {{}}}}, {{"intent": "IDLE", "slots": {{}}}}]}}
 
 输入：今天天气怎么样
 输出：{{"intents": []}}"""

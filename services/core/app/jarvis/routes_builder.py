@@ -33,10 +33,10 @@ def build_fork_route(pos: int, wait: int, tolerance: int, prefix: str = "voice")
     }
 
 
-def build_fork_extend_route(pos: int, wait: int, tolerance: int) -> dict:
-    """单节点货叉伸缩路线（控制台）。"""
+def build_fork_extend_route(pos: int, wait: int, tolerance: int, prefix: str = "console") -> dict:
+    """单节点货叉伸缩路线。prefix 默认 console，语音调用传 voice。"""
     return {
-        "name": f"console_forkextend_{now_ms()}",
+        "name": f"{prefix}_forkextend_{now_ms()}",
         "content": {"a": {"cmd": "forkextend", "pos": int(pos), "wait": int(wait), "tolerance": int(tolerance)}},
     }
 
@@ -122,6 +122,10 @@ def _build_wait(params: dict) -> dict:
     return {"cmd": "wait", "time": int(params["time"])}
 
 
+def _build_reset_task(params: dict) -> dict:
+    return {"cmd": "reset_task", "needforkreset": bool(params.get("needforkreset", False))}
+
+
 _BUILDERS = {
     "head": _build_head,
     "focklift": _build_focklift,
@@ -130,6 +134,7 @@ _BUILDERS = {
     "charge": _build_charge,
     "auto_drive": _build_auto_drive,
     "wait": _build_wait,
+    "reset_task": _build_reset_task,
 }
 
 

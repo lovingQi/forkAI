@@ -6,6 +6,12 @@
 	"NumLines": 0,
 	"NumPoints": 4873,
 	"Objs": {
+		"Dock": [
+			{
+				"name": "1号充电桩",
+				"pose": "-11696 -624 0"
+			}
+		],
 		"IOSheildArea": [
 			{
 				"io_number_1": "io_21_disable",

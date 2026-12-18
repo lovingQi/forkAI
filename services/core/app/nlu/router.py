@@ -13,7 +13,7 @@ parse_intent(text, llm, cfg) -> list[dict]：
 import re
 import time
 
-from ..jarvis.fork_limits import resolve_fork_lift_limits
+from ..jarvis.fork_limits import resolve_fork_extend_limits, resolve_fork_lift_limits
 from ..jarvis.station_names import resolve_station_name
 from .llm import LLMClient
 from .prompts import INTENT_NAMES
@@ -28,6 +28,7 @@ _NEGATION_RE = re.compile(r"不要|不是|别|不|改成|还是")
 _SLOT_REQUIRED = {
     "TASK_HEAD": {"angle": (int, float)},
     "FORK_LIFT_TO": {"n": (int, float)},
+    "FORK_EXTEND_TO": {"n": (int, float)},
     "SPEED_SET": {"n": (int, float)},
     "GOTO_GOAL": {"goal": str},
     "FLOW_START": {"name": str},
@@ -118,6 +119,13 @@ def sanitize_slots(name: str, slots: dict, cfg: dict | None) -> dict:
             n = n * 1000
         n = int(round(n))
         lo, hi = resolve_fork_lift_limits(cfg)
+        out["n"] = max(lo, min(hi, n))
+    elif name == "FORK_EXTEND_TO":
+        n = out.get("n")
+        if isinstance(n, bool) or not isinstance(n, (int, float)):
+            return out
+        n = int(round(n))
+        lo, hi = resolve_fork_extend_limits(cfg)
         out["n"] = max(lo, min(hi, n))
     elif name == "SPEED_SET":
         n = out.get("n")

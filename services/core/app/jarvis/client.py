@@ -8,7 +8,7 @@ import time
 
 import httpx
 
-from .station_names import extract_path_point_names, extract_path_point_poses
+from .station_names import extract_dock_names, extract_path_point_names, extract_path_point_poses
 
 _MAP_NAMES_TTL_S = 60.0
 
@@ -31,6 +31,8 @@ class JarvisClient:
         )
         self._map_names: list[str] | None = None
         self._map_names_at = 0.0
+        self._dock_names: list[str] | None = None
+        self._dock_names_at = 0.0
         self._map_poses: dict | None = None
         self._map_poses_at = 0.0
         self._map_cache_gen = 0
@@ -93,6 +95,8 @@ class JarvisClient:
         self._map_cache_gen += 1
         self._map_names = None
         self._map_names_at = 0.0
+        self._dock_names = None
+        self._dock_names_at = 0.0
         self._map_poses = None
         self._map_poses_at = 0.0
 
@@ -106,13 +110,36 @@ class JarvisClient:
             return self._map_names
         gen = self._map_cache_gen
         try:
-            names = extract_path_point_names(await self.get_map())
+            raw_map = await self.get_map()
+            names = extract_path_point_names(raw_map)
+            docks = extract_dock_names(raw_map)
             if self._map_cache_gen == gen:
                 self._map_names = names
                 self._map_names_at = time.monotonic()
+                self._dock_names = docks
+                self._dock_names_at = self._map_names_at
             return names
         except Exception:
             return list(self._map_names or [])
+
+    async def dock_names(self) -> list[str]:
+        """缓存地图 Dock（充电桩）名；取图失败时返回上次成功结果或空列表。"""
+        now = time.monotonic()
+        if self._dock_names is not None and (now - self._dock_names_at) < _MAP_NAMES_TTL_S:
+            return self._dock_names
+        gen = self._map_cache_gen
+        try:
+            raw_map = await self.get_map()
+            names = extract_path_point_names(raw_map)
+            docks = extract_dock_names(raw_map)
+            if self._map_cache_gen == gen:
+                self._map_names = names
+                self._map_names_at = time.monotonic()
+                self._dock_names = docks
+                self._dock_names_at = self._map_names_at
+            return docks
+        except Exception:
+            return list(self._dock_names or [])
 
     async def path_point_poses(self) -> dict:
         """缓存地图 PathPoint 坐标 {名称: (x_mm, y_mm, yaw_deg)}；失败时返回上次结果或空字典。"""

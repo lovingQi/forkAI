@@ -17,11 +17,18 @@ MOTION_INTENTS = [
     "SPEED_SET",
 ]
 
-# 货叉升降按"运动级"处理：需要现场锁 + cabin 通道需唤醒武装（与 MOTION 一致）
-FORK_INTENTS = ["FORK_LIFT_UP", "FORK_LIFT_DOWN", "FORK_LIFT_TO"]
+# 货叉升降与伸缩按"运动级"处理：需要现场锁 + cabin 通道需唤醒武装（与 MOTION 一致）
+FORK_INTENTS = [
+    "FORK_LIFT_UP",
+    "FORK_LIFT_DOWN",
+    "FORK_LIFT_TO",
+    "FORK_EXTEND_OUT",
+    "FORK_EXTEND_IN",
+    "FORK_EXTEND_TO",
+]
 
 # TASK_* 全部按运动级：needs_site + cabin 需唤醒
-TASK_INTENTS = ["TASK_HEAD", "TASK_FOLLOW_BACK", "TASK_GET_PALLET", "TASK_CHARGE"]
+TASK_INTENTS = ["TASK_HEAD", "TASK_FOLLOW_BACK", "TASK_GET_PALLET", "TASK_CHARGE", "TASK_RESET"]
 
 
 # ASR 同音误识别纠偏表：piper/真人说出的部分指令词被 14M 小模型稳定识别为同音词
@@ -123,12 +130,19 @@ def _slot_follow_back(m: re.Match) -> dict:
 
 
 def _slot_charge(m: re.Match) -> dict:
-    """TASK_CHARGE：goal = 充电桩名（含"充电桩/充电站"后缀，如 "1号充电桩"）。"""
+    """TASK_CHARGE：goal = 充电桩名（含"充电桩/充电站"后缀，如 "1号充电桩"）；无桩名时返回 {}（默认 auto）。"""
     groups = [g for g in m.groups() if g]
     if len(groups) >= 2:
         return {"goal": groups[0] + groups[1]}
     if groups:
         return {"goal": groups[0]}
+    return {}
+
+
+def _slot_reset(m: re.Match) -> dict:
+    """TASK_RESET：提及货叉/叉尺复位时 needforkreset=True，否则 False。"""
+    if re.search(r"货叉|叉尺", m.string):
+        return {"needforkreset": True}
     return {}
 
 
@@ -166,6 +180,23 @@ RULES = [
     {"name": "MOVE_BACK", "patterns": [r"后退", r"往后", r"向后", r"倒车"]},
     {"name": "TURN_LEFT", "patterns": [r"左转", r"向左", r"往左"]},
     {"name": "TURN_RIGHT", "patterns": [r"右转", r"向右", r"往右"]},
+    # 货叉伸缩须在 FORK_LIFT_* 之前，且 FORK_EXTEND_TO 在 OUT/IN 之前
+    {
+        "name": "FORK_EXTEND_TO",
+        "patterns": [
+            r"(?:货叉|叉尺)?(?:伸出|前移|推出|收回|缩回|后缩)(?:到|至|为)(\d+(?:\.\d+)?)(毫米|mm|厘米|cm|米|m)?",
+            r"(?:叉尺|前移|伸缩)调(?:到|至|为)?(\d+(?:\.\d+)?)(毫米|mm|厘米|cm|米|m)?",
+        ],
+        "slot": _slot_fork_to,
+    },
+    {
+        "name": "FORK_EXTEND_OUT",
+        "patterns": [r"(?:货叉|叉尺)?(?:伸出|前移|推出)(?:货叉|叉尺)?", r"伸叉"],
+    },
+    {
+        "name": "FORK_EXTEND_IN",
+        "patterns": [r"(?:货叉|叉尺)?(?:收回|缩回|后缩)(?:货叉|叉尺)?", r"收叉"],
+    },
     # 货叉意图须在 SPEED_SET 之前：FORK_LIFT_TO 的 "调到150毫米" 会被
     # SPEED_SET 的 /速度(?:调到|设为|到)?(\d{1,3})%?/ 之外规则误吞的风险点在于
     # 裸 "调到210"，因此货叉规则要求带 升/降 字眼、或 "货叉调"、或带长度单位；
@@ -204,15 +235,25 @@ RULES = [
         ],
         "slot": _slot_follow_back,
     },
-    # TASK_CHARGE 必须在 DOCK 之前：带桩名的"去X充电桩充电"含"充电"会被 DOCK 吞；
-    # 无名字的"回充/去充电"仍走 DOCK 不动
+    # 复位任务（含纯任务复位与带货叉复位）
+    {
+        "name": "TASK_RESET",
+        "patterns": [
+            r"(?:任务)?复位(?:并|同时|和|带)?(?:货叉|叉尺)复位",
+            r"(?:货叉|叉尺)复位",
+            r"复位(?:货叉|叉尺)",
+            r"复位任务",
+            r"任务复位",
+        ],
+        "slot": _slot_reset,
+    },
+    # 语音「回充/去充电/充电」统一收口到 TASK_CHARGE（无桩名默认 goal=auto，弃用老 dock）
     {
         "name": "TASK_CHARGE",
-        "patterns": [r"去(.+?)(充电桩|充电站)充电", r"去(.+?)充电"],
+        "patterns": [r"去(.+?)(充电桩|充电站)充电", r"去(.+?)充电", r"回充", r"去充电", r"充电"],
         "slot": _slot_charge,
     },
     {"name": "IDLE", "patterns": [r"空闲", r"待机"]},
-    {"name": "DOCK", "patterns": [r"回充", r"去充电", r"充电"]},
     {
         "name": "GOTO_GOAL",
         "patterns": [r"去(?:往|到)?(.+?)(?:站点|点)?$", r"前往(.+)$"],

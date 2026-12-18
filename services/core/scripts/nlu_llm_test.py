@@ -37,8 +37,8 @@ LLM_CASES = [
 # 升到2米：LLM 应出 n=2000，事后夹紧到 fork.max_pos（默认 210）
 EXPECTED = {
     "升到2米然后去A区": [("FORK_LIFT_TO", {"n": 210}), ("GOTO_GOAL", {"goal": "A区"})],
-    "先回充再空闲": [("DOCK", {}), ("IDLE", {})],
-    "把货叉放下去充电": [("FORK_LIFT_DOWN", {}), ("DOCK", {})],
+    "先回充再空闲": [("TASK_CHARGE", {}), ("IDLE", {})],
+    "把货叉放下去充电": [("FORK_LIFT_DOWN", {}), ("TASK_CHARGE", {})],
     "往左挪一点再前进": [("TURN_LEFT", {}), ("MOVE_FWD", {})],
     "后退不要前进": [("MOVE_BACK", {})],
     "不要前进": [],

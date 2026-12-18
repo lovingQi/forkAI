@@ -13,9 +13,10 @@ import math
 import time
 
 from .faults import explain_current_faults, summarize_alarm_text
-from .jarvis.fork_limits import resolve_fork_lift_limits
-from .jarvis.routes_builder import build_fork_route, build_route
-from .jarvis.station_names import resolve_station_fields, resolve_station_name
+from .jarvis.fork_limits import resolve_fork_extend_limits, resolve_fork_lift_limits
+from .jarvis.route_nav import autodrive_mission, voice_task_mission
+from .jarvis.routes_builder import build_fork_extend_route, build_fork_route, build_route
+from .jarvis.station_names import find_dock_name, find_path_point_name
 from .nlu.rules import FORK_INTENTS, MOTION_INTENTS, TASK_INTENTS
 from .taskflow.engine import FlowBusyError
 from .taskflow.matcher import match_flow_name
@@ -36,11 +37,15 @@ _ALARM_EXPLAIN = {
 _MODE_MAP = {
     "Idle": "空闲",
     "ModeFocklift": "货叉任务",
+    "ModeFockExtend": "货叉伸缩",
+    "ModeResetTask": "任务复位",
     "ModeHead": "原地旋转",
     "ModeFollowBack": "点到点任务",
     "ModeAutoGetPallet": "栈板取货",
     "ModeCharge": "充电",
     "ModeGoto": "前往目标",
+    "ModeAutoDrive": "自动导航",
+    "ModeRouteNav": "自由导航",
     "ModeDrive": "行驶",
 }
 
@@ -147,9 +152,46 @@ class IntentExecutor:
                     # 参数没收齐时说"确认"→ 重问当前参数
                     spec = session["schema"]["params"][session["missing"][0]]
                     return _speak(spec["ask"])
+                pending_param = session["missing"][0]
                 feed = self._dialogue.feed_collect(client_id, ctx.get("text") or intent.get("raw_text") or "")
                 if feed["action"] in ("ask", "reask"):
+                    if (
+                        session.get("intent") == "TASK_FOLLOW_BACK"
+                        and feed["action"] == "ask"
+                        and pending_param in ("start_name", "target_name")
+                    ):
+                        raw_val = str(session["slots"].get(pending_param) or "").strip()
+                        matched = find_path_point_name(raw_val, await self._jarvis.path_point_names())
+                        if not matched:
+                            self._dialogue.cancel(client_id)
+                            self._act(
+                                f"未找到点位 {raw_val}",
+                                {"cmd": "follow_back", "params": {pending_param: raw_val}, "reason": "point_not_found"},
+                                time.perf_counter(),
+                                False,
+                            )
+                            return _fail("point_not_found", "fail_point_not_found")
+                        session["slots"][pending_param] = matched
                     return _speak(feed["prompt"])
+                if session.get("intent") == "TASK_FOLLOW_BACK":
+                    map_names = await self._jarvis.path_point_names()
+                    for k in ("start_name", "target_name"):
+                        raw_val = str(session["slots"].get(k) or "").strip()
+                        matched = find_path_point_name(raw_val, map_names)
+                        if not matched:
+                            self._dialogue.cancel(client_id)
+                            self._act(
+                                f"未找到点位 {raw_val}",
+                                {"cmd": "follow_back", "params": {k: raw_val}, "reason": "point_not_found"},
+                                time.perf_counter(),
+                                False,
+                            )
+                            return _fail("point_not_found", "fail_point_not_found")
+                        session["slots"][k] = matched
+                    session["exec"]["slots"] = dict(session["slots"])
+                    summary = summary_for(session["intent"], session["slots"])
+                    session["summary"] = summary
+                    feed["summary"] = summary
                 return {
                     "ok": True,
                     "utterance_key": "confirm_task",
@@ -193,6 +235,11 @@ class IntentExecutor:
             return await self._handle_flow_ctl("resume")
         if name == "FLOW_CANCEL":
             return await self._handle_flow_ctl("cancel")
+
+        # 兼容历史 DOCK 意图：统一收口到 TASK_CHARGE（cmd="charge"，弃用 /api/control/dock）
+        if name == "DOCK":
+            name = "TASK_CHARGE"
+            intent = {**intent, "name": "TASK_CHARGE", "slots": {}}
 
         needs_site = name in MOTION_INTENTS or name in FORK_INTENTS or name in TASK_INTENTS
         if needs_site:
@@ -284,30 +331,38 @@ class IntentExecutor:
                 raise
             self._act("control idle", {"cmd": "idle", "params": {}}, t0, True)
             return _ok("idle", "move")
-        if name == "DOCK":
-            t0 = time.perf_counter()
-            try:
-                await self._jarvis.control("dock")
-            except Exception:
-                self._act("control dock", {"cmd": "dock", "params": {}}, t0, False)
-                raise
-            self._act("control dock", {"cmd": "dock", "params": {}}, t0, True)
-            return _ok("dock", "move")
         if name == "GOTO_GOAL":
-            goal = str(intent["slots"].get("goal") or "").strip()
-            if not goal:
+            engine = self._flow_engine
+            if engine is not None and engine.is_busy():
+                return _fail("flow_running", "fail_flow_running")
+            raw_goal = str(intent["slots"].get("goal") or "").strip()
+            if not raw_goal:
                 return _fail("goto", "fail_goto")
-            goal = resolve_station_name(goal, await self._jarvis.path_point_names())
+            map_names = await self._jarvis.path_point_names()
+            goal = find_path_point_name(raw_goal, map_names)
+            if not goal:
+                self._act(
+                    f"未找到点位 {raw_goal}",
+                    {"cmd": "autodrive", "params": {"goal_name": raw_goal}, "reason": "point_not_found"},
+                    time.perf_counter(),
+                    False,
+                )
+                return _fail("point_not_found", "fail_point_not_found")
             t0 = time.perf_counter()
             try:
-                res = await self._jarvis.control("goto", {"target": "goal", "goal": goal})
+                res = await self._jarvis.control("autodrive", {"goal_name": goal})
             except Exception:
-                self._act("control goto", {"cmd": "goto", "params": {"goal": goal}}, t0, False)
+                self._act("control autodrive", {"cmd": "autodrive", "params": {"goal_name": goal}}, t0, False)
                 raise
             if res and res.get("succeed") is False:
-                self._act("control goto", {"cmd": "goto", "params": {"goal": goal}}, t0, False)
+                self._act("control autodrive", {"cmd": "autodrive", "params": {"goal_name": goal}}, t0, False)
                 return _fail("goto", "fail_goto")
-            self._act("control goto", {"cmd": "goto", "params": {"goal": goal}}, t0, True)
+            self._act("control autodrive", {"cmd": "autodrive", "params": {"goal_name": goal}}, t0, True)
+            if self._tracer is not None:
+                spec = autodrive_mission(goal)
+                if spec is not None:
+                    route_tid = self._tracer.begin("route", spec["title"], bind=False)
+                    self._tracer.mission_begin(route_tid, spec["source"], spec["title"], spec["steps"])
             return {
                 "ok": True,
                 "utterance_key": "goto",
@@ -353,10 +408,35 @@ class IntentExecutor:
         h = (fork_info or {}).get("fork_height")
         return h if isinstance(h, (int, float)) else None
 
+    def _fork_extend_cfg(self, fork_info: dict | None = None) -> dict:
+        c = self._cfg.get("fork", {}) or {}
+        ext = ((self._cfg.get("console") or {}).get("forkExtend")) or {}
+        info = fork_info if isinstance(fork_info, dict) else getattr(self._jarvis, "last_fork_info", None)
+        lo, hi = resolve_fork_extend_limits(self._cfg, info)
+        return {
+            "min_pos": lo,
+            "max_pos": hi,
+            "wait": int(ext.get("wait", c.get("wait", 20))),
+            "tolerance": int(ext.get("tolerance", 5)),
+            "confirm_threshold": int(c.get("confirm_threshold", 100)),
+        }
+
+    async def _current_fork_extend_dis(self):
+        """读当前叉尺前移距离（mm）；失败返回 None。"""
+        try:
+            state = await self._jarvis.get_state()
+        except Exception:
+            return None
+        fork_info = state.get("fork_info") if isinstance(state, dict) else None
+        d = (fork_info or {}).get("fork_cur_dis")
+        return d if isinstance(d, (int, float)) else None
+
     async def _handle_fork(self, intent: dict, ctx: dict) -> dict:
+        name = intent["name"]
+        if name in ("FORK_EXTEND_OUT", "FORK_EXTEND_IN", "FORK_EXTEND_TO"):
+            return await self._handle_fork_extend(intent, ctx)
         current = await self._current_fork_height()
         cfg = self._fork_cfg()
-        name = intent["name"]
         if name == "FORK_LIFT_UP":
             pos, key, direction = cfg["max_pos"], "fork_up", "升"
         elif name == "FORK_LIFT_DOWN":
@@ -378,6 +458,64 @@ class IntentExecutor:
                 "awaiting": True,
             }
         return await self._exec_fork(pos, key)
+
+    async def _handle_fork_extend(self, intent: dict, ctx: dict) -> dict:
+        current = await self._current_fork_extend_dis()
+        cfg = self._fork_extend_cfg()
+        name = intent["name"]
+        if name == "FORK_EXTEND_OUT":
+            pos, key, direction = cfg["max_pos"], "fork_extend_out", "伸出"
+        elif name == "FORK_EXTEND_IN":
+            pos, key, direction = cfg["min_pos"], "fork_extend_in", "收回"
+        else:  # FORK_EXTEND_TO
+            n = intent["slots"].get("n", cfg["min_pos"])
+            pos = max(cfg["min_pos"], min(cfg["max_pos"], int(n)))
+            key, direction = "fork_extend_to", "调"
+
+        if current is not None and abs(pos - current) > cfg["confirm_threshold"]:
+            self._dialogue.start_fork_extend_confirm(ctx["client_id"], pos, key)
+            return {
+                "ok": True,
+                "utterance_key": "confirm_fork_extend",
+                "utterance_params": {"direction": direction, "n": pos, "current": current},
+                "speak_kind": "move",
+                "speak_style": "ok",
+                "awaiting": True,
+            }
+        return await self._exec_fork_extend(pos, key)
+
+    async def _exec_fork_extend(self, pos: int, key: str) -> dict:
+        cfg = self._fork_extend_cfg()
+        route = build_fork_extend_route(pos, cfg["wait"], cfg["tolerance"], prefix="voice")
+        t0 = time.perf_counter()
+        try:
+            res = await self._jarvis.start_route(route)
+        except Exception as e:
+            self._act(
+                f"start_route forkextend pos={pos}",
+                {"cmd": "forkextend", "params": {"pos": pos}},
+                t0,
+                False,
+            )
+            return _fail_reason(str(e) or "车端不可达")
+        if res and res.get("succeed") is False:
+            self._act(
+                f"start_route forkextend pos={pos}",
+                {"cmd": "forkextend", "params": {"pos": pos}},
+                t0,
+                False,
+            )
+            return _fail_reason("路线下发失败")
+        self._act(
+            f"start_route forkextend pos={pos}",
+            {"cmd": "forkextend", "params": {"pos": pos}},
+            t0,
+            True,
+        )
+        result = _ok(key, "move")
+        if key == "fork_extend_to":
+            result["utterance_params"] = {"n": pos}
+        return result
 
     async def _exec_fork(self, pos: int, key: str) -> dict:
         cfg = self._fork_cfg()
@@ -414,12 +552,63 @@ class IntentExecutor:
 
     # ---- TASK_* 任务（步骤27-30）----
 
+    async def _validate_follow_back_points(self, params: dict) -> tuple[dict | None, dict | None]:
+        """严格校验 follow_back 已提供的 start_name/target_name 是否存在于地图 PathPoint。"""
+        out = dict(params or {})
+        check_keys = [k for k in ("start_name", "target_name") if out.get(k) is not None and str(out.get(k)).strip()]
+        if not check_keys:
+            return out, None
+        map_names = await self._jarvis.path_point_names()
+        for k in check_keys:
+            raw = str(out[k]).strip()
+            matched = find_path_point_name(raw, map_names)
+            if not matched:
+                self._act(
+                    f"未找到点位 {raw}",
+                    {"cmd": "follow_back", "params": {k: raw}, "reason": "point_not_found"},
+                    time.perf_counter(),
+                    False,
+                )
+                return None, _fail("point_not_found", "fail_point_not_found")
+            out[k] = matched
+        return out, None
+
+    async def _validate_charge_dock(self, params: dict) -> tuple[dict | None, dict | None]:
+        """严格校验地图是否存在 Dock（充电桩）；指定桩名时须严格匹配地图 Dock 名。"""
+        out = dict(params or {})
+        goal = str(out.get("goal") or "auto").strip() or "auto"
+        dock_names = await self._jarvis.dock_names()
+        if goal == "auto":
+            if not dock_names:
+                self._act(
+                    "未找到充电桩",
+                    {"cmd": "charge", "params": {"goal": "auto"}, "reason": "dock_not_found"},
+                    time.perf_counter(),
+                    False,
+                )
+                return None, _fail("dock_not_found", "fail_dock_not_found")
+            out["goal"] = "auto"
+            return out, None
+        matched = find_dock_name(goal, dock_names)
+        if not matched:
+            self._act(
+                f"未找到充电桩 {goal}",
+                {"cmd": "charge", "params": {"goal": goal}, "reason": "dock_not_found"},
+                time.perf_counter(),
+                False,
+            )
+            return None, _fail("dock_not_found", "fail_dock_not_found")
+        out["goal"] = matched
+        return out, None
+
     async def _handle_task(self, intent: dict, ctx: dict) -> dict:
         name = intent["name"]
         schema = TASK_SCHEMAS[name]
-        slots = intent.get("slots") or {}
+        slots = dict(intent.get("slots") or {})
         if name == "TASK_FOLLOW_BACK":
-            slots = resolve_station_fields(slots, await self._jarvis.path_point_names())
+            slots, err = await self._validate_follow_back_points(slots)
+            if err is not None:
+                return err
         # 参数装配：用户槽位优先，缺省用 schema 默认
         params = {}
         for pname, spec in schema["params"].items():
@@ -448,19 +637,25 @@ class IntentExecutor:
                 "speak_style": "ok",
                 "awaiting": True,
             }
-        # head/get_pallet/charge：参数齐直接执行（confirm=False 策略，见 schemas 注释）
+        # head/get_pallet/charge/reset：参数齐直接执行（confirm=False 策略，见 schemas 注释）
         return await self._exec_task(name, params)
 
     async def _exec_task(self, intent_name: str, params: dict) -> dict:
         schema = TASK_SCHEMAS[intent_name]
-        if schema.get("route_cmd") == "follow_back":
-            params = resolve_station_fields(params, await self._jarvis.path_point_names())
+        cmd = schema["route_cmd"]
+        if cmd == "follow_back":
+            params, err = await self._validate_follow_back_points(params)
+            if err is not None:
+                return err
+        elif cmd == "charge":
+            params, err = await self._validate_charge_dock(params)
+            if err is not None:
+                return err
         try:
-            route = build_route(schema["route_cmd"], params)
+            route = build_route(cmd, params)
         except ValueError as e:
             return _fail_reason(str(e))
         t0 = time.perf_counter()
-        cmd = schema["route_cmd"]
         try:
             res = await self._jarvis.start_route(route)
         except Exception as e:
@@ -470,12 +665,17 @@ class IntentExecutor:
             self._act(f"start_route {cmd}", {"cmd": cmd, "params": params}, t0, False)
             return _fail_reason("路线下发失败")
         self._act(f"start_route {cmd}", {"cmd": cmd, "params": params}, t0, True)
+        if self._tracer is not None:
+            spec = voice_task_mission(intent_name, params)
+            if spec is not None:
+                route_tid = self._tracer.begin("route", spec["title"], bind=False)
+                self._tracer.mission_begin(route_tid, spec["source"], spec["title"], spec["steps"])
         result = _ok(schema["utterance"], "move")
         result["utterance_params"] = utterance_params_for(intent_name, params)
         return result
 
     async def _dispatch_exec(self, exec_payload: dict, ctx: dict) -> dict:
-        """CONFIRM 后统一执行入口；fork/task 执行时仍要求持有现场锁（运动级约束）。
+        """CONFIRM 后统一执行入口；fork/fork_extend/task 执行时仍要求持有现场锁（运动级约束）。
         flow 启动与 API 一致不要求现场锁（任务流与点动分级）。"""
         if exec_payload["kind"] == "flow":
             try:
@@ -495,6 +695,8 @@ class IntentExecutor:
             return _fail("no_site", "fail_no_site")
         if exec_payload["kind"] == "fork":
             return await self._exec_fork(exec_payload["pos"], exec_payload["key"])
+        if exec_payload["kind"] == "fork_extend":
+            return await self._exec_fork_extend(exec_payload["pos"], exec_payload["key"])
         return await self._exec_task(exec_payload["intent"], exec_payload["slots"])
 
     # ---- 语音触发任务流（步骤48）----

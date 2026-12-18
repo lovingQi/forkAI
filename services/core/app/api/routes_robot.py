@@ -120,6 +120,8 @@ async def control(action: str, request: Request, client_id: str = Depends(auth))
         return JSONResponse(status_code=403, content={"succeed": False, "error": "use_console"})
     if action in ("map", "map_mode"):
         return JSONResponse(status_code=403, content={"succeed": False, "error": "use_hmi_maps"})
+    if action == "dock":
+        return JSONResponse(status_code=410, content={"succeed": False, "error": "deprecated_use_charge"})
     # drive requires site
     if action == "drive":
         if not request.app.state.sessions.has_site(client_id):

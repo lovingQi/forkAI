@@ -108,6 +108,7 @@ class StateObserver:
         route_status = str(cr.get("status") or "").strip() if isinstance(cr, dict) else ""
         faults = extract_faults(state)
         te = faults["task_error"]
+        lr = faults["last_route_result"]
         return {
             "mode": state.get("mode"),
             "raw_status": str(state.get("status") or "").strip(),
@@ -120,6 +121,12 @@ class StateObserver:
             "charing": state.get("charing"),
             "task_err_seq": te.get("seq") if isinstance(te, dict) else None,
             "task_err_sig": (str(te.get("code") or ""), str(te.get("ts") or "")) if isinstance(te, dict) else ("", ""),
+            "route_res_seq": lr.get("seq") if isinstance(lr, dict) else None,
+            "route_res_sig": (
+                (str(lr.get("routes") or ""), str(lr.get("state") or ""), str(lr.get("ts") or ""))
+                if isinstance(lr, dict)
+                else None
+            ),
         }
 
     def _emit(self, cat, msg, status="info", *, data=None, dur_ms=None, trace_id=None) -> None:
@@ -483,6 +490,8 @@ class StateObserver:
                 "seen_running": prev_route not in _IDLE_ROUTES and bool(prev_route),
                 "base_task_err_seq": self._prev.get("task_err_seq"),
                 "base_task_err_sig": self._prev.get("task_err_sig") or ("", ""),
+                "base_route_seq": self._prev.get("route_res_seq"),
+                "base_route_sig": self._prev.get("route_res_sig"),
             }
         cur_route = cur.get("routes")
         mode_l = str(cur.get("mode") or "").strip().lower()
@@ -510,7 +519,24 @@ class StateObserver:
             return
         trace_id = mission.get("traceId")
         st = state if isinstance(state, dict) else {}
-        new_te = self._detect_ext_new_task_error(st, track or {}) if st else None
+        trk = track or {}
+        new_te = self._detect_ext_new_task_error(st, trk) if st else None
+        term_state = None
+        if st:
+            lr = extract_faults(st)["last_route_result"]
+            if isinstance(lr, dict):
+                base_seq = trk.get("base_route_seq")
+                seq = lr.get("seq")
+                is_new = False
+                if base_seq is not None and isinstance(seq, (int, float)):
+                    is_new = seq > base_seq
+                else:
+                    sig = (str(lr.get("routes") or ""), str(lr.get("state") or ""), str(lr.get("ts") or ""))
+                    is_new = sig != trk.get("base_route_sig")
+                if is_new:
+                    s_up = str(lr.get("state") or "").upper()
+                    if s_up in ("SUCCESS", "FAIL", "INTERRUPT"):
+                        term_state = s_up
         ended_ts = now_ms()
         title = str(mission.get("title") or "地图导航")
         step_label = ""
@@ -546,9 +572,23 @@ class StateObserver:
                 "nodeLabel": step_label or title,
                 "occurredAt": ended_ts,
             }
+        elif term_state == "FAIL":
+            final_status = "failed"
+            info = describe_code("FORKAI_ROUTE_FAILED", "车端路线返回 FAIL", source="forkai")
+            failure = {
+                **info,
+                "flowId": f"route:{trace_id}",
+                "flowName": title,
+                "nodeId": "route",
+                "nodeLabel": step_label or title,
+                "occurredAt": ended_ts,
+            }
+        elif term_state == "INTERRUPT":
+            final_status = "cancelled"
         else:
             final_status = "succeeded"
-        tracer.mission_step(trace_id, "route", "done" if final_status == "succeeded" else "failed")
+        step_status = "done" if final_status == "succeeded" else ("failed" if final_status == "failed" else "skipped")
+        tracer.mission_step(trace_id, "route", step_status)
         tracer.mission_status(trace_id, final_status)
         if self._history is not None:
             record = {

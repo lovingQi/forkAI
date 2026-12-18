@@ -347,7 +347,8 @@ const MODE_NAMES = {
   charge: 'ModeCharge', // JModeFltCharge.cpp:17
   forkextend: 'ModeFockExtend',
   auto_drive: 'ModeAutoDrive', // JModeAutoDrive.cpp:8
-  wait: 'Wait' // ext/grm_ext/src/task/JModeWait.cpp:11
+  wait: 'Wait', // ext/grm_ext/src/task/JModeWait.cpp:11
+  reset_task: 'ModeResetTask' // ext/grm_ext/src/task/JModeResetTask.cpp:11
 }
 
 // 真车 route 结束（成功/失败/中止相同）后 SetDefaultRICK：routes="TEMP_DEFAULT"、
@@ -935,6 +936,13 @@ function startTaskSim(name, node) {
   pendingTaskTimer = setTimeout(() => {
     pendingTaskTimer = null
     if (cmd === 'charge' && !fail) state.charing = true
+    if (cmd === 'reset_task' && !fail) {
+      state.taskError = null
+      if (node.needforkreset) {
+        state.fork_height = state.fork_down || 75
+        state.fork_cur_dis = 0
+      }
+    }
     if (fail && node.mock_error_code) {
       setMockTaskError(node.mock_error_code, node.mock_error_detail || '')
     }
@@ -1127,6 +1135,23 @@ function handleControl(action, payload) {
       state.mode = 'ModeGoto'
       state.substatus = `前往${p.goal || p.target || '目标点'}`
       break
+    case 'autodrive': {
+      const goalName = String(p.goal_name || '').trim()
+      const graph = buildPathGraph(mapData)
+      const matched = normalizeMapNodeName(goalName, graph.pts)
+      if (!goalName || !matched) {
+        return { succeed: false, error: 'point_not_found', message: `未找到点位: ${goalName}` }
+      }
+      startFollowBackMove('ActiveMode', {
+        cmd: 'auto_drive',
+        start_name: nearestPathPoint(),
+        target_name: matched,
+        goal_name: matched
+      })
+      state.mode = MODE_NAMES.auto_drive
+      state.substatus = `auto_drive to ${matched}`
+      break
+    }
     case 'scheduler':
     case 'routes': {
       // 内联路线（真车结构）：{name, content:{a:{cmd,...}}}；命名路线 {routes,key,id}
@@ -1136,7 +1161,7 @@ function handleControl(action, payload) {
       const forkNode = nodes.find((n) => n.cmd === 'focklift')
       const extendNode = nodes.find((n) => n.cmd === 'forkextend')
       const taskNode = nodes.find((n) =>
-        ['head', 'follow_back', 'get_pallet', 'charge', 'auto_drive', 'wait'].includes(n.cmd)
+        ['head', 'follow_back', 'get_pallet', 'charge', 'auto_drive', 'wait', 'reset_task'].includes(n.cmd)
       )
       if (forkNode) {
         startForkSim(name, forkNode)

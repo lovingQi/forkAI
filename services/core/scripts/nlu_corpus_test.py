@@ -15,7 +15,13 @@ from pathlib import Path
 CORE_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CORE_ROOT))
 
-from app.jarvis.station_names import extract_path_point_names, resolve_station_name  # noqa: E402
+from app.jarvis.station_names import (  # noqa: E402
+    extract_dock_names,
+    extract_path_point_names,
+    find_dock_name,
+    find_path_point_name,
+    resolve_station_name,
+)
 from app.nlu.router import is_immediate_stop, rule_route, sanitize_slots  # noqa: E402
 from app.nlu.rules import correct_asr, parse_intent_rule  # noqa: E402
 
@@ -49,6 +55,16 @@ CORPUS: list[tuple[str, str, dict | None]] = [
     ("升到15厘米", "FORK_LIFT_TO", {"n": 150}),
     ("升到1.5米", "FORK_LIFT_TO", {"n": 1500}),
     ("货叉调到210", "FORK_LIFT_TO", {"n": 210}),
+    # ---- 货叉伸缩 ----
+    ("伸出货叉", "FORK_EXTEND_OUT", None),
+    ("货叉前移", "FORK_EXTEND_OUT", None),
+    ("叉尺伸出", "FORK_EXTEND_OUT", None),
+    ("收回货叉", "FORK_EXTEND_IN", None),
+    ("货叉收回", "FORK_EXTEND_IN", None),
+    ("叉尺收回", "FORK_EXTEND_IN", None),
+    ("货叉伸出到300毫米", "FORK_EXTEND_TO", {"n": 300}),
+    ("叉尺调到20厘米", "FORK_EXTEND_TO", {"n": 200}),
+    ("货叉缩回到0毫米", "FORK_EXTEND_TO", {"n": 0}),
     # ---- 旋转 ----
     ("原地转90度", "TASK_HEAD", {"angle": 90}),
     ("向左转45度", "TASK_HEAD", {"angle": 45}),
@@ -69,9 +85,13 @@ CORPUS: list[tuple[str, str, dict | None]] = [
     ("识别栈板", "TASK_GET_PALLET", None),
     ("自动取货", "TASK_GET_PALLET", None),
     ("栈板取货", "TASK_GET_PALLET", None),
-    ("去充电", "DOCK", None),
-    ("回充", "DOCK", None),
+    ("去充电", "TASK_CHARGE", None),
+    ("回充", "TASK_CHARGE", None),
     ("去1号充电桩充电", "TASK_CHARGE", {"goal": "1号充电桩"}),
+    ("复位任务", "TASK_RESET", None),
+    ("任务复位", "TASK_RESET", None),
+    ("货叉复位", "TASK_RESET", {"needforkreset": True}),
+    ("任务复位并货叉复位", "TASK_RESET", {"needforkreset": True}),
     ("空闲", "IDLE", None),
     ("待机", "IDLE", None),
     # ---- 问答 ----
@@ -197,7 +217,14 @@ def run() -> int:
             failures.append(msg)
             print(msg)
 
-    payload = {"data": {"Objs": {"PathPoint": [{"name": "p1"}, {"name": "p4"}]}}}
+    payload = {
+        "data": {
+            "Objs": {
+                "PathPoint": [{"name": "p1"}, {"name": "p4"}],
+                "Dock": [{"name": "1号充电桩"}, {"name": "dockA"}],
+            }
+        }
+    }
     extracted = extract_path_point_names(payload)
     ok = extracted == ["p1", "p4"]
     if ok:
@@ -205,6 +232,23 @@ def run() -> int:
     else:
         failed += 1
         msg = f"  ✗ extract_path_point_names 期望 ['p1','p4'] 实际 {extracted!r}"
+        failures.append(msg)
+        print(msg)
+
+    docks = extract_dock_names(payload)
+    ok = (
+        docks == ["1号充电桩", "dockA"]
+        and find_dock_name("1号充电桩", docks) == "1号充电桩"
+        and find_dock_name("docka", docks) == "dockA"
+        and find_dock_name("99号充电桩", docks) is None
+        and find_path_point_name("P1点", extracted) == "p1"
+        and find_path_point_name("A区", extracted) is None
+    )
+    if ok:
+        passed += 1
+    else:
+        failed += 1
+        msg = f"  ✗ dock/pathpoint 严格校验失败 docks={docks!r}"
         failures.append(msg)
         print(msg)
 

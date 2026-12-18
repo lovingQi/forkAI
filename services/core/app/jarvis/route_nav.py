@@ -95,3 +95,51 @@ def autodrive_mission(goal_name: str) -> dict | None:
             }
         ],
     }
+
+
+def voice_task_mission(intent_name: str, params: dict | None = None) -> dict | None:
+    """单条语音长任务对应的 route mission（后台 MISSION + 车载屏全屏执行页 + history 落盘）。"""
+    p = params or {}
+    if intent_name == "TASK_FOLLOW_BACK":
+        start = str(p.get("start_name") or "?").strip()
+        target = str(p.get("target_name") or "?").strip()
+        gp = bool(p.get("get_pallet"))
+        title = f"盲叉取货 {start}→{target}" if gp else f"点到点 {start}→{target}"
+        label = f"盲叉取货 {start} → {target}" if gp else f"点到点行驶 {start} → {target}"
+        call = f"follow_back({start}→{target})"
+    elif intent_name == "TASK_GET_PALLET":
+        title = "栈板识别取货"
+        label = "相机识别栈板并取货"
+        call = "get_pallet()"
+    elif intent_name == "TASK_CHARGE":
+        goal = str(p.get("goal") or "auto").strip()
+        goal_zh = "最近充电桩" if not goal or goal == "auto" else goal
+        title = f"前往{goal_zh}充电"
+        label = f"自动导航前往{goal_zh}充电"
+        call = f"charge(goal={goal or 'auto'})"
+    elif intent_name == "TASK_HEAD":
+        angle = p.get("angle", "?")
+        title = f"原地旋转 {angle}°"
+        label = f"原地旋转 {angle}°"
+        call = f"head(angle={angle})"
+    elif intent_name == "TASK_RESET":
+        fork_reset = bool(p.get("needforkreset"))
+        title = "任务复位（含货叉复位）" if fork_reset else "任务复位"
+        label = "执行任务复位与货叉回零" if fork_reset else "执行任务状态复位"
+        call = f"reset_task(needforkreset={str(fork_reset).lower()})"
+    else:
+        return None
+    return {
+        "source": "route",
+        "title": title,
+        "steps": [
+            {
+                "id": "route",
+                "call": call,
+                "label": label,
+                "status": "running",
+                "inserted": False,
+                "note": None,
+            }
+        ],
+    }

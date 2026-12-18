@@ -103,22 +103,86 @@ def extract_path_point_poses(payload) -> dict:
     return out
 
 
+def extract_dock_names(payload) -> list[str]:
+    """从 Jarvis GET /api/map JSON 取 Dock.name（JModeFltCharge 读取的充电点对象）。"""
+    if not isinstance(payload, dict):
+        return []
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        data = payload
+    objs = data.get("Objs") or data.get("objs")
+    if not isinstance(objs, dict):
+        return []
+    docks = objs.get("Dock") or objs.get("dock") or []
+    if not isinstance(docks, list):
+        return []
+    names: list[str] = []
+    for item in docks:
+        if isinstance(item, dict):
+            n = str(item.get("name") or "").strip()
+            if n and n not in names:
+                names.append(n)
+    return names
+
+
+def _dock_variants(name: str) -> list[str]:
+    raw = str(name or "").strip()
+    if not raw:
+        return []
+    out: list[str] = [raw]
+    for suffix in ("充电桩", "充电站", "站点", "点"):
+        if raw.endswith(suffix) and len(raw) > len(suffix):
+            trimmed = raw[: -len(suffix)].strip()
+            if trimmed and trimmed not in out:
+                out.append(trimmed)
+    return out
+
+
+def find_dock_name(name: str, dock_names: list[str] | None) -> str | None:
+    """严格按地图 Dock 列表匹配口语充电桩名（精确优先，其次忽略大小写与尾部后缀）。未命中返回 None。"""
+    raw = str(name or "").strip()
+    if not raw or not dock_names:
+        return None
+    variants = _dock_variants(raw)
+    exact = {n: n for n in dock_names if n}
+    folded = {n.casefold(): n for n in dock_names if n}
+    for v in variants:
+        if v in exact:
+            return exact[v]
+    for v in variants:
+        hit = folded.get(v.casefold())
+        if hit:
+            return hit
+    return None
+
+
+def find_path_point_name(name: str, map_names: list[str] | None) -> str | None:
+    """严格按地图 PathPoint 列表匹配口语站名（精确优先，其次忽略大小写与尾部「点/站点」）。未命中返回 None。"""
+    raw = str(name or "").strip()
+    if not raw or not map_names:
+        return None
+    variants = _variants(raw)
+    exact = {n: n for n in map_names if n}
+    folded = {n.casefold(): n for n in map_names if n}
+    for v in variants:
+        if v in exact:
+            return exact[v]
+    for v in variants:
+        hit = folded.get(v.casefold())
+        if hit:
+            return hit
+    return None
+
+
 def resolve_station_name(name: str, map_names: list[str] | None = None) -> str:
     """把口语站名收成地图名。匹配失败时返回剥后缀后的启发式结果。"""
     raw = str(name or "").strip()
     if not raw:
         return raw
+    hit = find_path_point_name(raw, map_names)
+    if hit:
+        return hit
     variants = _variants(raw)
-    if map_names:
-        exact = {n: n for n in map_names if n}
-        folded = {n.casefold(): n for n in map_names if n}
-        for v in variants:
-            if v in exact:
-                return exact[v]
-        for v in variants:
-            hit = folded.get(v.casefold())
-            if hit:
-                return hit
     bare = variants[-1] if variants else raw
     if _ASCII_STATION.fullmatch(bare):
         return bare.lower()

@@ -75,6 +75,12 @@ class ParamDialogue:
             "exec": {"kind": "fork", "pos": pos, "key": key},
         })
 
+    def start_fork_extend_confirm(self, client_id: str, pos: int, key: str) -> None:
+        self._put(client_id, {
+            "kind": "fork_extend", "stage": "confirm",
+            "exec": {"kind": "fork_extend", "pos": pos, "key": key},
+        })
+
     def start_flow_confirm(self, client_id: str, flow_id: str, name: str) -> None:
         """任务流启动确认（步骤48）：CONFIRM 后由 executor._dispatch_exec 执行 engine.start。"""
         self._put(client_id, {

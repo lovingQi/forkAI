@@ -14,7 +14,12 @@
 | speed_down | 好的，减速 | 调速 |
 | speed_set | 已调到{n} | 调速（trans 幅度 mm/s） |
 | idle | 好的，空闲 | 任务 |
-| dock | 好的，回充 | 任务 |
+| dock | 好的，回充 | 任务（历史保留，语音已收口至 task_charge） |
+| fork_extend_out | 好的，伸出货叉 | 货叉伸缩 |
+| fork_extend_in | 好的，收回货叉 | 货叉伸缩 |
+| fork_extend_to | 好的，货叉伸缩到{n}毫米 | 货叉伸缩 |
+| confirm_fork_extend | 当前叉尺{current}毫米，确认{direction}到{n}毫米吗 | 货叉伸缩超阈值安全确认 |
+| task_reset | 好的，开始任务复位 | 任务（复位任务） |
 | goto | 好的，前往{goal} | 任务 |
 | query_battery | 电量百分之{n} | 问答 |
 | query_mode | 当前模式{mode} | 问答 |
@@ -30,6 +35,8 @@
 | fail_asr | 失败：识别失败 | 错误 |
 | fail_nlu | 没听清，请再说一次 | NLU/LLM 超时或非 JSON，整句不执行 |
 | fail_goto | 失败：站点无效 | 错误 |
+| fail_point_not_found | 未找到点位 | 错误（地图 PathPoint 不存在） |
+| fail_dock_not_found | 未找到充电桩 | 错误（地图 Dock 不存在） |
 | fail_generic | 失败：{reason} | 错误 |
 
 车载屏可以改任务和任务流相关话术。覆盖保存在 `services/core/data/console/utterance_overrides.json`，本表和 `utterances.zh-CN.json` 的默认文本不变。占位符必须与默认一致。

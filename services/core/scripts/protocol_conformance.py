@@ -131,6 +131,8 @@ def test_h() -> None:
         check("h3. auto_drive 空 goal_name 拒绝", False)
     except ValueError:
         check("h3. auto_drive 空 goal_name 拒绝", True)
+    rt = build_route("reset_task", {"needforkreset": True})
+    check("h3b. reset_task route 结构", rt["content"]["a"] == {"cmd": "reset_task", "needforkreset": True}, str(rt))
 
 
 async def main() -> int:
@@ -212,6 +214,27 @@ async def main() -> int:
             check("g. TCP 录包开始/查询/停止", ok, f"state={state} idle={idle}")
         except Exception as exc:
             check("g. TCP 录包开始/查询/停止", False, str(exc))
+
+        # ---- (h4) /api/control/autodrive 在 mock-jarvis 上进入 ModeAutoDrive + ActiveMode，不存在点位拒绝 ----
+        ad_bad = (await c.post(f"{BASE}/api/control/autodrive", headers=h, json={"goal_name": "no_such_point"})).json()
+        ad_ok = (await c.post(f"{BASE}/api/control/autodrive", headers=h, json={"goal_name": "p1"})).json()
+        await asyncio.sleep(0.25)
+        st_ad = (await c.get(f"{BASE}/api/state", headers=h)).json()
+        await c.post(f"{BASE}/api/control/stop", headers=h, json={})
+        check(
+            "h4. /api/control/autodrive 存在点位进 ModeAutoDrive+ActiveMode，不存在拒绝",
+            ad_bad.get("succeed") is False
+            and ad_ok.get("succeed") is True
+            and st_ad.get("mode") == "ModeAutoDrive"
+            and (st_ad.get("current_routes") or {}).get("routes") == "ActiveMode",
+            f"bad={ad_bad} ok={ad_ok} mode={st_ad.get('mode')} routes={st_ad.get('current_routes')}",
+        )
+        dock_dep = await c.post(f"{BASE}/api/control/dock", headers=h, json={})
+        check(
+            "h5. /api/control/dock 已弃用返回 410",
+            dock_dep.status_code == 410 and dock_dep.json().get("error") == "deprecated_use_charge",
+            f"status={dock_dep.status_code} body={dock_dep.text}",
+        )
 
         # ---- (i) truck_state 透传（HTTP /api/state + WS /ws/low）、优先级与老车端缺省 ----
         try:
