@@ -1,14 +1,18 @@
 <template>
   <div class="hmi-shell">
-    <HmiStatusBar v-if="!taskBusy" />
+    <HmiStatusBar v-if="!showOverlay" />
     <div class="hmi-body">
       <router-view />
       <HmiIdleScreen v-if="showIdle" @wake="wake" />
-      <HmiRunningPanel v-if="taskBusy" />
+      <HmiRunningPanel
+        v-if="showOverlay"
+        :charge-only="chargeOnly"
+        @dismiss-charge="onDismissCharge"
+      />
       <HmiTaskFailureModal />
-      <HmiFaultDrawer v-if="!taskBusy" />
+      <HmiFaultDrawer v-if="!showOverlay" />
       <HmiEstopBanner />
-      <HmiVoiceOverlay v-if="hmi.voiceOpen && !taskBusy" />
+      <HmiVoiceOverlay v-if="hmi.voiceOpen && !showOverlay" />
     </div>
   </div>
 </template>
@@ -20,6 +24,7 @@ import { useConsoleStore } from '@/stores/console'
 import { useSessionStore } from '@/stores/session'
 import { useTraceStore } from '@/stores/trace'
 import { useHmiStore } from '@/hmi/stores/hmi'
+import { useRobotStore } from '@/stores/robot'
 import HmiStatusBar from '@/hmi/components/HmiStatusBar.vue'
 import HmiRunningPanel from '@/hmi/components/HmiRunningPanel.vue'
 import HmiTaskFailureModal from '@/hmi/components/HmiTaskFailureModal.vue'
@@ -34,7 +39,9 @@ import '@/hmi/styles/hmi.css'
 const consoleStore = useConsoleStore()
 const session = useSessionStore()
 const trace = useTraceStore()
+const robot = useRobotStore()
 const hmi = useHmiStore()
+const chargeDismissed = ref(false)
 const { idle } = useIdleTimer()
 useWakeVoice()
 const swallowing = ref(false)
@@ -48,6 +55,19 @@ const missionBusy = computed(
     (trace.mission.status === 'running' || trace.mission.status === 'paused')
 )
 const taskBusy = computed(() => flowBusy.value || missionBusy.value)
+const showOverlay = computed(() => taskBusy.value || (robot.charging && !chargeDismissed.value))
+const chargeOnly = computed(() => showOverlay.value && !taskBusy.value)
+
+watch(
+  () => robot.charging,
+  (on) => {
+    if (!on) chargeDismissed.value = false
+  }
+)
+
+function onDismissCharge() {
+  chargeDismissed.value = true
+}
 
 watch(
   () => consoleStore.isKiosk,
@@ -58,7 +78,7 @@ watch(
   { immediate: true }
 )
 
-watch(taskBusy, (busy) => {
+watch(showOverlay, (busy) => {
   if (busy) {
     hmi.faultDrawerOpen = false
     hmi.voiceOpen = false

@@ -59,7 +59,9 @@
 
         <!-- 充电态能量流环（仅在线时显示） -->
         <g v-if="online && charging" class="charge-zone">
-          <ellipse cx="278" cy="566" rx="260" ry="92" class="charge-ring" />
+          <ellipse cx="278" cy="566" rx="272" ry="98" class="charge-ring r0" />
+          <ellipse cx="278" cy="566" rx="248" ry="86" class="charge-ring r1" />
+          <ellipse cx="278" cy="566" rx="216" ry="70" class="charge-ring r2" />
         </g>
       </svg>
 
@@ -304,10 +306,29 @@ const obstacleCallout = computed(() => (props.obstacleDir ? OBSTACLE_CALLOUTS[pr
 .charge-ring {
   fill: none;
   stroke: var(--hmi-ok);
-  stroke-width: 3.5;
-  stroke-dasharray: 18 12;
-  opacity: 0.78;
-  animation: sensor-blink 2s ease-in-out infinite;
+  stroke-linecap: round;
+}
+.charge-ring.r0 {
+  stroke-width: 2;
+  stroke-dasharray: 12 18;
+  opacity: 0.32;
+  animation: charge-orbit 5.4s linear infinite;
+}
+.charge-ring.r1 {
+  stroke-width: 3.6;
+  stroke-dasharray: 22 14;
+  opacity: 0.82;
+  animation: charge-orbit 3.2s linear infinite reverse;
+}
+.charge-ring.r2 {
+  stroke-width: 2.2;
+  stroke-dasharray: 8 16;
+  opacity: 0.5;
+  animation: charge-orbit 2.2s linear infinite;
+}
+
+@keyframes charge-orbit {
+  to { stroke-dashoffset: -240; }
 }
 
 @keyframes sensor-blink {

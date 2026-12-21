@@ -67,3 +67,29 @@ test('用例15：快速下发与自定义任务', async ({ page, request }) => {
   await page.getByRole('button', { name: '任务记录' }).click()
   await expect(page.getByRole('heading', { name: taskName })).toBeVisible()
 })
+
+test('用例15b：车端充电中切充电展示并可返回首页', async ({ page, request }) => {
+  test.setTimeout(60_000)
+  await releaseEstopViaKiosk(request)
+  await ensureSetupCompleted(request)
+  await page.goto(`/?kiosk=${encodeURIComponent(kioskToken())}`)
+  await expect(page.getByTestId('hmi-home')).toBeVisible({ timeout: 20_000 })
+
+  try {
+    await request.post('http://127.0.0.1:8080/api/debug/state', {
+      data: { charing: true, battery: 74 }
+    })
+    await expect(page.getByTestId('hmi-charging')).toBeVisible({ timeout: 8_000 })
+    await expect(page.getByTestId('hmi-charging')).toContainText('正在充电')
+    await expect(page.getByTestId('hmi-charging')).toContainText('74')
+    await expect(page.getByTestId('hmi-running')).toBeVisible()
+    await page.getByTestId('hmi-charging-home').click()
+    await expect(page.getByTestId('hmi-charging')).toBeHidden()
+    await expect(page.getByTestId('hmi-home')).toBeVisible()
+    await expect(page.getByTestId('hmi-home')).toContainText('充电中')
+  } finally {
+    await request.post('http://127.0.0.1:8080/api/debug/state', {
+      data: { charing: false }
+    })
+  }
+})
