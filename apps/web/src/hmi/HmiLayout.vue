@@ -6,7 +6,6 @@
       <HmiIdleScreen v-if="showIdle" @wake="wake" />
       <HmiRunningPanel
         v-if="showOverlay"
-        :charge-only="chargeOnly"
         @dismiss-charge="onDismissCharge"
       />
       <HmiTaskFailureModal />
@@ -55,8 +54,10 @@ const missionBusy = computed(
     (trace.mission.status === 'running' || trace.mission.status === 'paused')
 )
 const taskBusy = computed(() => flowBusy.value || missionBusy.value)
-const showOverlay = computed(() => taskBusy.value || (robot.charging && !chargeDismissed.value))
-const chargeOnly = computed(() => showOverlay.value && !taskBusy.value)
+// 充电展示可随时回首页：dismiss 后即使充电任务仍在跑也不再盖住首页
+const showOverlay = computed(
+  () => (taskBusy.value && !robot.charging) || (robot.charging && !chargeDismissed.value)
+)
 
 watch(
   () => robot.charging,

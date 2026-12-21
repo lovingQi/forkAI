@@ -506,6 +506,12 @@ class StateObserver:
             self._close_route_mission(state, mission, self._route_track)
             self._route_track = None
             return
+        # 语音 STOP / jarvis ActiveMode(stop) 不会回到 TEMP_DEFAULT，路线名停在 ActiveMode。
+        # 不在此收口则 HMI 会一直盖着「去充电」等执行页。
+        if str(cur_route or "") == "ActiveMode" and mode_l in ("", "idle", "stop", "stopped"):
+            self._close_route_mission(state, mission, self._route_track, interrupt=True)
+            self._route_track = None
+            return
         if cur_route != "TEMP_DEFAULT":
             return
         ended_from_active = prev_route not in _IDLE_ROUTES and bool(prev_route)
@@ -518,7 +524,14 @@ class StateObserver:
         self._close_route_mission(state, mission, self._route_track)
         self._route_track = None
 
-    def _close_route_mission(self, state: dict | None = None, mission: dict | None = None, track: dict | None = None) -> None:
+    def _close_route_mission(
+        self,
+        state: dict | None = None,
+        mission: dict | None = None,
+        track: dict | None = None,
+        *,
+        interrupt: bool = False,
+    ) -> None:
         tracer = self._tracer
         if tracer is None:
             return
@@ -601,7 +614,7 @@ class StateObserver:
                 "nodeLabel": step_label or title,
                 "occurredAt": ended_ts,
             }
-        elif term_state == "INTERRUPT":
+        elif term_state == "INTERRUPT" or (interrupt and term_state not in ("SUCCESS", "FAIL")):
             final_status = "cancelled"
         else:
             final_status = "succeeded"

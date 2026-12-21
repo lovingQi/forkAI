@@ -83,10 +83,35 @@ test('用例15b：车端充电中切充电展示并可返回首页', async ({ pa
     await expect(page.getByTestId('hmi-charging')).toContainText('正在充电')
     await expect(page.getByTestId('hmi-charging')).toContainText('74')
     await expect(page.getByTestId('hmi-running')).toBeVisible()
+    await expect(page.getByTestId('hmi-charging-home')).toBeVisible()
     await page.getByTestId('hmi-charging-home').click()
     await expect(page.getByTestId('hmi-charging')).toBeHidden()
     await expect(page.getByTestId('hmi-home')).toBeVisible()
     await expect(page.getByTestId('hmi-home')).toContainText('充电中')
+
+    // 先结束充电态，再开任务，随后注入 charing，覆盖「充电任务仍在跑」时的返回首页
+    await request.post('http://127.0.0.1:8080/api/debug/state', {
+      data: { charing: false }
+    })
+    await expect(page.getByTestId('hmi-home')).toBeVisible()
+
+    await page.getByRole('button', { name: '快速下发' }).click()
+    await page.getByRole('button', { name: 'p1', exact: true }).click()
+    await page.getByRole('button', { name: '立即执行' }).click()
+    await page.getByRole('button', { name: '确定' }).click()
+    await expect(page.getByTestId('hmi-running')).toBeVisible()
+    await request.post('http://127.0.0.1:8080/api/debug/state', {
+      data: { charing: true, battery: 83 }
+    })
+    await expect(page.getByTestId('hmi-charging')).toBeVisible({ timeout: 8_000 })
+    await expect(page.getByTestId('hmi-charging-home')).toBeVisible()
+    await page.getByTestId('hmi-charging-home').click()
+    await expect(page.getByTestId('hmi-charging')).toBeHidden()
+    await expect(page.getByTestId('hmi-home')).toBeVisible()
+    const token = await page.evaluate(() => sessionStorage.getItem('forkai_pair_token'))
+    await request.post('/api/flow-engine/cancel', {
+      headers: { Authorization: `Bearer ${token}` }
+    })
   } finally {
     await request.post('http://127.0.0.1:8080/api/debug/state', {
       data: { charing: false }

@@ -169,6 +169,23 @@ def test_offline() -> None:
         str(closed["status"]),
     )
 
+    tr_stop = Tracer(_Bus(), 20)
+    obs_stop = StateObserver({}, None, tr_stop)
+    arm(obs_stop, "voice_charge_1", "ModeFltCharge")
+    tr_stop.mission_begin(
+        "chg-stop",
+        "route",
+        "前往最近充电桩充电",
+        [{"id": "route", "call": "charge()", "label": "自动导航前往最近充电桩充电", "status": "running", "inserted": False, "note": None}],
+    )
+    obs_stop._diff(vehicle("ActiveMode", mode="Stop"))
+    stop_closed = tr_stop.current_mission()
+    check(
+        "语音 STOP 后 ActiveMode+Stop 收口充电路线为 cancelled",
+        stop_closed["status"] == "cancelled" and stop_closed["steps"][0]["status"] == "skipped" and stop_closed["endedTs"],
+        str(stop_closed),
+    )
+
     tr_idle = Tracer(_Bus(), 20)
     tr_idle.mission_begin("route-idle", "route", "自由导航", route_steps)
     obs_idle = StateObserver({}, None, tr_idle)

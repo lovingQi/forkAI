@@ -160,6 +160,28 @@ class IntentExecutor:
     def set_bus(self, bus) -> None:
         self._bus = bus
 
+    def _cancel_route_overlay(self, status: str = "cancelled") -> None:
+        """语音 STOP 后立刻收口仍在跑的路线/外部任务，避免 HMI 等 TEMP_DEFAULT。"""
+        if self._tracer is None:
+            return
+        try:
+            mission = self._tracer.current_mission()
+        except Exception:
+            return
+        if not mission or mission.get("status") not in ("running", "paused"):
+            return
+        if mission.get("source") not in ("route", "external"):
+            return
+        tid = mission.get("traceId")
+        if not tid:
+            return
+        for step in mission.get("steps") or []:
+            if step.get("status") in ("running", "paused", "pending"):
+                sid = step.get("id")
+                if sid:
+                    self._tracer.mission_step(tid, sid, "skipped")
+        self._tracer.mission_status(tid, status)
+
     def _act(self, msg: str, data: dict, t0: float, ok: bool) -> None:
         if self._tracer is None:
             return
@@ -292,6 +314,7 @@ class IntentExecutor:
             except Exception:
                 # still acknowledge stop
                 self._act("control stop", {"cmd": "stop", "params": {}}, t0, False)
+            self._cancel_route_overlay("cancelled")
             self._sessions.clear_wake_arm()
             return _ok("stop", "move")
 

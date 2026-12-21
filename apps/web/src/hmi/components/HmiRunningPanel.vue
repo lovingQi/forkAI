@@ -119,7 +119,6 @@
         </div>
         <p class="charge-hint">已对接充电桩，请保持驻车</p>
         <button
-          v-if="chargeOnly"
           type="button"
           class="home-btn"
           data-testid="hmi-charging-home"
@@ -157,12 +156,6 @@ import { OBSTACLE_META, resolveObstacleDir, type ObstacleDir } from '@/utils/tru
 import HmiIcon, { type HmiIconName } from '@/hmi/components/HmiIcon.vue'
 import HmiVehicleStage from '@/hmi/components/HmiVehicleStage.vue'
 
-withDefaults(
-  defineProps<{
-    chargeOnly?: boolean
-  }>(),
-  { chargeOnly: false }
-)
 const emit = defineEmits<{ dismissCharge: [] }>()
 
 const hmi = useHmiStore()
@@ -807,13 +800,13 @@ h1 {
 }
 
 .home-btn {
-  margin-top: 8px;
+  margin-top: 12px;
   min-height: 64px;
   padding: 0 36px;
-  border: 1.5px solid var(--hmi-line-strong);
+  border: 1.5px solid color-mix(in srgb, var(--hmi-ok) 55%, var(--hmi-line-strong));
   border-radius: 18px;
-  background: var(--hmi-surface-2);
-  color: var(--hmi-text);
+  background: color-mix(in srgb, var(--hmi-ok) 16%, var(--hmi-surface-2));
+  color: var(--hmi-ok);
   font-size: 24px;
   font-weight: 800;
   box-shadow: var(--hmi-chamfer), var(--hmi-shadow);

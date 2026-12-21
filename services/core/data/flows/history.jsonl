@@ -90,3 +90,10 @@
 {"flowId": "46dfc03ce956", "flowName": "proto_c", "source": "backend", "startedTs": 1796289981494, "endedTs": 1796289982502, "status": "succeeded", "failedNodeId": null}
 {"flowId": "928aa49eb985", "flowName": "proto_d", "source": "backend", "startedTs": 1796289982515, "endedTs": 1796289985537, "status": "succeeded", "failedNodeId": null}
 {"flowId": "3e37d7eeccba", "flowName": "proto_j_pallet_fail", "source": "backend", "startedTs": 1796289987850, "endedTs": 1796289989862, "status": "failed", "failedNodeId": "n1", "failure": {"code": "ERROR1016", "title": "相机无法识别到栈板", "category": "栈板取放", "severity": "error", "detail": "相机无法识别到栈板", "suggestion": "确认栈板在相机视野内、偏角小于 20°、无杂物遮挡，且栈板宽度配置正确后重试", "source": "task", "ts": "2026-12-03 17:26:29", "flowId": "3e37d7eeccba", "flowName": "proto_j_pallet_fail", "nodeId": "n1", "nodeLabel": "栈板识别取货", "occurredAt": 1796289989862}}
+{"flowId": "hmi-adhoc", "flowName": "前往p1", "source": "hmi", "startedTs": 1797835993937, "endedTs": 1797835995960, "status": "succeeded", "failedNodeId": null}
+{"flowId": "cdf9a96f5772", "flowName": "屏上演示96570", "source": "hmi", "startedTs": 1797835996770, "endedTs": 1797835999744, "status": "cancelled", "failedNodeId": null}
+{"flowId": "hmi-adhoc", "flowName": "前往p1", "source": "hmi", "startedTs": 1797836002453, "endedTs": 1797836004474, "status": "succeeded", "failedNodeId": null}
+{"flowId": "hmi-adhoc", "flowName": "前往p1", "source": "hmi", "startedTs": 1797836026761, "endedTs": 1797836028788, "status": "succeeded", "failedNodeId": null}
+{"flowId": "6318d9bbd926", "flowName": "屏上演示29411", "source": "hmi", "startedTs": 1797836029661, "endedTs": 1797836032650, "status": "cancelled", "failedNodeId": null}
+{"flowId": "hmi-adhoc", "flowName": "前往p1", "source": "hmi", "startedTs": 1797836035394, "endedTs": 1797836037040, "status": "cancelled", "failedNodeId": null}
+{"flowId": "eb9454ce75e7", "flowName": "trace在线检查", "source": "backend", "startedTs": 1797836376685, "endedTs": 1797836378244, "status": "succeeded", "failedNodeId": null}
