@@ -1035,6 +1035,22 @@ def test_offline() -> None:
                 and km.status().get("stopWords") == ["停止", "停下", "停车", "急停"],
                 f"avail={km.available} err={km.status().get('error')} stops={km.status().get('stopWords')}",
             )
+
+            # 13) PTT/cabin 唤醒词剥离残余标点 + 数字同音「你好，95。」匹配，不误伤「95毫米」
+            from app.api.routes_voice import _strip_wake_words  # noqa: E402
+            from app.nlu.rules import match_wake_word  # noqa: E402
+
+            ww = ["你好玖物", "你好，玖物", "玖物玖物", "玖物，玖物"]
+            check(
+                "唤醒词匹配「你好，九物。/你好，95。」并剥净标点，不误伤「95毫米」",
+                match_wake_word("你好，九物。", ww)
+                and match_wake_word("你好，95。", ww)
+                and not match_wake_word("95毫米", ww)
+                and _strip_wake_words("你好，九物。", ww) == ""
+                and _strip_wake_words("你好，95。", ww) == ""
+                and _strip_wake_words("你好，九物，前进。", ww) == "前进",
+                f"s1={_strip_wake_words('你好，九物。', ww)!r} s2={_strip_wake_words('你好，95。', ww)!r} s3={_strip_wake_words('你好，九物，前进。', ww)!r}",
+            )
             fe_msgs = [e["msg"] for e in tr_fe.history(20) if e["cat"] == "TASK"]
             check(
                 "Stop+ActiveMode 播报「当前没有任务/模式停止」且 forkextend 结束日志显示叉尺",

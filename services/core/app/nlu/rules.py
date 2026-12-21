@@ -399,8 +399,8 @@ def parse_intent_rule(raw_text: str) -> dict:
 # 唤醒词同音字等价组：ASR 常把 "玖物玖物" 识别成 "九屋九物/九乌九物" 等同音串，
 # 匹配与剥离都按等价组做字符类模糊匹配（与 TS 版收编 "九物九物" 同一思路，更通用）。
 WAKE_HOMOPHONE_GROUPS = [
-    set("玖九酒久"),
-    set("物屋乌五务舞武"),
+    set("玖九酒久9"),
+    set("物屋乌五务舞武5"),
 ]
 
 

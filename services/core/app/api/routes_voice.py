@@ -46,7 +46,8 @@ _WAKE_STRIP_BASE = wake_word_pattern("玖物，玖物") + "|" + wake_word_patter
 
 def _strip_wake_words(text: str, wake_words: list) -> str:
     patterns = [_WAKE_STRIP_BASE] + [wake_word_pattern(str(w)) for w in wake_words]
-    return re.sub("|".join(patterns), "", text)
+    stripped = re.sub("|".join(patterns), "", text)
+    return re.sub(r"^[\s，,。\.!！？?、；;：:]+|[\s，,。\.!！？?、；;：:]+$", "", stripped)
 
 
 def _wire_intent(intent: dict) -> dict:
@@ -198,7 +199,7 @@ async def run_utterance(
     if channel == "cabin" and match_wake_word(text, cfg["wakeWords"]):
         sessions.arm_wake(client_id)
         wake_ok = True
-        _emit(tracer, "HEAR", "唤醒词：玖物玖物", status="ok", trace_id=trace_id)
+        _emit(tracer, "HEAR", f"唤醒词：{text}", status="ok", trace_id=trace_id)
         wake_text = render("wake_ack")
         spoken = await synthesize(wake_text, "wake", cfg)
         bus.broadcast(
@@ -219,13 +220,14 @@ async def run_utterance(
         stripped = _strip_wake_words(text, cfg["wakeWords"]).strip()
         if not stripped:
             return {"succeed": True, "intent": {"name": "WAKE"}, "utterance": wake_text}
+        text = stripped
     elif match_wake_word(text, cfg["wakeWords"]):
         # ptt 通道唤醒词短路：纯唤醒词只应声，不进 NLU/LLM
         # （否则 0.5B 会把"玖物玖物"硬映射成 QUERY_FORK_HEIGHT 等错误意图）；
         # 混合指令剥离唤醒词后继续解析
         stripped = _strip_wake_words(text, cfg["wakeWords"]).strip()
         if not stripped:
-            _emit(tracer, "HEAR", "唤醒词：玖物玖物", status="ok", trace_id=trace_id)
+            _emit(tracer, "HEAR", f"唤醒词：{text}", status="ok", trace_id=trace_id)
             wake_text = render("wake_ack")
             spoken = await synthesize(wake_text, "wake", cfg)
             bus.broadcast(
