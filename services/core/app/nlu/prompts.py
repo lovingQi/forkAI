@@ -17,6 +17,7 @@ INTENT_NAMES = {
     "QUERY_MAP_POINTS", "QUERY_LOCALIZATION",
     "TASK_HEAD", "TASK_FOLLOW_BACK", "TASK_GET_PALLET", "TASK_CHARGE", "TASK_RESET",
     "CONFIRM", "CANCEL", "ACK_FAILURE",
+    "SITE_UNLOCK", "SITE_LOCK",
     "FLOW_START", "FLOW_PAUSE", "FLOW_RESUME", "FLOW_CANCEL",
 }
 
@@ -54,6 +55,7 @@ def system_prompt(max_intents: int) -> str:
 - TASK_GET_PALLET 相机识别栈板取货，slots 可选含 {{"observe_height": 毫米, "get_pallet_height": 毫米, "post_lift": true或false, "post_lift_height": 毫米, "post_retract": true或false}}（用户未提及的参数一律留空由系统逐项追问） / TASK_CHARGE 回充或去充电桩充电，slots: {{"goal": "充电桩名,可省略"}}
 - TASK_RESET 复位任务/货叉复位，slots: {{"needforkreset": true或false}}（提及货叉/叉尺复位时为 true，纯任务复位可省略）
 - CONFIRM 确认 / CANCEL 取消 / ACK_FAILURE 知道了、确认/清除报错弹窗
+- SITE_UNLOCK 解锁、解锁现场、获取控制权（仅车前语音生效） / SITE_LOCK 锁定、结束现场、释放控制权
 - FLOW_START 执行任务流，slots: {{"name": "流程名"}}
 - FLOW_PAUSE 暂停任务流 / FLOW_RESUME 继续任务流 / FLOW_CANCEL 取消任务流
 

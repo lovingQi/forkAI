@@ -80,6 +80,7 @@ except (TypeError, ValueError):
 tracer = Tracer(bus, _trace_cap)
 bus.add_listener(tracer.on_bus_event)
 executor.set_tracer(tracer)
+executor.set_bus(bus)
 flow_history = FlowHistory()
 flow_engine = FlowEngine(cfg, flow_store, jarvis, bus, tracer=tracer, history=flow_history)
 executor.set_flow_engine(flow_engine)

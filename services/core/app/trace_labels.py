@@ -64,6 +64,8 @@ INTENT_CALLS = {
     "CONFIRM": ("dialog.confirm()", "确认"),
     "CANCEL": ("dialog.cancel()", "取消"),
     "ACK_FAILURE": ("fault.ack()", "确认报错"),
+    "SITE_UNLOCK": ("site.unlock()", "获取控制权"),
+    "SITE_LOCK": ("site.lock()", "释放控制权"),
     "FLOW_START": ('flow.start("{name}")', "执行任务流 {name}"),
     "FLOW_PAUSE": ("flow.pause()", "暂停任务流"),
     "FLOW_RESUME": ("flow.resume()", "继续任务流"),

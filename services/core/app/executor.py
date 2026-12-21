@@ -146,6 +146,7 @@ class IntentExecutor:
         # 任务流存储（main 注入）：FLOW_START 按名查找
         self._flow_store = None
         self._tracer = None
+        self._bus = None
 
     def set_flow_engine(self, engine) -> None:
         self._flow_engine = engine
@@ -155,6 +156,9 @@ class IntentExecutor:
 
     def set_tracer(self, tracer) -> None:
         self._tracer = tracer
+
+    def set_bus(self, bus) -> None:
+        self._bus = bus
 
     def _act(self, msg: str, data: dict, t0: float, ok: bool) -> None:
         if self._tracer is None:
@@ -303,6 +307,10 @@ class IntentExecutor:
             return await self._handle_flow_ctl("cancel")
         if name == "ACK_FAILURE":
             return self._handle_ack_failure()
+        if name == "SITE_UNLOCK":
+            return await self._handle_site_unlock(ctx)
+        if name == "SITE_LOCK":
+            return await self._handle_site_lock(ctx)
 
         # 兼容历史 DOCK 意图：统一收口到 TASK_CHARGE（cmd="charge"，弃用 /api/control/dock）
         if name == "DOCK":
@@ -934,6 +942,84 @@ class IntentExecutor:
         if not ok:
             return _fail("flow_not_running", "flow_not_running")
         return _ok(f"flow_{action}d" if action != "cancel" else "flow_cancelled", "move")
+
+    def _check_cabin_armed(self, ctx: dict):
+        if (
+            ctx["channel"] == "cabin"
+            and not ctx.get("wake_ok")
+            and not self._sessions.is_wake_armed(ctx["client_id"])
+        ):
+            wake_list = self._cfg.get("wakeWords") or []
+            wake_label = str(wake_list[0]) if wake_list else "你好玖物"
+            return {
+                "ok": False,
+                "error_code": "not_armed",
+                "utterance_key": "fail_generic",
+                "utterance_params": {"reason": f"请先说{wake_label}"},
+                "speak_kind": "fail",
+                "speak_style": "fail",
+            }
+        return None
+
+    async def _handle_site_unlock(self, ctx: dict) -> dict:
+        """车前语音解锁：仅车端本机 Kiosk 客户端免现场码直接获取控制权，等同点击车载屏「获取控制权」。"""
+        unarmed = self._check_cabin_armed(ctx)
+        if unarmed is not None:
+            return unarmed
+        cid = ctx["client_id"]
+        is_local = bool(getattr(self._sessions, "is_local", lambda _c: False)(cid))
+        t0 = time.perf_counter()
+        if not is_local:
+            self._act("site unlock denied (not_local)", {"cmd": "site_unlock", "reason": "not_local"}, t0, False)
+            return _fail("not_local", "fail_site_unlock_remote")
+        result = self._sessions.unlock_site(cid, force=True, bypass_code=True)
+        if not result.get("ok"):
+            self._act("site unlock failed", {"cmd": "site_unlock", "error": result.get("error")}, t0, False)
+            return _fail(str(result.get("error") or "site_unlock"), "fail_no_site")
+        sess = result["session"]
+        now = now_ms()
+        remaining_ms = max(0, int(sess["expiresAt"]) - now)
+        if self._bus is not None:
+            self._bus.broadcast(
+                "site_changed",
+                {
+                    "holderClientId": sess["holderClientId"],
+                    "expiresAt": sess["expiresAt"],
+                    "remainingMs": remaining_ms,
+                    "serverNow": now,
+                    "stolen": bool(result.get("stolen")),
+                },
+            )
+        self._act("site unlock local", {"cmd": "site_unlock", "stolen": bool(result.get("stolen"))}, t0, True)
+        return _ok("site_unlock_ok", "move")
+
+    async def _handle_site_lock(self, ctx: dict) -> dict:
+        """语音释放控制权：先停点动再释放现场锁，仅当前持有者或车端本机可释放。"""
+        unarmed = self._check_cabin_armed(ctx)
+        if unarmed is not None:
+            return unarmed
+        cid = ctx["client_id"]
+        has_any = bool(getattr(self._sessions, "has_any_site", lambda: self._sessions.has_site(cid))())
+        if not has_any:
+            return _ok("site_lock_none", "move")
+        is_local = bool(getattr(self._sessions, "is_local", lambda _c: False)(cid))
+        is_holder = bool(self._sessions.has_site(cid))
+        t0 = time.perf_counter()
+        if not (is_holder or is_local):
+            self._act("site lock denied (not_holder)", {"cmd": "site_lock", "reason": "not_holder"}, t0, False)
+            return _fail("not_holder", "fail_site_lock_not_holder")
+        try:
+            await self._watchdog.stop(False)
+        except Exception:
+            pass
+        ok = self._sessions.end_site(cid, force=is_local)
+        if not ok:
+            self._act("site lock denied (not_holder)", {"cmd": "site_lock", "reason": "not_holder"}, t0, False)
+            return _fail("not_holder", "fail_site_lock_not_holder")
+        if self._bus is not None:
+            self._bus.broadcast("site_changed", {"holderClientId": None})
+        self._act("site lock", {"cmd": "site_lock", "force": is_local}, t0, True)
+        return _ok("site_lock_ok", "move")
 
     def _handle_ack_failure(self) -> dict:
         engine = self._flow_engine

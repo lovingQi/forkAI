@@ -32,6 +32,11 @@
 | query_localization_noscore | 当前{mode}定位{status} | 问答（无定位分字段时兜底） |
 | ack_failure_ok | 好的，已确认报错 | 交互（语音关闭任务失败弹窗） |
 | ack_failure_none | 当前没有待确认的报错 | 交互（无待确认报错） |
+| site_unlock_ok | 好的，已获取控制权 | 现场锁（车前本机语音免码获取控制权） |
+| fail_site_unlock_remote | 仅支持在车前语音解锁，远程请用现场码解锁 | 现场锁（拒绝远程端通过语音绕过现场码） |
+| site_lock_ok | 好的，已释放控制权 | 现场锁（语音释放控制权） |
+| site_lock_none | 当前未持有控制权 | 现场锁（当前无人持有控制权） |
+| fail_site_lock_not_holder | 当前控制权在其他终端，无法释放 | 现场锁（非持有者且非本机端无法释放） |
 | query_motor | 电机{state} | 问答 |
 | query_alarm | 告警状态{alarm} | 问答 |
 | query_status | 电量百分之{n}，模式{mode}，{task}，告警{alarm} | 问答 |

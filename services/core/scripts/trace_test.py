@@ -903,6 +903,100 @@ def test_offline() -> None:
                 "charing": False,
                 "fork_info": {"fork_height": 497, "fork_cur_dis": 300},
             })
+
+            # 11) 车前语音解锁 SITE_UNLOCK / 释放 SITE_LOCK（本机免码直接接管 + 广播 site_changed；远程端拒绝解锁）
+            from app.session.manager import SessionManager  # noqa: E402
+
+            sm_cfg = {
+                "vehicleId": "fork-01",
+                "siteSessionTtlMs": 2_700_000,
+                "pairCodeTtlMs": 300_000,
+                "pairTokenTtlMs": 86_400_000,
+                "wakeArmMs": 30_000,
+                "wakeWords": ["你好玖物"],
+            }
+            sm = SessionManager(sm_cfg)
+            kiosk_id = sm.pair_local()["clientId"]
+            pcode = sm.start_pair()["code"]
+            remote_id = sm.confirm_pair(pcode)["clientId"]
+            pcode2 = sm.start_pair()["code"]
+            remote2_id = sm.confirm_pair(pcode2)["clientId"]
+
+            class _WdStub:
+                def __init__(self):
+                    self.stops = 0
+
+                async def stop(self, _e=False):
+                    self.stops += 1
+
+            class _BusRec:
+                def __init__(self):
+                    self.events = []
+
+                def broadcast(self, ev, data):
+                    self.events.append((ev, data))
+
+            wd_st = _WdStub()
+            bus_st = _BusRec()
+            ex_st = IntentExecutor(sm_cfg, sm, _StopActiveJarvis(["p1"]), wd_st)
+            ex_st.set_bus(bus_st)
+
+            # 远程端说解锁：必须拒绝
+            r_rem_u = await ex_st.handle(
+                {"name": "SITE_UNLOCK", "slots": {}, "raw_text": "解锁"},
+                {"client_id": remote_id, "channel": "ptt", "wake_ok": True, "text": "解锁"},
+            )
+            # 车前未唤醒说解锁：必须拒绝
+            r_unarmed_u = await ex_st.handle(
+                {"name": "SITE_UNLOCK", "slots": {}, "raw_text": "解锁"},
+                {"client_id": kiosk_id, "channel": "cabin", "wake_ok": False, "text": "解锁"},
+            )
+            # 远程端先用现场码正常解锁，再由车前本机语音直接接管（无需二次确认）
+            site_code = sm.get_site_public()["code"]
+            sm.unlock_site(remote_id, code=site_code)
+            sm.arm_wake(kiosk_id)
+            r_kiosk_u = await ex_st.handle(
+                {"name": "SITE_UNLOCK", "slots": {}, "raw_text": "解锁"},
+                {"client_id": kiosk_id, "channel": "cabin", "wake_ok": False, "text": "解锁"},
+            )
+            # 非持有者远程端说释放：拒绝
+            r_rem2_l = await ex_st.handle(
+                {"name": "SITE_LOCK", "slots": {}, "raw_text": "释放控制权"},
+                {"client_id": remote2_id, "channel": "ptt", "wake_ok": True, "text": "释放控制权"},
+            )
+            # 车前本机语音释放：先停点动再释放并广播 holderClientId=None
+            r_kiosk_l = await ex_st.handle(
+                {"name": "SITE_LOCK", "slots": {}, "raw_text": "锁定"},
+                {"client_id": kiosk_id, "channel": "cabin", "wake_ok": True, "text": "锁定"},
+            )
+            # 已释放再说释放：播报当前未持有控制权
+            r_kiosk_l2 = await ex_st.handle(
+                {"name": "SITE_LOCK", "slots": {}, "raw_text": "结束现场"},
+                {"client_id": kiosk_id, "channel": "cabin", "wake_ok": True, "text": "结束现场"},
+            )
+            check(
+                "车前本机语音免码解锁/抢占/释放控制权与远程端安全隔离",
+                r_rem_u.get("ok") is False
+                and r_rem_u.get("utterance_key") == "fail_site_unlock_remote"
+                and r_unarmed_u.get("ok") is False
+                and r_unarmed_u.get("error_code") == "not_armed"
+                and r_kiosk_u.get("ok") is True
+                and r_kiosk_u.get("utterance_key") == "site_unlock_ok"
+                and r_rem2_l.get("ok") is False
+                and r_rem2_l.get("utterance_key") == "fail_site_lock_not_holder"
+                and r_kiosk_l.get("ok") is True
+                and r_kiosk_l.get("utterance_key") == "site_lock_ok"
+                and r_kiosk_l2.get("ok") is True
+                and r_kiosk_l2.get("utterance_key") == "site_lock_none"
+                and not sm.has_any_site()
+                and wd_st.stops == 1
+                and len(bus_st.events) == 2
+                and bus_st.events[0][0] == "site_changed"
+                and bus_st.events[0][1]["holderClientId"] == kiosk_id
+                and bus_st.events[0][1]["stolen"] is True
+                and bus_st.events[1] == ("site_changed", {"holderClientId": None}),
+                f"rem_u={r_rem_u} kiosk_u={r_kiosk_u} rem2_l={r_rem2_l} kiosk_l={r_kiosk_l} evs={bus_st.events}",
+            )
             fe_msgs = [e["msg"] for e in tr_fe.history(20) if e["cat"] == "TASK"]
             check(
                 "Stop+ActiveMode 播报「当前没有任务/模式停止」且 forkextend 结束日志显示叉尺",

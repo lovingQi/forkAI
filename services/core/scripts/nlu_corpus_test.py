@@ -152,6 +152,16 @@ CORPUS: list[tuple[str, str, dict | None]] = [
     ("我知道了", "ACK_FAILURE", None),
     ("确认报错", "ACK_FAILURE", None),
     ("清除报错", "ACK_FAILURE", None),
+    # ---- 车前现场锁语音控制 ----
+    ("解锁", "SITE_UNLOCK", None),
+    ("解锁现场", "SITE_UNLOCK", None),
+    ("现场解锁", "SITE_UNLOCK", None),
+    ("获取控制权", "SITE_UNLOCK", None),
+    ("接管控制权", "SITE_UNLOCK", None),
+    ("锁定", "SITE_LOCK", None),
+    ("锁定现场", "SITE_LOCK", None),
+    ("结束现场", "SITE_LOCK", None),
+    ("释放控制权", "SITE_LOCK", None),
     # ---- 纠偏表覆盖（ASR 误识别 → 纠偏后命中）----
     ("掂量多少", "QUERY_BATTERY", None),       # 掂量→电量
     ("前经", "MOVE_FWD", None),                # 前经→前进
