@@ -181,7 +181,13 @@ def _mission(tracer, name, *args, **kwargs) -> None:
 
 
 async def run_utterance(
-    request: Request, client_id: str, channel: str, text: str, trace_id: str | None = None
+    request: Request,
+    client_id: str,
+    channel: str,
+    text: str,
+    trace_id: str | None = None,
+    *,
+    force_rule: bool = False,
 ) -> dict:
     cfg = request.app.state.cfg
     sessions = request.app.state.sessions
@@ -260,10 +266,15 @@ async def run_utterance(
             data={"metric": {"kind": "llm", "model": model, "where": "cloud", "ok": False}},
         )
 
+    # 离线 KWS 快捷指令：直接走本地规则（0ms，不走云端 LLM）
+    dlg_session = executor._dialogue.current(client_id)
+    if force_rule:
+        hit = parse_intent_rule(corrected)
+        intent_list = [hit] if hit.get("name") != "UNKNOWN" else []
+        nlu_meta = {"source": "rule", "dur_ms": 0}
     # 多轮追问/确认挂起期：追问续答与确认/取消/停止直达本地规则，不走云端 LLM
     # （避免关规则快路径时 LLM 对「95」「要」「不要」「p1点」返回空数组 [] 导致续答被吞，同时消除每轮等待延迟）
-    dlg_session = executor._dialogue.current(client_id)
-    if dlg_session is not None and dlg_session.get("stage") == "collect":
+    elif dlg_session is not None and dlg_session.get("stage") == "collect":
         hit = parse_intent_rule(corrected)
         if hit.get("name") in ("STOP", "CANCEL", "FLOW_CANCEL", "CONFIRM"):
             intent_list = [hit]
@@ -907,7 +918,7 @@ async def ws_wake(ws: WebSocket):
     vad = AdaptiveSpeechVad(
         sample_rate=sr,
         timeout_s=float(kws_cfg.get("continuous_timeout_s", 15)),
-        silence_end_s=float(kws_cfg.get("silence_end_s", 1.2)),
+        silence_end_s=float(kws_cfg.get("silence_end_s", 0.8)),
         max_utterance_s=float(kws_cfg.get("max_utterance_s", 12.0)),
         min_speech_rms=float(kws_cfg.get("min_speech_rms", 350.0)),
     )
@@ -919,6 +930,7 @@ async def ws_wake(ws: WebSocket):
     )
 
     kws_ver, spotter, kws_stream = kws.create_stream()
+    cmd_ver, cmd_spotter, cmd_stream = kws.create_command_stream()
     state = "standby"  # standby | wait_tts | listening | recognizing
     next_after_tts = "listening"
     wait_tts_deadline = 0.0
@@ -927,9 +939,17 @@ async def ws_wake(ws: WebSocket):
     empty_streak = 0
 
     def _ensure_kws_stream() -> None:
-        nonlocal kws_ver, spotter, kws_stream
+        nonlocal kws_ver, spotter, kws_stream, cmd_ver, cmd_spotter, cmd_stream
         if kws.version != kws_ver or kws_stream is None:
             kws_ver, spotter, kws_stream = kws.create_stream()
+        if kws.version != cmd_ver:
+            cmd_ver, cmd_spotter, cmd_stream = kws.create_command_stream()
+
+    def _reset_kws_streams() -> None:
+        if spotter is not None and kws_stream is not None:
+            spotter.reset_stream(kws_stream)
+        if cmd_spotter is not None and cmd_stream is not None:
+            cmd_spotter.reset_stream(cmd_stream)
 
     def _arm_for_dialog(timeout_s: int) -> None:
         sessions.arm_wake(client_id)
@@ -943,8 +963,7 @@ async def ws_wake(ws: WebSocket):
         _, cont_s = _wake_settings()
         timeout_s = cont_s if cont_s > 0 else 10
         vad.reset(timeout_s=float(timeout_s))
-        if spotter is not None and kws_stream is not None:
-            spotter.reset_stream(kws_stream)
+        _reset_kws_streams()
         _arm_for_dialog(timeout_s)
         state = "listening"
         payload: dict = {"type": "wake_state", "state": "listening", "timeoutMs": timeout_s * 1000}
@@ -958,13 +977,12 @@ async def ws_wake(ws: WebSocket):
         empty_streak = 0
         vad.reset()
         silence_gate.reset()
-        if spotter is not None and kws_stream is not None:
-            spotter.reset_stream(kws_stream)
+        _reset_kws_streams()
         tr = _tracer_of(ws)
         tid = tr.begin("utterance", f"离线急停：{hit}") if tr is not None else None
         _emit(tr, "HEAR", f"离线急停词（免唤醒）：{hit}", status="warn", trace_id=tid)
         bus.broadcast("asr_final", {"clientId": client_id, "channel": "cabin", "text": hit})
-        out = await run_utterance(ws, client_id, "cabin", hit, tid)
+        out = await run_utterance(ws, client_id, "cabin", hit, tid, force_rule=True)
         await _ws_send_json(
             ws,
             {
@@ -979,13 +997,44 @@ async def ws_wake(ws: WebSocket):
         next_after_tts = "standby"
         wait_tts_deadline = time.monotonic() + 8.0
 
+    async def _trigger_offline_quick_command(hit: str, cont_s: int) -> None:
+        """聆听态离线 KWS 命中快捷短指令（只读查询/交互/流程控）：跳过静音与云端 ASR 本地直达。"""
+        nonlocal state, next_after_tts, wait_tts_deadline, empty_streak
+        empty_streak = 0
+        vad.reset()
+        silence_gate.reset()
+        _reset_kws_streams()
+        tr = _tracer_of(ws)
+        tid = tr.begin("utterance", f"离线快捷指令：{hit}") if tr is not None else None
+        _emit(tr, "HEAR", f"离线快捷指令：{hit}", status="ok", trace_id=tid)
+        bus.broadcast("asr_final", {"clientId": client_id, "channel": "cabin", "text": hit})
+        _arm_for_dialog(cont_s if cont_s > 0 else 10)
+        out = await run_utterance(ws, client_id, "cabin", hit, tid, force_rule=True)
+        await _ws_send_json(
+            ws,
+            {
+                "type": "wake_result",
+                "text": hit,
+                "utterance": str(out.get("utterance") or ""),
+                "succeed": bool(out.get("succeed", True)),
+                "offlineQuick": True,
+            },
+        )
+        next_after_tts = "listening" if cont_s > 0 else "standby"
+        if out.get("utterance"):
+            state = "wait_tts"
+            wait_tts_deadline = time.monotonic() + 12.0
+        elif next_after_tts == "listening":
+            await _enter_listening()
+        else:
+            await _enter_standby("done")
+
     async def _enter_standby(reason: str = "") -> None:
         nonlocal state, empty_streak
         empty_streak = 0
         vad.reset()
         silence_gate.reset()
-        if spotter is not None and kws_stream is not None:
-            spotter.reset_stream(kws_stream)
+        _reset_kws_streams()
         state = "standby"
         payload: dict = {"type": "wake_state", "state": "standby"}
         if reason:
@@ -1014,8 +1063,7 @@ async def ws_wake(ws: WebSocket):
                     paused = True
                     vad.reset()
                     silence_gate.reset()
-                    if spotter is not None and kws_stream is not None:
-                        spotter.reset_stream(kws_stream)
+                    _reset_kws_streams()
                 elif kind == "resume":
                     paused = False
                     silence_gate.reset()
@@ -1026,8 +1074,7 @@ async def ws_wake(ws: WebSocket):
                     tts_speaking = bool(ev.get("speaking"))
                     if not tts_speaking:
                         silence_gate.reset()
-                        if spotter is not None and kws_stream is not None:
-                            spotter.reset_stream(kws_stream)
+                        _reset_kws_streams()
                 elif kind == "tts_done":
                     tts_speaking = False
                     if state == "wait_tts":
@@ -1098,12 +1145,20 @@ async def ws_wake(ws: WebSocket):
                 continue
 
             if state == "listening":
-                # 聆听态并行跑离线急停词检测：命中立刻停，不等 1.2s 静音与云端 ASR
+                # 聆听态并行跑离线急停词检测（最高优先）：命中立刻停，不等静音与云端 ASR
                 _ensure_kws_stream()
                 stop_hit = await asyncio.to_thread(kws.feed, spotter, kws_stream, data_bytes, sr)
                 if stop_hit and kws.is_stop_keyword(stop_hit):
                     await _trigger_offline_stop(stop_hit)
                     continue
+                # 聆听态离线快捷指令（仅无挂起追问/确认时启用，仅含只读查询与交互/流程控制，零运动风险）
+                if cmd_spotter is not None and cmd_stream is not None:
+                    executor = ws.app.state.executor
+                    if executor._dialogue.current(client_id) is None:
+                        cmd_hit = await asyncio.to_thread(kws.feed, cmd_spotter, cmd_stream, data_bytes, sr)
+                        if cmd_hit:
+                            await _trigger_offline_quick_command(cmd_hit, cont_s)
+                            continue
                 vad_ev, pcm = vad.feed(data_bytes)
                 if vad_ev == "speech_start":
                     await _ws_send_json(ws, {"type": "wake_vad", "speaking": True})

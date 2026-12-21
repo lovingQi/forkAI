@@ -92,7 +92,7 @@ kws:
   num_threads: 1
   keywords_score: 1.5
   keywords_threshold: 0.25
-  # 免唤醒本地离线急停词（待命/聆听态均直达 STOP，不经 1.2s 静音与云端 ASR；不替代物理急停）
+  # 免唤醒本地离线急停词（待命/聆听态均直达 STOP，不经句尾静音与云端 ASR；不替代物理急停）
   stop_words:
     - 停止
     - 停下
@@ -100,12 +100,34 @@ kws:
     - 急停
   stop_score: 1.2
   stop_threshold: 0.35
+  # 仅聆听态（已唤醒 15s 内）生效的本地离线快捷指令：仅含只读查询与明确交互/流程控制，零主动移动风险
+  quick_commands:
+    - 电量多少
+    - 叉高多少
+    - 叉尺多少
+    - 车况怎么样
+    - 当前任务
+    - 有哪些点位
+    - 定位怎么样
+    - 为什么停
+    - 解锁现场
+    - 获取控制权
+    - 释放控制权
+    - 结束现场
+    - 知道了
+    - 清除报错
+    - 确认报错
+    - 暂停任务
+    - 继续任务
+    - 取消任务
+  quick_score: 1.5
+  quick_threshold: 0.30
   # 待命静音门控：连续静音超过 gate_hangover_s 后暂停喂入 KWS，有声瞬间连同前导缓冲恢复；设 0 关闭门控
   gate_rms: 120
   gate_hangover_s: 1.5
   gate_preroll_s: 0.4
   continuous_timeout_s: 15
-  silence_end_s: 1.2
+  silence_end_s: 0.8
   max_utterance_s: 12.0
   min_speech_rms: 350
 # 车载常听已停用（CabinListener 不再启动）

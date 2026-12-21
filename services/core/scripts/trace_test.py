@@ -1025,15 +1025,19 @@ def test_offline() -> None:
                 Path(tmpdir),
             )
             check(
-                "离线 KWS 生成独立阈值急停词并正确区分唤醒词与急停词",
+                "离线 KWS 生成独立阈值急停词与聆听态快捷指令并正确隔离",
                 ":1.2 #0.35 @停下" in kw_txt
                 and "@你好玖物" in kw_txt
                 and km.available is True
                 and km.is_stop_keyword("停下") is True
                 and km.is_stop_keyword("急停") is True
                 and km.is_stop_keyword("你好玖物") is False
-                and km.status().get("stopWords") == ["停止", "停下", "停车", "急停"],
-                f"avail={km.available} err={km.status().get('error')} stops={km.status().get('stopWords')}",
+                and km.is_stop_keyword("电量多少") is False
+                and km.status().get("stopWords") == ["停止", "停下", "停车", "急停"]
+                and "电量多少" in (km.status().get("quickCommands") or [])
+                and "解锁现场" in (km.status().get("quickCommands") or [])
+                and km.create_command_stream()[2] is not None,
+                f"avail={km.available} err={km.status().get('error')} stops={km.status().get('stopWords')} qlen={len(km.status().get('quickCommands') or [])}",
             )
 
             # 13) PTT/cabin 唤醒词剥离残余标点 + 数字同音「你好，95。」匹配，不误伤「95毫米」

@@ -35,6 +35,28 @@ DEFAULT_WAKE_CONTINUOUS_S = 15
 DEFAULT_STOP_WORDS: tuple[str, ...] = ("停止", "停下", "停车", "急停")
 DEFAULT_STOP_SCORE = 1.2
 DEFAULT_STOP_THRESHOLD = 0.35
+DEFAULT_QUICK_COMMANDS: tuple[str, ...] = (
+    "电量多少",
+    "叉高多少",
+    "叉尺多少",
+    "车况怎么样",
+    "当前任务",
+    "有哪些点位",
+    "定位怎么样",
+    "为什么停",
+    "解锁现场",
+    "获取控制权",
+    "释放控制权",
+    "结束现场",
+    "知道了",
+    "清除报错",
+    "确认报错",
+    "暂停任务",
+    "继续任务",
+    "取消任务",
+)
+DEFAULT_QUICK_SCORE = 1.5
+DEFAULT_QUICK_THRESHOLD = 0.30
 
 
 def sanitize_wake_word(raw: str) -> str:
@@ -133,6 +155,36 @@ def build_keywords_file_content(
     return "\n".join(lines) + "\n"
 
 
+def build_command_keywords_content(
+    commands: list[str] | tuple[str, ...],
+    valid_tokens: set[str] | None = None,
+    score: float | None = None,
+    threshold: float | None = None,
+) -> tuple[str, list[str]]:
+    """生成聆听态独立快捷指令 keywords.txt 内容，返回 (文件内容, 有效词列表)。"""
+    lines: list[str] = []
+    accepted: list[str] = []
+    seen: set[str] = set()
+    suffix_parts: list[str] = []
+    if score is not None:
+        suffix_parts.append(f":{float(score):g}")
+    if threshold is not None:
+        suffix_parts.append(f"#{float(threshold):g}")
+    suffix = (" " + " ".join(suffix_parts)) if suffix_parts else ""
+    for raw in list(commands or []):
+        cleaned = sanitize_wake_word(raw)
+        if not cleaned or cleaned in seen:
+            continue
+        try:
+            toks = zh_phrase_to_kws_tokens(cleaned, valid_tokens)
+        except Exception:
+            continue
+        seen.add(cleaned)
+        accepted.append(cleaned)
+        lines.append(f"{' '.join(toks)}{suffix} @{cleaned}")
+    return ("\n".join(lines) + "\n" if lines else ""), accepted
+
+
 def _find_model_files(model_dir: Path) -> dict[str, Path] | None:
     if not model_dir.is_dir():
         return None
@@ -170,6 +222,7 @@ class KwsManager:
         self._data_root = data_root
         self._lock = threading.RLock()
         self._spotter: Any = None
+        self._cmd_spotter: Any = None
         self._version = 0
         self._available = False
         self._error = ""
@@ -186,6 +239,7 @@ class KwsManager:
         self._model_dir = model_dir
         self._num_threads = int(kws_cfg.get("num_threads", 1))
         self._keywords_file = data_root / "kws_keywords.txt"
+        self._cmd_keywords_file = data_root / "kws_quick_commands.txt"
         raw_stops = kws_cfg.get("stop_words", DEFAULT_STOP_WORDS)
         self._stop_words: list[str] = [
             sanitize_wake_word(w) for w in (raw_stops or []) if sanitize_wake_word(w)
@@ -193,6 +247,13 @@ class KwsManager:
         self._stop_score = float(kws_cfg.get("stop_score", DEFAULT_STOP_SCORE))
         self._stop_threshold = float(kws_cfg.get("stop_threshold", DEFAULT_STOP_THRESHOLD))
         self._active_stop_words: set[str] = set()
+        raw_quick = kws_cfg.get("quick_commands", DEFAULT_QUICK_COMMANDS)
+        self._quick_commands: list[str] = [
+            sanitize_wake_word(w) for w in (raw_quick or []) if sanitize_wake_word(w)
+        ]
+        self._quick_score = float(kws_cfg.get("quick_score", DEFAULT_QUICK_SCORE))
+        self._quick_threshold = float(kws_cfg.get("quick_threshold", DEFAULT_QUICK_THRESHOLD))
+        self._active_quick_commands: list[str] = []
 
         self._init_files()
         pub = hmi_store.get_public()
@@ -277,12 +338,42 @@ class KwsManager:
                 )
                 self._spotter = spotter
                 self._active_stop_words = set(active_stops)
+
+                # 第二套独立 Spotter：仅在已唤醒聆听态运行，隔离待命态零额外 CPU/误触
+                exclude = {cleaned, *active_stops}
+                quick_candidates = [w for w in self._quick_commands if w not in exclude]
+                cmd_content, accepted_quick = build_command_keywords_content(
+                    quick_candidates,
+                    self._valid_tokens,
+                    score=self._quick_score,
+                    threshold=self._quick_threshold,
+                )
+                if cmd_content and accepted_quick:
+                    tmp_cmd = self._cmd_keywords_file.with_suffix(".txt.tmp")
+                    tmp_cmd.write_text(cmd_content, encoding="utf-8")
+                    os.replace(tmp_cmd, self._cmd_keywords_file)
+                    self._cmd_spotter = sherpa_onnx.KeywordSpotter(
+                        tokens=str(self._files["tokens"]),
+                        encoder=str(self._files["encoder"]),
+                        decoder=str(self._files["decoder"]),
+                        joiner=str(self._files["joiner"]),
+                        num_threads=self._num_threads,
+                        keywords_file=str(self._cmd_keywords_file),
+                        keywords_score=self._quick_score,
+                        keywords_threshold=self._quick_threshold,
+                    )
+                    self._active_quick_commands = accepted_quick
+                else:
+                    self._cmd_spotter = None
+                    self._active_quick_commands = []
+
                 self._version += 1
                 self._available = True
                 self._error = ""
                 print(
                     f"[forkai-core] KWS 已就绪 wakeWord='{cleaned}' sensitivity={sens} "
-                    f"(score={score}, threshold={threshold}) stopWords={active_stops}",
+                    f"(score={score}, threshold={threshold}) stopWords={active_stops} "
+                    f"quickCommands={len(self._active_quick_commands)}",
                     flush=True,
                 )
                 return True
@@ -312,6 +403,7 @@ class KwsManager:
             "enabled": bool(pub.get("wakeEnabled", True)),
             "wakeWord": str(pub.get("wakeWord") or self._wake_word),
             "stopWords": [w for w in self._stop_words if w in self._active_stop_words],
+            "quickCommands": list(self._active_quick_commands),
             "sensitivity": str(pub.get("wakeSensitivity") or self._sensitivity),
             "continuousSeconds": int(pub.get("wakeContinuousSeconds", DEFAULT_WAKE_CONTINUOUS_S)),
             "modelDir": str(self._model_dir),
@@ -322,6 +414,12 @@ class KwsManager:
             if not self._available or self._spotter is None:
                 return 0, None, None
             return self._version, self._spotter, self._spotter.create_stream()
+
+    def create_command_stream(self) -> tuple[int, Any, Any]:
+        with self._lock:
+            if not self._available or self._cmd_spotter is None:
+                return 0, None, None
+            return self._version, self._cmd_spotter, self._cmd_spotter.create_stream()
 
     def feed(self, spotter: Any, stream: Any, pcm16: bytes, sample_rate: int = 16000) -> str:
         """喂入 PCM16 字节块，命中则返回唤醒词文本，否则返回空串。"""
