@@ -92,6 +92,14 @@ kws:
   num_threads: 1
   keywords_score: 1.5
   keywords_threshold: 0.25
+  # 免唤醒本地离线急停词（待命/聆听态均直达 STOP，不经 1.2s 静音与云端 ASR；不替代物理急停）
+  stop_words:
+    - 停止
+    - 停下
+    - 停车
+    - 急停
+  stop_score: 1.2
+  stop_threshold: 0.35
   # 待命静音门控：连续静音超过 gate_hangover_s 后暂停喂入 KWS，有声瞬间连同前导缓冲恢复；设 0 关闭门控
   gate_rms: 120
   gate_hangover_s: 1.5

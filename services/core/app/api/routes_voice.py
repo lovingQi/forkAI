@@ -941,12 +941,41 @@ async def ws_wake(ws: WebSocket):
         _, cont_s = _wake_settings()
         timeout_s = cont_s if cont_s > 0 else 10
         vad.reset(timeout_s=float(timeout_s))
+        if spotter is not None and kws_stream is not None:
+            spotter.reset_stream(kws_stream)
         _arm_for_dialog(timeout_s)
         state = "listening"
         payload: dict = {"type": "wake_state", "state": "listening", "timeoutMs": timeout_s * 1000}
         if hint:
             payload["hint"] = hint
         await _ws_send_json(ws, payload)
+
+    async def _trigger_offline_stop(hit: str) -> None:
+        """离线 KWS 命中免唤醒急停词：跳过句尾静音与云端 ASR，本地立即触发 STOP。"""
+        nonlocal state, next_after_tts, wait_tts_deadline, empty_streak
+        empty_streak = 0
+        vad.reset()
+        silence_gate.reset()
+        if spotter is not None and kws_stream is not None:
+            spotter.reset_stream(kws_stream)
+        tr = _tracer_of(ws)
+        tid = tr.begin("utterance", f"离线急停：{hit}") if tr is not None else None
+        _emit(tr, "HEAR", f"离线急停词（免唤醒）：{hit}", status="warn", trace_id=tid)
+        bus.broadcast("asr_final", {"clientId": client_id, "channel": "cabin", "text": hit})
+        out = await run_utterance(ws, client_id, "cabin", hit, tid)
+        await _ws_send_json(
+            ws,
+            {
+                "type": "wake_result",
+                "text": hit,
+                "utterance": str(out.get("utterance") or ""),
+                "succeed": bool(out.get("succeed", True)),
+                "offlineStop": True,
+            },
+        )
+        state = "wait_tts"
+        next_after_tts = "standby"
+        wait_tts_deadline = time.monotonic() + 8.0
 
     async def _enter_standby(reason: str = "") -> None:
         nonlocal state, empty_streak
@@ -1037,6 +1066,9 @@ async def ws_wake(ws: WebSocket):
                     continue
                 hit = await asyncio.to_thread(kws.feed, spotter, kws_stream, feed_pcm, sr)
                 if hit:
+                    if kws.is_stop_keyword(hit):
+                        await _trigger_offline_stop(hit)
+                        continue
                     silence_gate.reset()
                     _arm_for_dialog(cont_s if cont_s > 0 else 10)
                     wake_text = render("wake_ack")
@@ -1064,6 +1096,12 @@ async def ws_wake(ws: WebSocket):
                 continue
 
             if state == "listening":
+                # 聆听态并行跑离线急停词检测：命中立刻停，不等 1.2s 静音与云端 ASR
+                _ensure_kws_stream()
+                stop_hit = await asyncio.to_thread(kws.feed, spotter, kws_stream, data_bytes, sr)
+                if stop_hit and kws.is_stop_keyword(stop_hit):
+                    await _trigger_offline_stop(stop_hit)
+                    continue
                 vad_ev, pcm = vad.feed(data_bytes)
                 if vad_ev == "speech_start":
                     await _ws_send_json(ws, {"type": "wake_vad", "speaking": True})

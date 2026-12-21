@@ -997,6 +997,44 @@ def test_offline() -> None:
                 and bus_st.events[1] == ("site_changed", {"holderClientId": None}),
                 f"rem_u={r_rem_u} kiosk_u={r_kiosk_u} rem2_l={r_rem2_l} kiosk_l={r_kiosk_l} evs={bus_st.events}",
             )
+
+            # 12) 离线 KWS 免唤醒急停词配置与判定（独立阈值、不冲突唤醒词）
+            from app.asr.kws import build_keywords_file_content, KwsManager  # noqa: E402
+
+            kw_txt = build_keywords_file_content(
+                "你好玖物",
+                stop_words=["停止", "停下", "停车", "急停"],
+                stop_score=1.2,
+                stop_threshold=0.35,
+            )
+            class _FakeHmiStore:
+                def get_public(self):
+                    return {"wakeEnabled": True, "wakeWord": "你好玖物", "wakeSensitivity": "medium", "wakeContinuousSeconds": 15}
+
+            km = KwsManager(
+                {
+                    "kws": {
+                        "model_dir": "models/kws/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01",
+                        "num_threads": 1,
+                        "stop_words": ["停止", "停下", "停车", "急停"],
+                        "stop_score": 1.2,
+                        "stop_threshold": 0.35,
+                    }
+                },
+                _FakeHmiStore(),
+                Path(tmpdir),
+            )
+            check(
+                "离线 KWS 生成独立阈值急停词并正确区分唤醒词与急停词",
+                ":1.2 #0.35 @停下" in kw_txt
+                and "@你好玖物" in kw_txt
+                and km.available is True
+                and km.is_stop_keyword("停下") is True
+                and km.is_stop_keyword("急停") is True
+                and km.is_stop_keyword("你好玖物") is False
+                and km.status().get("stopWords") == ["停止", "停下", "停车", "急停"],
+                f"avail={km.available} err={km.status().get('error')} stops={km.status().get('stopWords')}",
+            )
             fe_msgs = [e["msg"] for e in tr_fe.history(20) if e["cat"] == "TASK"]
             check(
                 "Stop+ActiveMode 播报「当前没有任务/模式停止」且 forkextend 结束日志显示叉尺",

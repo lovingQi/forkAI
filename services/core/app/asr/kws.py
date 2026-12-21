@@ -32,6 +32,9 @@ SENSITIVITY_PRESETS: dict[str, tuple[float, float]] = {
 DEFAULT_WAKE_WORD = "你好玖物"
 DEFAULT_WAKE_SENSITIVITY = "medium"
 DEFAULT_WAKE_CONTINUOUS_S = 15
+DEFAULT_STOP_WORDS: tuple[str, ...] = ("停止", "停下", "停车", "急停")
+DEFAULT_STOP_SCORE = 1.2
+DEFAULT_STOP_THRESHOLD = 0.35
 
 
 def sanitize_wake_word(raw: str) -> str:
@@ -87,8 +90,11 @@ def build_keywords_file_content(
     wake_word: str,
     valid_tokens: set[str] | None = None,
     extra_words: list[str] | None = None,
+    stop_words: list[str] | tuple[str, ...] | None = None,
+    stop_score: float | None = None,
+    stop_threshold: float | None = None,
 ) -> str:
-    """生成 sherpa-onnx keywords.txt 内容。"""
+    """生成 sherpa-onnx keywords.txt 内容（支持为离线急停词配置独立分数/阈值）。"""
     lines: list[str] = []
     seen: set[str] = set()
     candidates = [wake_word] + list(extra_words or [])
@@ -104,6 +110,24 @@ def build_keywords_file_content(
             continue
         seen.add(cleaned)
         lines.append(f"{' '.join(toks)} @{cleaned}")
+
+    suffix_parts: list[str] = []
+    if stop_score is not None:
+        suffix_parts.append(f":{float(stop_score):g}")
+    if stop_threshold is not None:
+        suffix_parts.append(f"#{float(stop_threshold):g}")
+    stop_suffix = (" " + " ".join(suffix_parts)) if suffix_parts else ""
+    for raw in list(stop_words or []):
+        cleaned = sanitize_wake_word(raw)
+        if not cleaned or cleaned in seen:
+            continue
+        try:
+            toks = zh_phrase_to_kws_tokens(cleaned, valid_tokens)
+        except Exception:
+            continue
+        seen.add(cleaned)
+        lines.append(f"{' '.join(toks)}{stop_suffix} @{cleaned}")
+
     if not lines:
         raise ValueError("没有可用的唤醒词条目")
     return "\n".join(lines) + "\n"
@@ -162,6 +186,13 @@ class KwsManager:
         self._model_dir = model_dir
         self._num_threads = int(kws_cfg.get("num_threads", 1))
         self._keywords_file = data_root / "kws_keywords.txt"
+        raw_stops = kws_cfg.get("stop_words", DEFAULT_STOP_WORDS)
+        self._stop_words: list[str] = [
+            sanitize_wake_word(w) for w in (raw_stops or []) if sanitize_wake_word(w)
+        ]
+        self._stop_score = float(kws_cfg.get("stop_score", DEFAULT_STOP_SCORE))
+        self._stop_threshold = float(kws_cfg.get("stop_threshold", DEFAULT_STOP_THRESHOLD))
+        self._active_stop_words: set[str] = set()
 
         self._init_files()
         pub = hmi_store.get_public()
@@ -220,7 +251,14 @@ class KwsManager:
             try:
                 import sherpa_onnx
 
-                content = build_keywords_file_content(cleaned, self._valid_tokens)
+                active_stops = [w for w in self._stop_words if w != cleaned]
+                content = build_keywords_file_content(
+                    cleaned,
+                    self._valid_tokens,
+                    stop_words=active_stops,
+                    stop_score=self._stop_score,
+                    stop_threshold=self._stop_threshold,
+                )
                 self._data_root.mkdir(parents=True, exist_ok=True)
                 tmp = self._keywords_file.with_suffix(".txt.tmp")
                 tmp.write_text(content, encoding="utf-8")
@@ -238,12 +276,13 @@ class KwsManager:
                     keywords_threshold=threshold,
                 )
                 self._spotter = spotter
+                self._active_stop_words = set(active_stops)
                 self._version += 1
                 self._available = True
                 self._error = ""
                 print(
                     f"[forkai-core] KWS 已就绪 wakeWord='{cleaned}' sensitivity={sens} "
-                    f"(score={score}, threshold={threshold})",
+                    f"(score={score}, threshold={threshold}) stopWords={active_stops}",
                     flush=True,
                 )
                 return True
@@ -261,6 +300,10 @@ class KwsManager:
     def version(self) -> int:
         return self._version
 
+    def is_stop_keyword(self, hit: str) -> bool:
+        cleaned = sanitize_wake_word(hit)
+        return bool(cleaned and cleaned in self._active_stop_words)
+
     def status(self) -> dict:
         pub = self._hmi_store.get_public()
         return {
@@ -268,6 +311,7 @@ class KwsManager:
             "error": self._error,
             "enabled": bool(pub.get("wakeEnabled", True)),
             "wakeWord": str(pub.get("wakeWord") or self._wake_word),
+            "stopWords": [w for w in self._stop_words if w in self._active_stop_words],
             "sensitivity": str(pub.get("wakeSensitivity") or self._sensitivity),
             "continuousSeconds": int(pub.get("wakeContinuousSeconds", DEFAULT_WAKE_CONTINUOUS_S)),
             "modelDir": str(self._model_dir),
