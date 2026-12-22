@@ -1,5 +1,5 @@
 <template>
-  <div class="hmi-shell">
+  <div ref="shellRef" class="hmi-shell">
     <HmiStatusBar v-if="!showOverlay" />
     <div class="hmi-body">
       <router-view />
@@ -32,8 +32,12 @@ import HmiEstopBanner from '@/hmi/components/HmiEstopBanner.vue'
 import HmiIdleScreen from '@/hmi/components/HmiIdleScreen.vue'
 import HmiVoiceOverlay from '@/hmi/components/HmiVoiceOverlay.vue'
 import { useIdleTimer } from '@/hmi/composables/useIdleTimer'
+import { useTouchDragScroll } from '@/hmi/composables/useTouchDragScroll'
 import { useWakeVoice } from '@/hmi/composables/useWakeVoice'
 import '@/hmi/styles/hmi.css'
+
+const shellRef = ref<HTMLElement | null>(null)
+useTouchDragScroll(shellRef)
 
 const consoleStore = useConsoleStore()
 const session = useSessionStore()

@@ -46,6 +46,21 @@ test('用例17：车载屏设置', async ({ page, request }) => {
     await card.locator('textarea').fill('车载屏开始{name}')
     await card.getByRole('button', { name: '保存' }).click()
     await expect(card.locator('textarea')).toHaveValue('车载屏开始{name}')
+
+    // 验证车载屏内容区拖拽滚动及防误触：从按钮上按住向上拖动应滚动面板且不触发按钮点击
+    const paneBody = page.locator('.pane-body')
+    const resetBtn = card.getByRole('button', { name: '恢复默认' })
+    const btnBox = await resetBtn.boundingBox()
+    expect(btnBox).not.toBeNull()
+    const startX = btnBox!.x + btnBox!.width / 2
+    const startY = btnBox!.y + btnBox!.height / 2
+    await page.mouse.move(startX, startY)
+    await page.mouse.down()
+    await page.mouse.move(startX, startY - 160, { steps: 10 })
+    await page.mouse.up()
+    await expect.poll(() => paneBody.evaluate((el) => el.scrollTop)).toBeGreaterThan(60)
+    await expect(card.locator('textarea')).toHaveValue('车载屏开始{name}')
+
     await page.getByRole('button', { name: '全部重置' }).click()
     await expect(card.locator('textarea')).toHaveValue('好的，开始执行{name}')
   } finally {

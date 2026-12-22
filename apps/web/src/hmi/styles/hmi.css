@@ -38,6 +38,11 @@ html[data-hmi-theme='light'] {
   --hmi-danger: #dc2626;
   --hmi-danger-soft: rgba(220, 38, 38, 0.12);
 
+  /* 触屏友好滚动条 */
+  --hmi-scrollbar-track: rgba(15, 29, 54, 0.06);
+  --hmi-scrollbar-thumb: rgba(15, 29, 54, 0.28);
+  --hmi-scrollbar-thumb-active: rgba(29, 78, 216, 0.65);
+
   /* 景深与待机眼睛 */
   --hmi-shadow: 0 6px 20px rgba(15, 29, 54, 0.06), 0 1px 3px rgba(15, 29, 54, 0.05);
   --hmi-shadow-lg: 0 14px 34px rgba(15, 29, 54, 0.1), 0 2px 6px rgba(15, 29, 54, 0.06);
@@ -111,6 +116,11 @@ html[data-hmi-theme='dark'] {
   --hmi-danger: #f87171;
   --hmi-danger-soft: rgba(248, 113, 113, 0.16);
 
+  /* 触屏友好滚动条 */
+  --hmi-scrollbar-track: rgba(148, 163, 184, 0.08);
+  --hmi-scrollbar-thumb: rgba(148, 163, 184, 0.36);
+  --hmi-scrollbar-thumb-active: rgba(56, 189, 248, 0.72);
+
   /* 景深与 OLED 待机眼睛 */
   --hmi-shadow: 0 10px 28px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.32);
   --hmi-shadow-lg: 0 18px 44px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
@@ -165,6 +175,42 @@ html[data-hmi-theme] #app {
   background-image: var(--hmi-canvas-glow);
   color: var(--hmi-text);
   font-size: 18px;
+  overscroll-behavior: contain;
+}
+
+.hmi-shell.is-drag-scrolling,
+.hmi-shell.is-drag-scrolling * {
+  cursor: grabbing !important;
+}
+
+/* 车载屏触控友好滚动条：加宽轨道与滑块，兼顾 Firefox 与 Chromium */
+.hmi-shell,
+.hmi-shell * {
+  scrollbar-width: auto;
+  scrollbar-color: var(--hmi-scrollbar-thumb) var(--hmi-scrollbar-track);
+}
+
+.hmi-shell ::-webkit-scrollbar {
+  width: 14px;
+  height: 14px;
+}
+
+.hmi-shell ::-webkit-scrollbar-track {
+  background: var(--hmi-scrollbar-track);
+  border-radius: 999px;
+}
+
+.hmi-shell ::-webkit-scrollbar-thumb {
+  background: var(--hmi-scrollbar-thumb);
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+  min-height: 48px;
+}
+
+.hmi-shell ::-webkit-scrollbar-thumb:active {
+  background: var(--hmi-scrollbar-thumb-active);
+  background-clip: content-box;
 }
 
 .hmi-body {

@@ -193,6 +193,11 @@ user_pref("browser.warnOnQuit", false);
 user_pref("app.update.auto", false);
 user_pref("browser.gesture.swipe.left", "");
 user_pref("browser.gesture.swipe.right", "");
+// 启用触屏友好滚动条（关闭细条自动隐藏并加宽）与禁用软渲染过滚弹性
+user_pref("widget.gtk.overlay-scrollbars.enabled", false);
+user_pref("widget.non-native-theme.scrollbar.size.override", 16);
+user_pref("apz.overscroll.enabled", false);
+user_pref("apz.allow_zooming", false);
 EOF
 
   # 仅在没有占用该 profile 的 firefox 进程时清理残留锁文件
@@ -200,7 +205,9 @@ EOF
     rm -f "${PROFILE_DIR}/lock" "${PROFILE_DIR}/.parentlock"
   fi
 
-  log "使用 Firefox Kiosk 启动车载屏（profile=${PROFILE_DIR}）"
+  # X11 下显式启用 XInput2，使触摸屏手指拖动触发原生页面滚动而非鼠标拖选
+  export MOZ_USE_XINPUT2=1
+  log "使用 Firefox Kiosk 启动车载屏（profile=${PROFILE_DIR}，MOZ_USE_XINPUT2=1）"
   exec "$BROWSER_BIN" --no-remote --profile "$PROFILE_DIR" --kiosk "$KIOSK_URL"
 else
   PROFILE_DIR="${DATA_DIR}/chromium-profile"
@@ -209,6 +216,7 @@ else
   exec "$BROWSER_BIN" \
     --user-data-dir="$PROFILE_DIR" \
     --kiosk \
+    --touch-events=enabled \
     --noerrdialogs \
     --disable-infobars \
     --no-first-run \

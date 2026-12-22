@@ -5,7 +5,7 @@
 1. **开机免密自动登录**桌面用户（固定 X11 `:0`），并禁用息屏、锁屏与休眠；
 2. **自动锁定科大讯飞 USB 麦克风**为 PulseAudio 默认输入源（支持开机与热插拔自动恢复），并取消静音；
 3. **Vino VNC 开机常驻**（默认监听全部网卡 `:5900`，免本机确认弹窗，默认密码 `133233`）；
-4. **车载屏全屏 Kiosk 自动启动与保活**：等待 `forkai-core` `:19000/api/health` 就绪 → 通过受限只读 helper 动态读取 `kiosk.token` → 全屏打开车载屏（默认优先原生 Firefox `--kiosk`，免麦克风授权弹窗、允许 TTS 自动播放、禁崩溃恢复弹窗；同时兼容原生 Chromium）。
+4. **车载屏全屏 Kiosk 自动启动与保活**：等待 `forkai-core` `:19000/api/health` 就绪 → 通过受限只读 helper 动态读取 `kiosk.token` → 全屏打开车载屏（默认优先原生 Firefox `--kiosk`，启用 `MOZ_USE_XINPUT2=1` 触控滚动、触屏加宽滚动条、免麦克风授权弹窗、允许 TTS 自动播放、禁崩溃恢复弹窗；同时兼容原生 Chromium `--touch-events=enabled`）。
 
 ## 一键安装（新车复用）
 
