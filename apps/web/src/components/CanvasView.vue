@@ -26,7 +26,11 @@
       <el-button size="small" @click="zoom(1 / 1.2)">缩小</el-button>
       <el-tag size="small" type="info">{{ (scale * 1000).toFixed(1) }} px/m</el-tag>
     </div>
-    <div class="canvas-legend" v-if="store.laserGroups.length">
+    <div class="canvas-legend" v-if="store.laserGroups.length || hasChargePoints">
+      <div v-if="hasChargePoints" class="legend-item">
+        <span class="legend-swatch charge-swatch"></span>
+        <span>充电点</span>
+      </div>
       <div v-for="(g, i) in store.laserGroups" :key="i" class="legend-item">
         <span class="legend-swatch" :style="{ background: LASER_COLORS[i % LASER_COLORS.length] }"></span>
         <span>{{ g.name || `组${i + 1}` }}</span>
@@ -140,6 +144,9 @@ const PATH_NODE_COLOR = '#60a5fa' // 路径点方块
 const PATH_NODE_TEXT_COLOR = '#cbd5e1' // 路径点名称
 const PATH_NODE_SIZE = 6 // 方块边长(px, 固定)
 const PATH_LABEL_MIN_SCALE = 0.06 // 名称显示的最小缩放(px/mm)
+const CHARGE_POINT_COLOR = '#10b981' // 充电点填充色
+const CHARGE_POINT_RING = '#4ade80' // 充电点描边/高亮色
+const CHARGE_OVERLAP_MM = 200 // 充电点与路径点重合判定阈值(mm)
 
 const wrap = ref<HTMLDivElement | null>(null)
 const cv = ref<HTMLCanvasElement | null>(null)
@@ -181,6 +188,13 @@ interface Goal {
   x: number
   y: number
 }
+interface ChargePoint {
+  name: string
+  x: number
+  y: number
+  yaw: number
+  hasPathOverlap: boolean
+}
 interface PathEdge {
   a: Point
   b: Point
@@ -189,6 +203,8 @@ interface PathEdge {
   c2?: Point
 }
 let mapGoals: Goal[] = []
+let mapChargePoints: ChargePoint[] = []
+const hasChargePoints = ref(false)
 let mapPathPts: Record<string, Point> = {}
 let mapPathEdges: PathEdge[] = []
 let mapPathNodes: Array<{ name: string; x: number; y: number; slot: boolean }> = []
@@ -199,10 +215,19 @@ function parsePoseStr(s?: string): Point {
   return { x: p[0] || 0, y: p[1] || 0 }
 }
 
+function parsePoseWithYaw(s?: string): { x: number; y: number; yaw: number } | null {
+  if (!s) return null
+  const p = String(s).trim().split(/\s+/).map((v) => parseFloat(v))
+  if (p.length < 2 || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) return null
+  return { x: p[0], y: p[1], yaw: Number.isFinite(p[2]) ? p[2] : 0 }
+}
+
 function buildMapCache() {
   mapCanvas = null
   mapMeta = null
   mapGoals = []
+  mapChargePoints = []
+  hasChargePoints.value = false
   mapPathPts = {}
   mapPathEdges = []
   mapPathNodes = []
@@ -299,6 +324,33 @@ function buildMapCache() {
       }
     }
   }
+
+  // 充电点位（车端 UMCL 使用 Objs.Dock，同时兼容 Objs.dock / Objs.ChargingPoint）
+  const rawCharges: any[] = []
+  for (const key of ['Dock', 'dock', 'ChargingPoint'] as const) {
+    if (Array.isArray(objs[key])) rawCharges.push(...objs[key])
+  }
+  const seenCharge = new Set<string>()
+  for (const item of rawCharges) {
+    if (!item || typeof item !== 'object') continue
+    const parsed = parsePoseWithYaw(item.pose)
+    if (!parsed) continue
+    const name = String(item.name || '').trim() || '充电点'
+    const dedupKey = `${name}@${Math.round(parsed.x)},${Math.round(parsed.y)}`
+    if (seenCharge.has(dedupKey)) continue
+    seenCharge.add(dedupKey)
+    const hasPathOverlap = mapPathNodes.some(
+      (n) => Math.hypot(n.x - parsed.x, n.y - parsed.y) <= CHARGE_OVERLAP_MM
+    )
+    mapChargePoints.push({
+      name,
+      x: parsed.x,
+      y: parsed.y,
+      yaw: parsed.yaw,
+      hasPathOverlap
+    })
+  }
+  hasChargePoints.value = mapChargePoints.length > 0
 
   // 地图首次就绪且用户尚未手动交互时，套用初始视图(整图自适应)
   if (!userInteracted) initialView()
@@ -803,6 +855,70 @@ function drawMap() {
       ctx.fillText(g.name, s.x + 6, s.y - 6)
     }
   }
+
+  // 充电点位（Dock / ChargingPoint），始终可见并错开重合路径点标签
+  if (mapChargePoints.length > 0) {
+    ctx.save()
+    for (const cp of mapChargePoints) {
+      const s = worldToScreen(cp)
+      const rad = poseYawToRad(cp.yaw)
+
+      // 朝向指示短线
+      ctx.strokeStyle = CHARGE_POINT_RING
+      ctx.lineWidth = 2
+      ctx.beginPath()
+      ctx.moveTo(s.x, s.y)
+      ctx.lineTo(s.x + Math.cos(rad) * 16, s.y - Math.sin(rad) * 16)
+      ctx.stroke()
+
+      // 外圈柔和光晕
+      ctx.fillStyle = 'rgba(34, 197, 94, 0.24)'
+      ctx.beginPath()
+      ctx.arc(s.x, s.y, 13, 0, Math.PI * 2)
+      ctx.fill()
+
+      // 充电点主体徽章
+      ctx.fillStyle = CHARGE_POINT_COLOR
+      ctx.strokeStyle = '#dcfce7'
+      ctx.lineWidth = 1.6
+      ctx.beginPath()
+      ctx.arc(s.x, s.y, 8, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
+
+      // 白色闪电图标
+      ctx.fillStyle = '#ffffff'
+      ctx.beginPath()
+      ctx.moveTo(s.x + 1.0, s.y - 4.8)
+      ctx.lineTo(s.x - 3.0, s.y + 0.5)
+      ctx.lineTo(s.x + 0.2, s.y + 0.5)
+      ctx.lineTo(s.x - 1.0, s.y + 4.8)
+      ctx.lineTo(s.x + 3.0, s.y - 0.5)
+      ctx.lineTo(s.x - 0.2, s.y - 0.5)
+      ctx.closePath()
+      ctx.fill()
+
+      // 标签胶囊（重合路径点时置于下方，避免与路径点名称重叠）
+      const label = `⚡ ${cp.name}`
+      ctx.font = '600 11px sans-serif'
+      const tw = ctx.measureText(label).width
+      const padX = 5
+      const boxW = tw + padX * 2
+      const boxH = 17
+      const bx = s.x - boxW / 2
+      const by = cp.hasPathOverlap ? s.y + 12 : s.y - 28
+      ctx.fillStyle = 'rgba(5, 16, 10, 0.88)'
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.72)'
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.roundRect(bx, by, boxW, boxH, 4)
+      ctx.fill()
+      ctx.stroke()
+      ctx.fillStyle = '#bbf7d0'
+      ctx.fillText(label, bx + padX, by + 12)
+    }
+    ctx.restore()
+  }
 }
 
 function drawPath() {
@@ -1246,6 +1362,11 @@ onBeforeUnmount(() => {
   height: 10px;
   border-radius: 2px;
   display: inline-block;
+}
+.legend-swatch.charge-swatch {
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 0 1.5px #dcfce7;
 }
 .ctx-menu {
   position: absolute;

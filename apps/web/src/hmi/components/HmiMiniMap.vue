@@ -8,6 +8,7 @@
       <div class="legend">
         <span class="leg"><i class="dot veh"></i>本车</span>
         <span class="leg"><i class="dot sel"></i>已选</span>
+        <span v-if="screenChargeNodes.length" class="leg"><i class="dot chg"></i>充电点</span>
         <span class="tip">点节点可直接选中</span>
       </div>
     </div>
@@ -62,6 +63,26 @@
             <text y="2" class="node-tag-txt">{{ node.name }}</text>
           </g>
         </g>
+
+        <!-- 充电点位标识（Dock / ChargingPoint，不遮挡底层路径点点击） -->
+        <g
+          v-for="cp in screenChargeNodes"
+          :key="cp.key"
+          :transform="`translate(${cp.x.toFixed(1)}, ${cp.y.toFixed(1)})`"
+          class="charge-node"
+        >
+          <circle :r="cp.overlap ? 12.5 : 11" class="charge-halo" />
+          <circle v-if="!cp.overlap" r="7.5" class="charge-dot" />
+          <path
+            v-if="!cp.overlap"
+            d="M 1.0 -4.8 L -2.8 0.5 L 0.2 0.5 L -1.0 4.8 L 2.8 -0.5 L -0.2 -0.5 Z"
+            class="charge-bolt"
+          />
+          <g :transform="cp.overlap ? 'translate(0, 21)' : 'translate(0, -16)'">
+            <rect :x="-cp.labelW / 2" y="-10" :width="cp.labelW" height="19" rx="6" class="charge-tag-bg" />
+            <text y="3" class="charge-tag-txt">⚡ {{ cp.name }}</text>
+          </g>
+        </g>
       </svg>
     </div>
   </div>
@@ -111,6 +132,31 @@ const rawNodes = computed<RawNode[]>(() => {
     seen.add(name)
     const pt = parsePose(pp.pose)
     out.push({ name, x: pt.x, y: pt.y })
+  }
+  return out
+})
+
+const rawChargeNodes = computed<Array<RawNode & { key: string; overlap: boolean }>>(() => {
+  const objs = robot.map?.data?.Objs
+  if (!objs || typeof objs !== 'object') return []
+  const rawList: any[] = []
+  for (const grp of ['Dock', 'dock', 'ChargingPoint'] as const) {
+    if (Array.isArray(objs[grp])) rawList.push(...objs[grp])
+  }
+  const seen = new Set<string>()
+  const out: Array<RawNode & { key: string; overlap: boolean }> = []
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object' || !item.pose) continue
+    const parts = String(item.pose).trim().split(/\s+/).map(Number)
+    if (parts.length < 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) continue
+    const x = parts[0]
+    const y = parts[1]
+    const name = String(item.name || '').trim() || '充电点'
+    const key = `${name}@${Math.round(x)},${Math.round(y)}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    const overlap = rawNodes.value.some((n) => Math.hypot(n.x - x, n.y - y) <= 200)
+    out.push({ key, name, x, y, overlap })
   }
   return out
 })
@@ -179,6 +225,7 @@ const viewport = computed(() => {
     if (y > maxY) maxY = y
   }
   for (const n of nodes) include(n.x, n.y)
+  for (const c of rawChargeNodes.value) include(c.x, c.y)
 
   const [rx, ry] = robot.pose
   const hasPose = robot.connected && Number.isFinite(rx) && Number.isFinite(ry)
@@ -197,7 +244,7 @@ const viewport = computed(() => {
   const spanX = Math.max(2400, maxX - minX)
   const spanY = Math.max(1200, maxY - minY)
   const padW = VW - 96
-  const padH = VH - 66
+  const padH = VH - 72
   const scale = Math.min(padW / spanX, padH / spanY)
   return {
     cx: (minX + maxX) / 2,
@@ -210,7 +257,7 @@ function toScreen(pt: WorldPt): WorldPt {
   const { cx, cy, scale } = viewport.value
   return {
     x: VW / 2 + (pt.x - cx) * scale,
-    y: VH / 2 - (pt.y - cy) * scale + 6
+    y: VH / 2 - (pt.y - cy) * scale + 2
   }
 }
 
@@ -219,6 +266,14 @@ const screenNodes = computed(() =>
     const p = toScreen(n)
     const labelW = Math.max(30, n.name.length * 10 + 16)
     return { name: n.name, x: p.x, y: p.y, labelW }
+  })
+)
+
+const screenChargeNodes = computed(() =>
+  rawChargeNodes.value.map((c) => {
+    const p = toScreen(c)
+    const labelW = Math.max(48, (c.name.length + 2) * 9 + 16)
+    return { key: c.key, name: c.name, x: p.x, y: p.y, overlap: c.overlap, labelW }
   })
 )
 
@@ -339,6 +394,7 @@ watch([() => robot.map?.data, () => robot.mapVersion, viewport, () => hmi.settin
 
 .dot.veh { background: var(--hmi-ok); }
 .dot.sel { background: var(--hmi-accent); }
+.dot.chg { background: #10b981; }
 
 .tip {
   opacity: 0.85;
@@ -433,5 +489,40 @@ watch([() => robot.map?.data, () => robot.mapVersion, viewport, () => hmi.settin
 
 .pt-node.on .node-tag-txt {
   fill: var(--hmi-accent-text);
+}
+
+.charge-node {
+  pointer-events: none;
+}
+
+.charge-halo {
+  fill: rgba(16, 185, 129, 0.22);
+  stroke: #10b981;
+  stroke-width: 1.8;
+  stroke-dasharray: 3 2;
+}
+
+.charge-dot {
+  fill: #10b981;
+  stroke: #dcfce7;
+  stroke-width: 1.6;
+}
+
+.charge-bolt {
+  fill: #ffffff;
+}
+
+.charge-tag-bg {
+  fill: rgba(6, 78, 59, 0.92);
+  stroke: #34d399;
+  stroke-width: 1;
+}
+
+.charge-tag-txt {
+  font-size: 11px;
+  font-weight: 800;
+  text-anchor: middle;
+  fill: #ecfdf5;
+  font-family: 'JetBrains Mono', Consolas, monospace;
 }
 </style>

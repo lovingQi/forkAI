@@ -1846,10 +1846,18 @@ function draw() {
   // 4. PathPoint 路网连线（支持直线与贝塞尔曲线 + 方向箭头）
   drawPathEdges(ctx, current.objects, width, height, light)
 
-  // 5. 点位与特征线对象
+  // 5. 点位与特征线对象（充电桩/停靠点后置绘制，避免被同坐标路径点遮挡）
+  const visiblePathPts = current.objects.filter(
+    (obj) => obj.kind === 'path' && obj.position && visible(obj)
+  )
+  const deferredCharges: Sem[] = []
   for (const obj of current.objects) {
     if (!visible(obj)) continue
     if (obj.kind === 'safety-area' || obj.kind === 'zone' || obj.kind === 'raw') continue
+    if (obj.kind === 'dock' || obj.kind === 'charge') {
+      deferredCharges.push(obj)
+      continue
+    }
     drawSemanticObject(
       ctx,
       obj,
@@ -1857,7 +1865,26 @@ function draw() {
       height,
       obj.uid === selectedId.value,
       obj.uid === linkFromUid.value,
-      light
+      light,
+      false
+    )
+  }
+  for (const obj of deferredCharges) {
+    const labelBelow = Boolean(
+      obj.position &&
+        visiblePathPts.some(
+          (p) => Math.hypot(p.position!.x - obj.position!.x, p.position!.y - obj.position!.y) <= 200
+        )
+    )
+    drawSemanticObject(
+      ctx,
+      obj,
+      width,
+      height,
+      obj.uid === selectedId.value,
+      obj.uid === linkFromUid.value,
+      light,
+      labelBelow
     )
   }
 
@@ -2150,7 +2177,8 @@ function drawSemanticObject(
   height: number,
   isSelected: boolean,
   isLinkOrigin: boolean,
-  light: boolean
+  light: boolean,
+  labelBelow = false
 ) {
   ctx.save()
 
@@ -2233,9 +2261,20 @@ function drawSemanticObject(
     ctx.stroke()
   } else if (obj.kind === 'dock' || obj.kind === 'charge') {
     ctx.beginPath()
-    ctx.roundRect(sx - 8, sy - 8, 16, 16, 4)
+    ctx.roundRect(sx - 9, sy - 9, 18, 18, 5)
     ctx.fill()
     ctx.stroke()
+    // 充电闪电符号
+    ctx.fillStyle = light ? '#ffffff' : '#0f172a'
+    ctx.beginPath()
+    ctx.moveTo(sx + 1.0, sy - 5.2)
+    ctx.lineTo(sx - 3.2, sy + 0.6)
+    ctx.lineTo(sx + 0.2, sy + 0.6)
+    ctx.lineTo(sx - 1.0, sy + 5.2)
+    ctx.lineTo(sx + 3.2, sy - 0.6)
+    ctx.lineTo(sx - 0.2, sy - 0.6)
+    ctx.closePath()
+    ctx.fill()
   } else {
     ctx.beginPath()
     ctx.arc(sx, sy, obj.kind === 'path' ? 7 : 6, 0, Math.PI * 2)
@@ -2249,13 +2288,15 @@ function drawSemanticObject(
     }
   }
 
-  // 缩放自适应标签
-  if (obj.name && (view.scale >= 0.025 || isSelected || isLinkOrigin)) {
+  // 缩放自适应标签（充电点/停靠点始终显示，重合路径点时置于下方）
+  const isChargeLike = obj.kind === 'dock' || obj.kind === 'charge'
+  if (obj.name && (view.scale >= 0.025 || isSelected || isLinkOrigin || isChargeLike)) {
+    const labelText = isChargeLike ? `⚡ ${obj.name}` : obj.name
     ctx.font = isSelected ? '700 12px sans-serif' : '600 11px sans-serif'
-    const tw = ctx.measureText(obj.name).width
+    const tw = ctx.measureText(labelText).width
     const padX = 5
     const bx = sx - tw / 2 - padX
-    const by = sy - 27
+    const by = labelBelow ? sy + 13 : sy - 27
     ctx.fillStyle = isSelected
       ? 'rgba(245, 158, 11, 0.94)'
       : light
@@ -2265,7 +2306,7 @@ function drawSemanticObject(
     ctx.roundRect(bx, by, tw + padX * 2, 17, 5)
     ctx.fill()
     ctx.fillStyle = isSelected ? '#0f172a' : light ? '#0f172a' : '#f1f5f9'
-    ctx.fillText(obj.name, bx + padX, by + 12.5)
+    ctx.fillText(labelText, bx + padX, by + 12.5)
   }
 
   ctx.restore()

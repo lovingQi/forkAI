@@ -104,7 +104,7 @@ export function groupLabel(group: string): string {
     Reflector: '反光柱',
     Pole: '立柱',
     QrCode: '二维码',
-    Dock: '停靠点',
+    Dock: '充电桩',
     ChargingPoint: '充电点',
     GoalWithHeading: '目标点',
     PathPoint: '路径点',
