@@ -57,9 +57,9 @@ def check(name: str, cond: bool, detail: str = "") -> None:
 def run(argv, timeout=30):
     if argv[:3] == ["ip", "-j", "link"]:
         return 0, json.dumps([
-            {"ifname": "lo"},
-            {"ifname": "eth0"},
-            {"ifname": "wlan0"},
+            {"ifname": "lo", "address": "00:00:00:00:00:00"},
+            {"ifname": "eth0", "address": "aa:bb:cc:dd:ee:10"},
+            {"ifname": "wlan0", "address": "12:34:56:78:9a:bc"},
         ]), ""
     if argv[:4] == ["ip", "-4", "-j", "addr"]:
         return 0, json.dumps([{"addr_info": [{"family": "inet", "local": "192.168.1.20", "prefixlen": 24}]}]), ""
@@ -161,8 +161,10 @@ def test_scan_and_files() -> None:
         check("netplan 权限", mode == 0o600, oct(mode))
         manual_state = svc.status("192.168.1.20")
         check(
-            "静态模式仍返回实时 IP 字段",
+            "静态模式仍返回实时 IP 与 MAC 字段",
             manual_state["wifi"]["method"] == "manual"
+            and manual_state["wifi"]["mac"] == "12:34:56:78:9A:BC"
+            and manual_state["wifi"]["interfaces"] == [{"device": "wlan0", "mac": "12:34:56:78:9A:BC"}]
             and manual_state["wifi"]["ip"] == "192.168.1.50"
             and manual_state["wifi"]["liveIp"] == "192.168.1.20"
             and manual_state["wifi"]["connectedSsid"] == "Shop"
@@ -183,7 +185,7 @@ def test_scan_and_files() -> None:
         check("对外地址", service["robot_ip"] == "1.2.3.4" and service["robot_name"] == "ubot-001")
         state = svc.status("10.8.8.8")
         check("当前实际仍用启动时地址", state["actual"] == "5g" and svc.running_robot_ip == "10.8.8.8")
-        check("5G 地址只读", state["fiveg"]["address"] == "192.168.1.20")
+        check("5G 地址只读且返回 MAC", state["fiveg"]["address"] == "192.168.1.20" and state["fiveg"]["mac"] == "AA:BB:CC:DD:EE:10", str(state["fiveg"]))
         try:
             svc.set_priority("5g")
         except NetError as exc:

@@ -17,6 +17,7 @@ import yaml
 _PREFERRED_METRIC = 1
 _OTHER_METRIC = 1000
 _IFACE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,15}$")
+_MAC_RE = re.compile(r"^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$")
 _CONNECT_POLLS = 20
 
 
@@ -106,10 +107,12 @@ class NetworkService:
         self._remove_snapshot()
 
     def status(self, state_ip: str) -> dict:
-        wifi_ifaces = self._wifi_ifaces()
+        links = self._links()
+        mac_by_iface = {item["device"]: item["mac"] for item in links}
+        wifi_ifaces = [item["device"] for item in links if item["device"] != "lo" and self._is_wireless(item["device"])]
         saved_wifi = self._saved_network_interface()
         chosen = _chosen_wifi(wifi_ifaces, saved_wifi)
-        fiveg_ifaces = self._fiveg_ifaces()
+        fiveg_ifaces = self._fiveg_ifaces(links)
         saved_fiveg = self._saved_fiveg_interface()
         selected_fiveg = saved_fiveg if any(item["device"] == saved_fiveg for item in fiveg_ifaces) else ""
         wifi_cfg = self._wifi_form(chosen)
@@ -125,7 +128,8 @@ class NetworkService:
             "restartRequired": restart,
             "wifi": {
                 "interface": chosen,
-                "interfaces": [{"device": name} for name in wifi_ifaces],
+                "mac": mac_by_iface.get(chosen, "") if chosen else "",
+                "interfaces": [{"device": name, "mac": mac_by_iface.get(name, "")} for name in wifi_ifaces],
                 "needPick": len(wifi_ifaces) != 1 and chosen is None,
                 "ssid": wifi_cfg.get("ssid") or "",
                 "connectedSsid": wifi_cfg.get("connectedSsid") or "",
@@ -144,6 +148,7 @@ class NetworkService:
             },
             "fiveg": {
                 "interface": selected_fiveg,
+                "mac": mac_by_iface.get(selected_fiveg, "") if selected_fiveg else "",
                 "interfaces": fiveg_ifaces,
                 "address": _address_of(fiveg_ifaces, selected_fiveg),
                 "robotIp": self._read_robot_ip(),
@@ -429,21 +434,23 @@ class NetworkService:
 
     def _wifi_ifaces(self) -> list:
         names = []
-        for name in self._link_names():
+        for item in self._links():
+            name = item["device"]
             if name != "lo" and self._is_wireless(name):
                 names.append(name)
         return names
 
-    def _fiveg_ifaces(self) -> list:
+    def _fiveg_ifaces(self, links: list | None = None) -> list:
         items = []
-        for name in self._link_names():
+        for entry in (links if links is not None else self._links()):
+            name = entry["device"]
             if name == "lo" or self._is_wireless(name):
                 continue
             ip, _prefix = self._live_addr(name)
-            items.append({"device": name, "address": ip})
+            items.append({"device": name, "address": ip, "mac": entry["mac"]})
         return items
 
-    def _link_names(self) -> list:
+    def _links(self) -> list:
         if not self._have("ip"):
             return []
         code, out, _err = self._run(["ip", "-j", "link", "show"], timeout=10)
@@ -453,12 +460,19 @@ class NetworkService:
             data = json.loads(out)
         except json.JSONDecodeError:
             return []
-        names = []
+        items = []
         for item in data if isinstance(data, list) else []:
             name = str(item.get("ifname") or "")
-            if name:
-                names.append(name)
-        return names
+            if not name:
+                continue
+            mac = _normalize_mac(str(item.get("address") or ""))
+            if not mac and self._run is _default_run:
+                mac = _sysfs_mac(name)
+            items.append({"device": name, "mac": mac})
+        return items
+
+    def _link_names(self) -> list:
+        return [item["device"] for item in self._links()]
 
     def _preferred(self):
         section = self._network_section()
@@ -713,6 +727,22 @@ def reject_busy(is_busy: bool):
 
 def _sysfs_wireless(name: str) -> bool:
     return (Path("/sys/class/net") / name / "wireless").exists()
+
+
+def _normalize_mac(raw: str) -> str:
+    text = str(raw or "").strip()
+    if not _MAC_RE.match(text):
+        return ""
+    upper = text.upper()
+    return "" if upper == "00:00:00:00:00:00" else upper
+
+
+def _sysfs_mac(name: str) -> str:
+    try:
+        raw = (Path("/sys/class/net") / name / "address").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    return _normalize_mac(raw)
 
 
 def _chosen_wifi(ifaces: list, saved: str):

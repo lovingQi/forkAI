@@ -117,7 +117,8 @@ export interface NetworkStatus {
   restartRequired: boolean
   wifi: {
     interface: string | null
-    interfaces: Array<{ device: string }>
+    mac?: string
+    interfaces: Array<{ device: string; mac?: string }>
     needPick: boolean
     ssid: string
     connectedSsid?: string
@@ -136,7 +137,8 @@ export interface NetworkStatus {
   }
   fiveg: {
     interface: string
-    interfaces: Array<{ device: string; address: string }>
+    mac?: string
+    interfaces: Array<{ device: string; address: string; mac?: string }>
     address: string
     robotIp: string
   }

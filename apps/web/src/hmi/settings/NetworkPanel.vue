@@ -37,6 +37,9 @@
           <p v-else-if="status?.wifi.needPick">检测到多块无线网卡，请先选择</p>
           <div v-else-if="status?.wifi.interface" class="meta-pills">
             <span class="meta-text">当前网卡：<strong class="hmi-mono">{{ status.wifi.interface }}</strong></span>
+            <span v-if="wifiMac" data-testid="hmi-net-wifi-mac" class="meta-pill">
+              MAC：<strong class="hmi-mono">{{ wifiMac }}</strong>
+            </span>
             <span v-if="status.wifi.connectedSsid" class="meta-pill">已连热点：{{ status.wifi.connectedSsid }}</span>
             <span data-testid="hmi-net-live-ip" class="meta-pill" :class="liveIp ? 'accent' : ''">
               当前 IP：<strong class="hmi-mono">{{ liveIp || '未分配' }}</strong>
@@ -239,10 +242,15 @@
 
     <section v-else class="section hmi-panel">
       <div class="sec-head">
-        <div>
+        <div class="sec-meta">
           <h3>5G 局域网网卡</h3>
           <p v-if="status && status.fiveg.interfaces.length === 0">没有可选的局域网网卡，不能设为 5G 优先</p>
-          <p v-else>网卡地址：<span class="hmi-mono">{{ fivegAddress || '无' }}</span></p>
+          <div v-else class="meta-pills">
+            <span class="meta-text">网卡地址：<strong class="hmi-mono">{{ fivegAddress || '无' }}</strong></span>
+            <span v-if="fivegMac" data-testid="hmi-net-fiveg-mac" class="meta-pill">
+              MAC：<strong class="hmi-mono">{{ fivegMac }}</strong>
+            </span>
+          </div>
         </div>
       </div>
 
@@ -257,6 +265,7 @@
         >
           <HmiIcon name="signal" :size="20" />
           <span class="hs-ssid hmi-mono">{{ item.device }}</span>
+          <span v-if="item.mac" class="hs-sec hmi-mono">{{ item.mac }}</span>
           <span class="hs-pct hmi-mono">{{ item.address || '无地址' }}</span>
         </button>
       </div>
@@ -394,9 +403,17 @@ const wifiPriorityDisabled = computed(
     Boolean(status.value?.wifi.unfinished) ||
     !status.value?.jarvisParamsConfigured
 )
+const wifiMac = computed(() => {
+  const wifi = status.value?.wifi
+  if (!wifi) return ''
+  return wifi.mac || wifi.interfaces.find((item) => item.device === wifi.interface)?.mac || ''
+})
 const fivegWriteDisabled = computed(() => busy.value || !status.value?.jarvisParamsConfigured)
 const fivegPriorityDisabled = computed(() => fivegWriteDisabled.value || !status.value?.fiveg.interface || !status.value?.fiveg.robotIp)
 const fivegAddress = computed(() => status.value?.fiveg.interfaces.find((item) => item.device === fivegIface.value)?.address || '')
+const fivegMac = computed(
+  () => status.value?.fiveg.interfaces.find((item) => item.device === fivegIface.value)?.mac || status.value?.fiveg.mac || ''
+)
 const pingIface = computed(() => (pane.value === 'wifi' ? status.value?.wifi.interface || '' : fivegIface.value))
 
 function fail(error: any) {
