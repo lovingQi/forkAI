@@ -490,3 +490,9 @@ html[data-hmi-kiosk='1'] .hmi-shell .spin-arc {
   animation-timing-function: steps(12, end) !important;
   animation-duration: 1.2s !important;
 }
+
+/* 车载屏无 GPU 软渲染：10Hz 仪表盘禁用 CSS 插值过渡，避免把 10Hz 数据放大为 60fps 全 SVG 软光栅化 */
+html[data-hmi-kiosk='1'] .hmi-shell .drive-cluster .arc-fill,
+html[data-hmi-kiosk='1'] .hmi-shell .drive-cluster .wheel-group {
+  transition: none !important;
+}

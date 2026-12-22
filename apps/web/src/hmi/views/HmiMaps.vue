@@ -410,7 +410,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, markRaw, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import MappingView from '@/views/MappingView.vue'
@@ -760,7 +760,11 @@ async function openVehicleEditor(item: VehicleMapItem) {
   if (!ensureRemoteWriteReady('编辑车端地图')) return
   openingEditorName.value = item.name
   try {
-    editingDoc.value = await getVehicleMapDocument(item.name)
+    const doc = await getVehicleMapDocument(item.name)
+    if (doc?.data && typeof doc.data === 'object') {
+      doc.data = markRaw(doc.data)
+    }
+    editingDoc.value = markRaw(doc)
   } catch (err: any) {
     banner.tone = 'danger'
     banner.text = err?.response?.data?.message || err?.response?.data?.error || '打开地图编辑失败'

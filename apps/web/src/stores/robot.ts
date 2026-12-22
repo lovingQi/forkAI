@@ -50,15 +50,74 @@ function parsePointsString(s?: string): Point[] {
   return pts
 }
 
-let wsClient: RobotWs | null = null
-let mapRefreshSeq = 0
-let laserConsumers = 0
-let lastLaserParseAt = 0
-const LASER_MIN_INTERVAL_MS = 200
-
 function tripleChanged(a: [number, number, number], b: [number, number, number]): boolean {
   return a[0] !== b[0] || a[1] !== b[1] || a[2] !== b[2]
 }
+
+function pointsChanged(prev: Point[], raw: any[]): boolean {
+  if (prev.length !== raw.length) return true
+  for (let i = 0; i < raw.length; i++) {
+    const p = raw[i]
+    if (prev[i].x !== (Number(p?.x) || 0) || prev[i].y !== (Number(p?.y) || 0)) return true
+  }
+  return false
+}
+
+function shallowObjEqual(a: Record<string, any> | null | undefined, b: Record<string, any> | null | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  const ka = Object.keys(a)
+  const kb = Object.keys(b)
+  if (ka.length !== kb.length) return false
+  for (let i = 0; i < ka.length; i++) {
+    const k = ka[i]
+    if (a[k] !== b[k]) return false
+  }
+  return true
+}
+
+function numArrEqual(a: number[], b: number[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function faultsEqual(a: VehicleFaults, b: VehicleFaults): boolean {
+  if (a.active.length !== b.active.length) return false
+  for (let i = 0; i < a.active.length; i++) {
+    const x = a.active[i]
+    const y = b.active[i]
+    if (x.code !== y.code || x.source !== y.source || x.level !== y.level || x.detail !== y.detail || x.ts !== y.ts) {
+      return false
+    }
+  }
+  const ta = a.taskError
+  const tb = b.taskError
+  if (Boolean(ta) !== Boolean(tb)) return false
+  if (ta && tb && (ta.seq !== tb.seq || ta.code !== tb.code || ta.detail !== tb.detail || ta.ts !== tb.ts || ta.level !== tb.level)) {
+    return false
+  }
+  const ra = a.lastRouteResult
+  const rb = b.lastRouteResult
+  if (Boolean(ra) !== Boolean(rb)) return false
+  if (ra && rb && (ra.seq !== rb.seq || ra.routes !== rb.routes || ra.state !== rb.state || ra.mode !== rb.mode || ra.ts !== rb.ts)) {
+    return false
+  }
+  return true
+}
+
+let wsClient: RobotWs | null = null
+let mapRefreshSeq = 0
+let mapRefreshInFlight: Promise<void> | null = null
+let lastMapRequestedName = ''
+let lastMapFailedAt = 0
+const MAP_RETRY_COOLDOWN_MS = 10_000
+let loadInitialInFlight: Promise<void> | null = null
+let laserConsumers = 0
+let lastLaserParseAt = 0
+const LASER_MIN_INTERVAL_MS = 200
 
 export const useRobotStore = defineStore('robot', {
   state: () => ({
@@ -97,8 +156,8 @@ export const useRobotStore = defineStore('robot', {
     routePlan: { status: 'idle', version: 0, points: [] as Point[] },
     clearances: [] as Point[],
     robotSize: { width: 0, length: 0, length_front: 0, length_rear: 0 } as RobotSize,
-    map: { name: '', data: null as any },
-    paramsInfo: {} as Record<string, Record<string, any>>,
+    map: markRaw({ name: '', data: null as any }),
+    paramsInfo: markRaw({}) as Record<string, Record<string, any>>,
     lastUpdate: 0,
     lastLowUpdate: 0
   }),
@@ -139,22 +198,42 @@ export const useRobotStore = defineStore('robot', {
   actions: {
     applyDirectDriver(raw: unknown) {
       const parsed = parseDirectDriver(raw)
-      if (parsed) {
-        this.directDriver = parsed
+      if (!parsed) return
+      const cur = this.directDriver
+      if (
+        cur &&
+        cur.connected === parsed.connected &&
+        cur.systemStatus === parsed.systemStatus &&
+        cur.systemErrorCode === parsed.systemErrorCode &&
+        cur.battery === parsed.battery &&
+        cur.faultSystem === parsed.faultSystem &&
+        cur.faultDriver === parsed.faultDriver &&
+        cur.activeFaults.length === parsed.activeFaults.length
+      ) {
+        return
       }
+      this.directDriver = parsed
     },
+
     applyHigh(msg: any) {
       if (msg.vel) {
         const nextVel = parseTriple(msg.vel)
         if (tripleChanged(this.vel, nextVel)) this.vel = nextVel
       }
       if (typeof msg.steer_angle === 'number' && Number.isFinite(msg.steer_angle)) {
-        if (this.steerAngle !== msg.steer_angle) this.steerAngle = msg.steer_angle
+        // 屏蔽 <0.05° 的编码器底噪抖动，避免无 GPU 车载屏 10Hz 重复重绘 SVG
+        const quantized = Math.round(msg.steer_angle * 10) / 10
+        if (this.steerAngle === null || Math.abs(this.steerAngle - quantized) >= 0.05) {
+          this.steerAngle = quantized
+        }
       } else if (msg.type === 'high') {
         if (this.steerAngle !== null) this.steerAngle = null
       }
       if (typeof msg.wheel_speed === 'number' && Number.isFinite(msg.wheel_speed)) {
-        if (this.wheelSpeed !== msg.wheel_speed) this.wheelSpeed = msg.wheel_speed
+        const quantizedV = Math.round(msg.wheel_speed)
+        if (this.wheelSpeed === null || Math.abs(this.wheelSpeed - quantizedV) >= 1) {
+          this.wheelSpeed = quantizedV
+        }
       } else if (msg.type === 'high') {
         if (this.wheelSpeed !== null) this.wheelSpeed = null
       }
@@ -175,7 +254,10 @@ export const useRobotStore = defineStore('robot', {
         }
       }
       if (msg.path_points && Array.isArray(msg.path_points.points)) {
-        this.pathPoints = markRaw(msg.path_points.points.map((p: any) => ({ x: p.x, y: p.y })))
+        const rawPath = msg.path_points.points
+        if (pointsChanged(this.pathPoints, rawPath)) {
+          this.pathPoints = markRaw(rawPath.map((p: any) => ({ x: Number(p?.x) || 0, y: Number(p?.y) || 0 })))
+        }
       }
       if (msg.route_plan && typeof msg.route_plan === 'object') {
         const status = typeof msg.route_plan.status === 'string' ? msg.route_plan.status : 'idle'
@@ -192,8 +274,8 @@ export const useRobotStore = defineStore('robot', {
       }
       if (msg.clearances && Array.isArray(msg.clearances.points)) {
         const rawClr = msg.clearances.points
-        if (rawClr.length || this.clearances.length) {
-          this.clearances = markRaw(rawClr.map((p: any) => ({ x: p.x, y: p.y })))
+        if (pointsChanged(this.clearances, rawClr)) {
+          this.clearances = markRaw(rawClr.map((p: any) => ({ x: Number(p?.x) || 0, y: Number(p?.y) || 0 })))
         }
       }
       if (msg.robot_size) {
@@ -211,75 +293,107 @@ export const useRobotStore = defineStore('robot', {
         }
       }
       const nowMs = Date.now()
-      if (nowMs - this.lastUpdate >= 1000) {
+      if (nowMs - this.lastUpdate >= 2000) {
         this.lastUpdate = nowMs
       }
     },
 
     applyLow(msg: any) {
-      if (msg.name !== undefined) this.name = msg.name
-      if (msg.ip !== undefined) this.ip = msg.ip
-      if (msg.robot_type !== undefined) this.robotType = msg.robot_type
-      if (msg.mode !== undefined) this.mode = msg.mode
-      if (msg.status !== undefined) this.status = msg.status
+      if (msg.name !== undefined && this.name !== msg.name) this.name = msg.name
+      if (msg.ip !== undefined && this.ip !== msg.ip) this.ip = msg.ip
+      if (msg.robot_type !== undefined && this.robotType !== msg.robot_type) this.robotType = msg.robot_type
+      if (msg.mode !== undefined && this.mode !== msg.mode) this.mode = msg.mode
+      if (msg.status !== undefined && this.status !== msg.status) this.status = msg.status
       if (msg.map_name !== undefined) {
         const nextMapName = String(msg.map_name || '')
         const prevMapName = this.mapName
-        this.mapName = nextMapName
-        if (nextMapName && ((prevMapName && prevMapName !== nextMapName) || (this.map.name && this.map.name !== nextMapName))) {
+        if (this.mapName !== nextMapName) this.mapName = nextMapName
+        const mapChanged = Boolean(prevMapName && prevMapName !== nextMapName)
+        const mapMismatch = Boolean(this.map.name && this.map.name !== nextMapName && lastMapRequestedName !== nextMapName)
+        const inCooldown = Date.now() - lastMapFailedAt < MAP_RETRY_COOLDOWN_MS
+        if (nextMapName && (mapChanged || mapMismatch) && !mapRefreshInFlight && !inCooldown) {
           void this.refreshMap(nextMapName)
         }
       }
-      if (msg.localization_mode === '2d' || msg.localization_mode === '3d') {
+      if ((msg.localization_mode === '2d' || msg.localization_mode === '3d') && this.localizationMode !== msg.localization_mode) {
         this.localizationMode = msg.localization_mode
       }
-      if (msg.score !== undefined) this.score = msg.score
-      if (msg.battery !== undefined) this.battery = msg.battery
-      if (msg.charing !== undefined) this.charging = !!msg.charing
-      if (msg.ctrl_mode !== undefined) this.ctrlMode = msg.ctrl_mode
-      if (msg.safe !== undefined) this.safe = !!msg.safe
-      if (msg.motor !== undefined) this.motor = !!msg.motor
-      if (msg.alarm !== undefined) this.alarm = msg.alarm
+      if (msg.score !== undefined && this.score !== msg.score) this.score = msg.score
+      if (msg.battery !== undefined && this.battery !== msg.battery) this.battery = msg.battery
+      if (msg.charing !== undefined) {
+        const ch = !!msg.charing
+        if (this.charging !== ch) this.charging = ch
+      }
+      if (msg.ctrl_mode !== undefined && this.ctrlMode !== msg.ctrl_mode) this.ctrlMode = msg.ctrl_mode
+      if (msg.safe !== undefined) {
+        const sf = !!msg.safe
+        if (this.safe !== sf) this.safe = sf
+      }
+      if (msg.motor !== undefined) {
+        const mt = !!msg.motor
+        if (this.motor !== mt) this.motor = mt
+      }
+      if (msg.alarm !== undefined && this.alarm !== msg.alarm) this.alarm = msg.alarm
       if (msg.truck_state !== undefined) {
         const raw = typeof msg.truck_state === 'string' ? msg.truck_state : ''
-        this.truckState = (VALID_TRUCK_STATES.has(raw as TruckState) ? raw : '') as TruckState
+        const nextTs = (VALID_TRUCK_STATES.has(raw as TruckState) ? raw : '') as TruckState
+        if (this.truckState !== nextTs) this.truckState = nextTs
       } else if (msg.type === 'low' || msg.alarm !== undefined) {
         // 老版本车端全量低频帧/state 不带 truck_state 时显式清零，避免残留历史方向
-        this.truckState = ''
+        if (this.truckState !== '') this.truckState = ''
       }
       if (msg.faults !== undefined) {
         const parsed = parseVehicleFaults(msg.faults)
         if (parsed) {
-          this.faults = parsed
-          this.faultsKnown = true
+          if (!faultsEqual(this.faults, parsed)) this.faults = parsed
+          if (!this.faultsKnown) this.faultsKnown = true
         } else {
-          this.faults = emptyVehicleFaults()
-          this.faultsKnown = false
+          if (this.faults.active.length || this.faults.taskError || this.faults.lastRouteResult) {
+            this.faults = emptyVehicleFaults()
+          }
+          if (this.faultsKnown) this.faultsKnown = false
         }
       } else if (msg.type === 'low' || msg.alarm !== undefined) {
         // 老版本车端不带 faults 时清零，避免残留历史故障
-        this.faults = emptyVehicleFaults()
-        this.faultsKnown = false
+        if (this.faults.active.length || this.faults.taskError || this.faults.lastRouteResult) {
+          this.faults = emptyVehicleFaults()
+        }
+        if (this.faultsKnown) this.faultsKnown = false
       }
       if (msg.driver_status !== undefined) {
-        this.driverStatus = parseDriverStatus(msg.driver_status)
+        const parsedDs = parseDriverStatus(msg.driver_status)
+        if (
+          Boolean(this.driverStatus) !== Boolean(parsedDs) ||
+          (this.driverStatus &&
+            parsedDs &&
+            (this.driverStatus.systemStatus !== parsedDs.systemStatus ||
+              this.driverStatus.systemErrorCode !== parsedDs.systemErrorCode))
+        ) {
+          this.driverStatus = parsedDs
+        }
       } else if (msg.type === 'low' || msg.alarm !== undefined) {
-        this.driverStatus = null
-      }
-      if (msg.type === 'low' || msg.alarm !== undefined) {
-        this.lastLowUpdate = Date.now()
+        if (this.driverStatus !== null) this.driverStatus = null
       }
       if (msg.current_routes !== undefined) {
-        this.currentRoutes = msg.current_routes
-        const routes = msg.current_routes?.routes
-        this.routesKnown = typeof routes === 'string'
+        if (!shallowObjEqual(this.currentRoutes, msg.current_routes)) {
+          this.currentRoutes = msg.current_routes
+        }
+        const rk = typeof msg.current_routes?.routes === 'string'
+        if (this.routesKnown !== rk) this.routesKnown = rk
       }
-      if (msg.fork_info !== undefined) this.forkInfo = msg.fork_info
+      if (msg.fork_info !== undefined && !shallowObjEqual(this.forkInfo, msg.fork_info)) {
+        this.forkInfo = msg.fork_info
+      }
       if (msg.input || msg.output || msg.virtual) {
-        this.io = {
-          input: msg.input || this.io.input,
-          output: msg.output || this.io.output,
-          virtual: msg.virtual || this.io.virtual
+        const nextIn = msg.input || this.io.input
+        const nextOut = msg.output || this.io.output
+        const nextVirt = msg.virtual || this.io.virtual
+        if (!numArrEqual(this.io.input, nextIn) || !numArrEqual(this.io.output, nextOut) || !numArrEqual(this.io.virtual, nextVirt)) {
+          this.io = markRaw({
+            input: nextIn,
+            output: nextOut,
+            virtual: nextVirt
+          })
         }
       }
     },
@@ -318,7 +432,7 @@ export const useRobotStore = defineStore('robot', {
           const becameOnline = connected && !this.connected
           this.connected = connected
           if (becameOnline) {
-            // 车载屏/后台在 jarvis-g 未启动前先进入后，jarvis-g 上线瞬间自动补拉地图、参数与全量状态
+            // 车载屏在 jarvis-g 未启动前先进入后，jarvis-g 上线瞬间自动补拉地图、参数与全量状态
             void this.loadInitial()
           }
         },
@@ -347,31 +461,64 @@ export const useRobotStore = defineStore('robot', {
     },
 
     async refreshMap(expectedName?: string) {
+      // 防止高频 /ws/low 或重复事件并发拉取多份大地图 JSON（28万~108万点）撑爆浏览器内存
+      if (mapRefreshInFlight && expectedName && expectedName === lastMapRequestedName) {
+        return mapRefreshInFlight
+      }
       const seq = ++mapRefreshSeq
+      lastMapRequestedName = expectedName || this.mapName || ''
+      const job = (async () => {
+        try {
+          const fresh = await getMap()
+          if (seq !== mapRefreshSeq) return
+          const resolvedName = String(fresh?.name || expectedName || this.mapName || '')
+          const rawData = fresh?.data && typeof fresh.data === 'object' ? markRaw(fresh.data) : null
+          // 必须用 markRaw 禁止 Vue 3 深度代理海量 ObsPoints 点云数组，避免 GB 级内存泄漏
+          this.map = markRaw({ name: resolvedName, data: rawData })
+          if (resolvedName) {
+            this.mapName = resolvedName
+            lastMapRequestedName = resolvedName
+          }
+          lastMapFailedAt = 0
+          this.mapVersion += 1
+        } catch {
+          lastMapFailedAt = Date.now()
+          // 车端离线或取图失败时不覆写 robot.mapName，避免名实分裂
+        }
+      })()
+      mapRefreshInFlight = job
       try {
-        const fresh = await getMap()
-        if (seq !== mapRefreshSeq) return
-        this.map = fresh
-        if (fresh?.name) this.mapName = fresh.name
-        else if (expectedName) this.mapName = expectedName
-        this.mapVersion += 1
-      } catch {
-        // 车端离线或取图失败时不覆写 robot.mapName，避免名实分裂
+        await job
+      } finally {
+        if (mapRefreshInFlight === job) mapRefreshInFlight = null
       }
     },
 
     async loadInitial() {
+      if (loadInitialInFlight) return loadInitialInFlight
+      const job = (async () => {
+        try {
+          const state = await getState()
+          this.applyMessage(state)
+        } catch {
+          /* ignore */
+        }
+        // 已有同名地图数据时跳过重复全量拉取，避免重连时反复反序列化大地图 JSON
+        if (!this.map.data || (this.mapName && this.map.name !== this.mapName)) {
+          await this.refreshMap(this.mapName || undefined)
+        }
+        try {
+          const params = await getParamsInfo()
+          this.paramsInfo = params && typeof params === 'object' ? markRaw(params) : markRaw({})
+        } catch {
+          /* ignore */
+        }
+      })()
+      loadInitialInFlight = job
       try {
-        const state = await getState()
-        this.applyMessage(state)
-      } catch {
-        /* ignore */
-      }
-      await this.refreshMap()
-      try {
-        this.paramsInfo = await getParamsInfo()
-      } catch {
-        /* ignore */
+        await job
+      } finally {
+        if (loadInitialInFlight === job) loadInitialInFlight = null
       }
     }
   }

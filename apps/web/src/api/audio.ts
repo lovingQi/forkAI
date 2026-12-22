@@ -165,6 +165,7 @@ export class MicCapture {
       }
     }
     const emitChunk = (floats: Float32Array) => {
+      if (this.pending.length > this.srcRate * 2) this.pending.length = 0
       for (let i = 0; i < floats.length; i++) this.pending.push(floats[i])
       const block = Math.max(1, Math.floor(this.srcRate * 0.1))
       while (this.pending.length >= block) {

@@ -96,6 +96,8 @@ export function useWakeVoice() {
   function onPcm(pcm: ArrayBuffer) {
     if (pausedForPtt || echoBlocked || session.speaking) return
     if (ws && ws.readyState === WebSocket.OPEN) {
+      // 背压保护：发送队列积压超过 64KB 时丢弃新帧，防止语音通道拥塞导致浏览器内存持续增长
+      if (ws.bufferedAmount > 65536) return
       try {
         ws.send(pcm)
       } catch {
