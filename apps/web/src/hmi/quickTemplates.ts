@@ -5,9 +5,10 @@ import { compileTask, type HmiTaskMeta } from './taskCompiler'
 export type EndAction = 'none' | 'charge' | 'standby'
 
 export interface QuickDraft {
-  template: 'goto' | 'pallet' | 'fork' | 'charge' | 'head'
+  template: 'goto' | 'pallet' | 'fork' | 'fork_extend' | 'charge' | 'head'
   point: string
   forkPos: number
+  forkExtendPos?: number
   angle: number
   endAction: EndAction
 }
@@ -16,6 +17,7 @@ export const QUICK_TEMPLATES = [
   { id: 'goto', label: '前往点位' },
   { id: 'pallet', label: '取栈板' },
   { id: 'fork', label: '货叉升降' },
+  { id: 'fork_extend', label: '插齿伸缩' },
   { id: 'charge', label: '自动充电' },
   { id: 'head', label: '原地旋转' }
 ] as const
@@ -34,6 +36,9 @@ export function buildQuick(draft: QuickDraft, standbyPoint?: string | null): { f
   }
   const nodes: FlowDef['nodes'] = []
   if (draft.template === 'fork') nodes.push({ id: 'n1', type: 'focklift', params: { pos: draft.forkPos } })
+  if (draft.template === 'fork_extend') {
+    nodes.push({ id: 'n1', type: 'forkextend', params: { pos: draft.forkExtendPos ?? 0 } })
+  }
   if (draft.template === 'charge') nodes.push({ id: 'n1', type: 'charge', params: {} })
   if (draft.template === 'head') nodes.push({ id: 'n1', type: 'head', params: { angle: draft.angle } })
   if (draft.endAction === 'charge' && draft.template !== 'charge') {

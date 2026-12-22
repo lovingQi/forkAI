@@ -49,12 +49,22 @@ def _require(params: dict, *names: str) -> None:
         raise ValueError(f"缺 required 参数: {', '.join(missing)}")
 
 
+def _pick_int(params: dict, key: str, default: int) -> int:
+    v = params.get(key)
+    return default if v is None or v == "" else int(v)
+
+
+def _pick_num(params: dict, key: str, default: float) -> float:
+    v = params.get(key)
+    return default if v is None or v == "" else float(v)
+
+
 def _build_head(params: dict) -> dict:
     _require(params, "angle")
     return {
         "cmd": "head",
         "angle": params["angle"],
-        "speed": params.get("speed", 30),
+        "speed": _pick_num(params, "speed", 30),
         "steer_angle": 0,
         "use_pid": True,
     }
@@ -65,8 +75,8 @@ def _build_focklift(params: dict) -> dict:
     return {
         "cmd": "focklift",
         "pos": int(params["pos"]),
-        "wait": int(params.get("wait", 20)),
-        "tolerance": int(params.get("tolerance", 20)),
+        "wait": _pick_int(params, "wait", 20),
+        "tolerance": _pick_int(params, "tolerance", 20),
     }
 
 
@@ -75,8 +85,8 @@ def _build_forkextend(params: dict) -> dict:
     return {
         "cmd": "forkextend",
         "pos": int(params["pos"]),
-        "wait": int(params.get("wait", 20)),
-        "tolerance": int(params.get("tolerance", 5)),
+        "wait": _pick_int(params, "wait", 20),
+        "tolerance": _pick_int(params, "tolerance", 5),
     }
 
 
@@ -119,9 +129,9 @@ def _build_charge(params: dict) -> dict:
     return {
         "cmd": "charge",
         "goal": params.get("goal") or "auto",
-        "side": int(params.get("side", 0)),
-        "angle": int(params.get("angle", 5)),
-        "waitTime": int(params.get("waitTime", 10)),
+        "side": _pick_int(params, "side", 0),
+        "angle": _pick_int(params, "angle", 5),
+        "waitTime": _pick_int(params, "waitTime", 10),
     }
 
 

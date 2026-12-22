@@ -16,13 +16,13 @@ import asyncio
 import time
 
 from ..faults import describe_code, extract_faults
-from ..jarvis.fork_limits import clamp_get_pallet_heights
+from ..jarvis.fork_limits import clamp_get_pallet_heights, resolve_fork_extend_limits
 from ..jarvis.routes_builder import build_route
 from ..jarvis.station_names import resolve_station_fields
 from ..speak import render
 from ..trace_labels import node_step
 from ..tts.service import synthesize
-from .schema import build_units, _group_map, validate
+from .schema import build_units, _group_map, has_cycle, resolve_entry_unit, validate
 
 _NODE_TO_STEP = {
     "pending": "queued",
@@ -124,6 +124,11 @@ class FlowEngine:
         self._shutting_down = False
         self._estop_aborting = False
         self._estop_abort_detail = ""
+        self._is_loop = False
+        self._loop_iteration = 0
+        self._loop_max_iterations = 0
+        self._stop_after_round = False
+        self._visited_in_round: set[str] = set()
 
     # ---- 对外状态 ----
     def is_busy(self) -> bool:
@@ -142,8 +147,14 @@ class FlowEngine:
             "flowStatus": self._status,
             "currentNodeId": self._current_node_id,
             "nodeStates": dict(self._node_states),
+            "nodeFailures": dict(self._node_failures),
             "lastFailure": self.last_failure(),
             "failureAcked": self._last_failure_acked,
+            "isLoop": self._is_loop,
+            "iteration": self._loop_iteration,
+            "maxIterations": self._loop_max_iterations,
+            "stopAfterRound": self._stop_after_round,
+            "startedTs": self._started_ts,
         }
 
     def ack_failure(self) -> bool:
@@ -178,7 +189,7 @@ class FlowEngine:
         _units, adj, members, entries = build_units(ids, flow.get("edges") or [], member_of)
         ordered: list = []
         seen: set = set()
-        unit = sorted(entries)[0] if entries else None
+        unit = resolve_entry_unit(flow, _units, member_of, entries, has_cycles=has_cycle(_units, adj))
         guard = 0
         while unit and unit not in seen and guard < 1000:
             seen.add(unit)
@@ -234,6 +245,13 @@ class FlowEngine:
             "nodeId": node_id,
             "nodeStatus": node_status,
             "flowStatus": self._status,
+            "nodeStates": dict(self._node_states),
+            "nodeFailures": dict(self._node_failures),
+            "isLoop": self._is_loop,
+            "iteration": self._loop_iteration,
+            "maxIterations": self._loop_max_iterations,
+            "stopAfterRound": self._stop_after_round,
+            "startedTs": self._started_ts,
         }
         if node_id and node_status == "failed" and node_id in self._node_failures:
             payload["failure"] = self._node_failures[node_id]
@@ -345,6 +363,11 @@ class FlowEngine:
                         "currentUnit": self._current_unit,
                         "nodeStates": self._node_states,
                         "flowStatus": self._status,
+                        "isLoop": self._is_loop,
+                        "iteration": self._loop_iteration,
+                        "maxIterations": self._loop_max_iterations,
+                        "stopAfterRound": self._stop_after_round,
+                        "visitedInRound": sorted(self._visited_in_round),
                     },
                     ensure_ascii=False,
                 ),
@@ -386,6 +409,11 @@ class FlowEngine:
         }
         self._current_unit = snap.get("currentUnit")
         self._current_node_id = snap.get("currentNodeId")
+        self._is_loop = bool(snap.get("isLoop", False))
+        self._loop_iteration = int(snap.get("iteration", 1 if self._is_loop else 0))
+        self._loop_max_iterations = int(snap.get("maxIterations", 0))
+        self._stop_after_round = bool(snap.get("stopAfterRound", False))
+        self._visited_in_round = set(snap.get("visitedInRound") or [])
         self._pause_flag = True
         self._resume_event.clear()
         self._status = "paused"
@@ -442,6 +470,19 @@ class FlowEngine:
         self._estop_aborting = False
         self._estop_abort_detail = ""
         self._resume_event.clear()
+        _ids = [n["id"] for n in flow["nodes"]]
+        _errs: list = []
+        _member_of = _group_map(flow.get("parallel_groups") or [], set(_ids), _errs)
+        _units, _adj, _members, _entries = build_units(_ids, flow.get("edges") or [], _member_of)
+        _entry_u = resolve_entry_unit(
+            flow, _units, _member_of, _entries, has_cycles=has_cycle(_units, _adj)
+        )
+        self._is_loop = has_cycle(_units, _adj, start_unit=_entry_u)
+        loop_cfg = flow.get("loop") if isinstance(flow.get("loop"), dict) else {}
+        self._loop_max_iterations = int(loop_cfg.get("max_iterations") or 0) if self._is_loop else 0
+        self._loop_iteration = 1 if self._is_loop else 0
+        self._stop_after_round = False
+        self._visited_in_round = set()
         try:
             if self._tracer is not None:
                 self._trace_id = self._tracer.begin("flow", flow.get("name") or "", bind=False)
@@ -503,6 +544,20 @@ class FlowEngine:
             self._proceeded_node_id = None
             return False
         self._tr("TASK", f"节点 {self._current_node_id} 等待结束（操作员继续）", "ok")
+        return True
+
+    def request_stop_after_round(self, enabled: bool = True) -> bool:
+        """循环任务柔性停止：跑完当前轮后正常结束，不中途打断正在执行的节点。"""
+        if not self.is_busy() or not self._is_loop:
+            return False
+        self._stop_after_round = bool(enabled)
+        self._save_snapshot()
+        self._emit()
+        self._tr(
+            "TASK",
+            "已设置：本轮循环结束后停止" if self._stop_after_round else "已取消：本轮结束后停止",
+            "warn" if self._stop_after_round else "info",
+        )
         return True
 
     async def abort_on_estop(self, detail: str = "任务执行期间检测到急停触发，已中止任务流") -> bool:
@@ -581,11 +636,18 @@ class FlowEngine:
                 (self._cfg.get("taskflow") or {}).get("node_timeout_s", 120)
             )
 
-        unit = start_unit if start_unit in _units else (sorted(entries)[0] if entries else None)
+        entry_unit = resolve_entry_unit(
+            flow, _units, member_of, entries, has_cycles=has_cycle(_units, adj)
+        )
+        unit = start_unit if start_unit in _units else entry_unit
         final = "succeeded"
+        round_start = time.monotonic()
+        consecutive_fail_loops = 0
+        max_consecutive_fail_loops = 5
         try:
             while unit:
                 self._current_unit = unit
+                self._visited_in_round.add(unit)
                 outcome = await self._run_unit(unit, members[unit], node_by_id)
                 if outcome == "succeeded":
                     nxt = adj[unit]["success"]
@@ -597,6 +659,53 @@ class FlowEngine:
                     if nxt is None:
                         final = "failed"
                         break
+                # 即将沿回边跳回本轮已执行过的单元 → 刚完成一轮循环
+                if nxt in self._visited_in_round:
+                    round_final = "failed" if outcome != "succeeded" else "succeeded"
+                    if self._stop_after_round:
+                        self._tr("TASK", f"第 {self._loop_iteration} 轮循环完成，按指令安全停止", "ok" if round_final == "succeeded" else "fail")
+                        final = round_final
+                        break
+                    if self._loop_max_iterations > 0 and self._loop_iteration >= self._loop_max_iterations:
+                        self._tr(
+                            "TASK",
+                            f"已完成全部 {self._loop_max_iterations} 轮循环" if round_final == "succeeded" else f"第 {self._loop_max_iterations} 轮失败，已达循环上限",
+                            "ok" if round_final == "succeeded" else "fail",
+                        )
+                        final = round_final
+                        break
+                    if outcome == "succeeded":
+                        consecutive_fail_loops = 0
+                    else:
+                        consecutive_fail_loops += 1
+                        if consecutive_fail_loops >= max_consecutive_fail_loops:
+                            self._tr(
+                                "TASK",
+                                f"连续 {consecutive_fail_loops} 次沿失败回边重试仍失败，触发安全熔断停止",
+                                "fail",
+                            )
+                            final = "failed"
+                            break
+                    # 防空转安全节流：避免纯零耗时节点死循环打满 CPU/总线
+                    elapsed = time.monotonic() - round_start
+                    if elapsed < 0.3:
+                        await asyncio.sleep(0.3 - elapsed)
+                    self._loop_iteration += 1
+                    self._visited_in_round.clear()
+                    self._node_states = {n["id"]: "pending" for n in flow["nodes"]}
+                    self._node_failures = {}
+                    # 先推进当前单元并清空当前节点再广播/落盘，避免崩溃恢复重跑上一轮尾节点
+                    self._current_unit = nxt
+                    self._current_node_id = None
+                    round_start = time.monotonic()
+                    round_label = (
+                        f"第 {self._loop_iteration}/{self._loop_max_iterations} 轮"
+                        if self._loop_max_iterations > 0
+                        else f"第 {self._loop_iteration} 轮（无限循环）"
+                    )
+                    self._tr("TASK", f"进入循环 {round_label}", "info")
+                    self._emit()
+                    self._save_snapshot()
                 unit = nxt
             self._set_flow_status(final)
         except _EstopAbort as e:
@@ -694,6 +803,32 @@ class FlowEngine:
             params = clamp_get_pallet_heights(
                 params, self._cfg, getattr(self._jarvis, "last_fork_info", None)
             )
+        if ntype == "forkextend":
+            fork_info = getattr(self._jarvis, "last_fork_info", None)
+            if not isinstance(fork_info, dict) or not fork_info:
+                try:
+                    st_now = await self._jarvis.get_state()
+                    fork_info = st_now.get("fork_info") if isinstance(st_now, dict) else None
+                except Exception:
+                    fork_info = None
+            if isinstance(fork_info, dict) and fork_info and "fork_cur_dis" not in fork_info:
+                self._record_node_failure(
+                    node, "FORKAI_FORK_UNSUPPORTED", "当前车型不支持插齿伸缩（缺少 fork_cur_dis）"
+                )
+                return False
+            lo, hi = resolve_fork_extend_limits(self._cfg, fork_info)
+            try:
+                want_pos = float(params.get("pos"))
+            except (TypeError, ValueError):
+                self._record_node_failure(node, "FORKAI_FORK_OUT_OF_RANGE", "插齿伸缩目标位置参数无效")
+                return False
+            if want_pos < lo or want_pos > hi:
+                self._record_node_failure(
+                    node,
+                    "FORKAI_FORK_OUT_OF_RANGE",
+                    f"目标伸缩 {want_pos:g}mm 超出当前车型行程（{lo}–{hi}mm）",
+                )
+                return False
         route = build_route(ntype, params)
         route_name = route["name"]
         # 下发前采样基线（朝向 + 车端 task_error/last_route_result 序号），
@@ -1024,7 +1159,8 @@ class FlowEngine:
         params = node.get("params") or {}
         if ntype == "focklift":
             target = int(params.get("pos", 0))
-            tol = max(int(params.get("tolerance", 20)), 10)
+            raw_tol = params.get("tolerance")
+            tol = max(int(20 if raw_tol is None or raw_tol == "" else raw_tol), 10)
             h = (state.get("fork_info") or {}).get("fork_height")
             if not isinstance(h, (int, float)):
                 return False, "FORKAI_FORK_MISMATCH", f"无法读取当前叉高（目标 {target}mm）"
@@ -1033,7 +1169,8 @@ class FlowEngine:
             return False, "FORKAI_FORK_MISMATCH", f"当前叉高 {h:.0f}mm，目标 {target}±{tol}mm"
         if ntype == "forkextend":
             target = int(params.get("pos", 0))
-            tol = max(int(params.get("tolerance", 5)), 5)
+            raw_tol = params.get("tolerance")
+            tol = max(int(5 if raw_tol is None or raw_tol == "" else raw_tol), 5)
             cur_dis = (state.get("fork_info") or {}).get("fork_cur_dis")
             if not isinstance(cur_dis, (int, float)):
                 return False, "FORKAI_FORK_MISMATCH", f"无法读取当前叉尺（目标 {target}mm）"

@@ -67,6 +67,36 @@
             </div>
           </div>
 
+          <div v-else-if="draft.template === 'fork_extend'" class="num-panel">
+            <div class="num-readout hmi-num">
+              <strong>{{ draft.forkExtendPos }}</strong>
+              <span>mm</span>
+            </div>
+            <div class="stepper-row">
+              <button type="button" class="hmi-btn step-btn" @click="stepExtend(-50)">
+                <HmiIcon name="minus" :size="22" />
+                <span>50</span>
+              </button>
+              <input v-model.number="draft.forkExtendPos" type="number" class="num-input hmi-num" />
+              <button type="button" class="hmi-btn step-btn" @click="stepExtend(50)">
+                <HmiIcon name="plus" :size="22" />
+                <span>50</span>
+              </button>
+            </div>
+            <div class="preset-row">
+              <button
+                v-for="val in extendPresets"
+                :key="val"
+                type="button"
+                class="hmi-btn preset-btn hmi-num"
+                :class="{ on: draft.forkExtendPos === val }"
+                @click="draft.forkExtendPos = val"
+              >
+                {{ val === 0 ? '0 mm (收回)' : `${val} mm` }}
+              </button>
+            </div>
+          </div>
+
           <div v-else-if="draft.template === 'head'" class="num-panel">
             <div class="num-readout hmi-num">
               <strong>{{ draft.angle }}</strong>
@@ -157,19 +187,40 @@ const router = useRouter()
 const hmi = useHmiStore()
 const consoleStore = useConsoleStore()
 const robot = useRobotStore()
-const draft = reactive<QuickDraft>({ template: 'goto', point: '', forkPos: 120, angle: 90, endAction: 'none' })
+const draft = reactive<QuickDraft>({
+  template: 'goto',
+  point: '',
+  forkPos: 120,
+  forkExtendPos: 0,
+  angle: 90,
+  endAction: 'none'
+})
 const box = { confirmButtonText: '确定', cancelButtonText: '取消' }
 
 const META: Record<QuickDraft['template'], { icon: HmiIconName; desc: string }> = {
   goto: { icon: 'pin', desc: '自主导航前往目标点' },
   pallet: { icon: 'pallet', desc: '到位识别并叉取栈板' },
   fork: { icon: 'fork', desc: '精准调节货叉高度' },
+  fork_extend: { icon: 'fork-extend', desc: '精准调节插齿前移伸出' },
   charge: { icon: 'charge', desc: '自主返航对接充电桩' },
   head: { icon: 'rotate', desc: '按设定角度原地旋转' }
 }
 
-const templateCards = QUICK_TEMPLATES.map((t) => ({ ...t, ...META[t.id] }))
-const activeCard = computed(() => templateCards.find((t) => t.id === draft.template) || templateCards[0])
+const hasForkExtend = computed(() => {
+  const info = robot.forkInfo
+  if (!info || Object.keys(info).length === 0) return true
+  return Object.prototype.hasOwnProperty.call(info, 'fork_cur_dis')
+})
+
+const templateCards = computed(() =>
+  QUICK_TEMPLATES.filter((t) => t.id !== 'fork_extend' || hasForkExtend.value).map((t) => ({
+    ...t,
+    ...META[t.id]
+  }))
+)
+const activeCard = computed(
+  () => templateCards.value.find((t) => t.id === draft.template) || templateCards.value[0]
+)
 
 const endOptions: Array<{ id: EndAction; label: string; icon: HmiIconName }> = [
   { id: 'none', label: '停在原地', icon: 'stop' },
@@ -198,10 +249,31 @@ function stepFork(delta: number) {
   draft.forkPos = Math.min(max, Math.max(min, Math.round((Number(draft.forkPos) || min) + delta)))
 }
 
+const extendLimits = computed(() => {
+  const base = consoleStore.status?.limits?.forkExtend
+  const min = Math.max(0, base?.min ?? 0)
+  const cap = base?.max ?? 640
+  const maxDis = Number(robot.forkInfo?.fork_max_dis)
+  const max = Number.isFinite(maxDis) && maxDis > min ? Math.min(Math.round(maxDis), cap) : cap
+  const confirmThreshold =
+    base?.confirmThreshold ?? consoleStore.status?.limits?.forkLift?.confirmThreshold ?? 100
+  return { min, max, confirmThreshold }
+})
+const extendPresets = computed(() => {
+  const { min, max } = extendLimits.value
+  return [min, Math.round(max * 0.35), Math.round(max * 0.7), max].filter((v, i, arr) => arr.indexOf(v) === i)
+})
+
+function stepExtend(delta: number) {
+  const { min, max } = extendLimits.value
+  draft.forkExtendPos = Math.min(max, Math.max(min, Math.round((Number(draft.forkExtendPos) || min) + delta)))
+}
+
 const paramHeading = computed(() => {
   if (draft.template === 'goto') return '选择目标点位'
   if (draft.template === 'pallet') return '选择取栈板点位'
   if (draft.template === 'fork') return '目标叉高（毫米）'
+  if (draft.template === 'fork_extend') return '目标伸缩距离（毫米）'
   if (draft.template === 'head') return '旋转角度'
   return '自动充电确认'
 })
@@ -211,6 +283,7 @@ const paramSub = computed(() => {
     return draft.point ? `已选择点位：${draft.point}` : '请点击下方地图点位'
   }
   if (draft.template === 'fork') return `允许范围 ${forkLimits.value.min} – ${forkLimits.value.max} mm`
+  if (draft.template === 'fork_extend') return `允许范围 ${extendLimits.value.min} – ${extendLimits.value.max} mm`
   if (draft.template === 'head') return '正数逆时针，负数顺时针'
   return '无需额外参数，可直接执行'
 })
@@ -220,6 +293,7 @@ const summaryText = computed(() => {
   if (draft.template === 'goto') main = draft.point ? `前往 ${draft.point}` : '前往（待选点位）'
   else if (draft.template === 'pallet') main = draft.point ? `前往 ${draft.point} 并取栈板` : '取栈板（待选点位）'
   else if (draft.template === 'fork') main = `货叉升降至 ${draft.forkPos} mm`
+  else if (draft.template === 'fork_extend') main = `插齿伸缩至 ${draft.forkExtendPos} mm`
   else if (draft.template === 'head') main = `原地旋转 ${draft.angle}°`
   const tail = endOptions.find((o) => o.id === draft.endAction)?.label
   return draft.endAction === 'none' ? main : `${main} → ${tail}`
@@ -228,10 +302,43 @@ const summaryText = computed(() => {
 async function run() {
   const limits = forkLimits.value
   if (draft.template === 'fork') {
-    draft.forkPos = Math.min(limits.max, Math.max(limits.min, draft.forkPos))
-    const current = Number(robot.forkInfo?.fork_height ?? draft.forkPos)
+    const rawPos = Number(draft.forkPos)
+    if (!Number.isFinite(rawPos)) {
+      ElMessage.warning('请输入有效的目标叉高（毫米）')
+      return
+    }
+    draft.forkPos = Math.min(limits.max, Math.max(limits.min, Math.round(rawPos)))
+    const current = Number(robot.forkInfo?.fork_height ?? limits.min)
     if (Math.abs(draft.forkPos - current) > limits.confirmThreshold) {
-      await ElMessageBox.confirm(`叉高将从 ${current} 调到 ${draft.forkPos} 毫米`, '确认货叉', box)
+      try {
+        await ElMessageBox.confirm(`叉高将从 ${current} 调到 ${draft.forkPos} 毫米`, '确认货叉', box)
+      } catch {
+        return
+      }
+    }
+  }
+  if (draft.template === 'fork_extend') {
+    if (!hasForkExtend.value) {
+      ElMessage.warning('当前车型不支持插齿伸缩')
+      return
+    }
+    const extLim = extendLimits.value
+    const rawPos = Number(draft.forkExtendPos)
+    if (draft.forkExtendPos == null || !Number.isFinite(rawPos)) {
+      ElMessage.warning('请输入有效的伸缩目标距离（毫米）')
+      return
+    }
+    const target = Math.min(extLim.max, Math.max(extLim.min, Math.round(rawPos)))
+    draft.forkExtendPos = target
+    const hasLiveCur =
+      robot.forkInfo && Object.prototype.hasOwnProperty.call(robot.forkInfo, 'fork_cur_dis')
+    const current = hasLiveCur ? Number(robot.forkInfo.fork_cur_dis ?? 0) : 0
+    if (Math.abs(target - current) > extLim.confirmThreshold) {
+      try {
+        await ElMessageBox.confirm(`插齿伸缩将从 ${current} 调到 ${target} 毫米`, '确认插齿伸缩', box)
+      } catch {
+        return
+      }
     }
   }
   const built = buildQuick(draft, hmi.settings.standbyPoint)

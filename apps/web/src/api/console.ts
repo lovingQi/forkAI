@@ -10,7 +10,7 @@ export type ConsoleStatus = {
     trans: { min: number; max: number; step: number; default: number; unsafeMax: number }
     rot: number
     forkLift: { min: number; max: number; step: number; confirmThreshold: number }
-    forkExtend: { min: number; max: number; step: number; tolerance: number }
+    forkExtend: { min: number; max: number; step: number; tolerance: number; confirmThreshold?: number }
   }
 }
 

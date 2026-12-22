@@ -119,6 +119,7 @@ class ConsoleController:
                     "max": ext_max,
                     "step": self._ext_step,
                     "tolerance": self._ext_tol,
+                    "confirmThreshold": self._confirm_threshold,
                 },
             },
         }

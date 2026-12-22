@@ -36,14 +36,14 @@
 
           <div class="field-group">
             <span class="field-label">到点动作</span>
-            <div class="seg-3">
+            <div class="seg-4">
               <button
                 v-for="act in actionOptions"
                 :key="act.id"
                 type="button"
                 class="hmi-btn seg-sm"
                 :class="{ on: step.action === act.id }"
-                @click="step.action = act.id"
+                @click="selectAction(step, act.id)"
               >
                 <HmiIcon :name="act.icon" :size="18" />
                 <span>{{ act.label }}</span>
@@ -52,6 +52,28 @@
             <div v-if="step.action === 'fork'" class="fork-row">
               <span>目标叉高（毫米）</span>
               <input v-model.number="step.forkPos" type="number" class="fork-input hmi-num" placeholder="叉高毫米" />
+            </div>
+            <div v-if="step.action === 'fork_extend'" class="fork-extend-box">
+              <div class="fork-row">
+                <span>目标伸缩距离（0–{{ extendLimits.max }} 毫米）</span>
+                <input
+                  v-model.number="step.forkExtendPos"
+                  type="number"
+                  :min="extendLimits.min"
+                  :max="extendLimits.max"
+                  class="fork-input hmi-num"
+                  placeholder="伸缩毫米"
+                />
+              </div>
+              <div class="fork-presets">
+                <button type="button" class="hmi-btn sm" @click="step.forkExtendPos = 0">全缩 0mm</button>
+                <button type="button" class="hmi-btn sm" @click="step.forkExtendPos = Math.round(extendLimits.max / 2)">
+                  半伸 {{ Math.round(extendLimits.max / 2) }}mm
+                </button>
+                <button type="button" class="hmi-btn sm" @click="step.forkExtendPos = extendLimits.max">
+                  全伸 {{ extendLimits.max }}mm
+                </button>
+              </div>
             </div>
           </div>
 
@@ -75,7 +97,7 @@
         <button
           type="button"
           class="add-step-btn"
-          @click="steps.push({ point: '', action: 'none', forkPos: 120, dwell: 0 })"
+          @click="steps.push({ point: '', action: 'none', forkPos: 120, forkExtendPos: 0, dwell: 0 })"
         >
           <HmiIcon name="plus" :size="24" />
           <span>加一步</span>
@@ -140,7 +162,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { createFlow, getFlow, updateFlow } from '@/api/flows'
@@ -164,11 +186,41 @@ const endAction = ref<'none' | 'charge' | 'standby'>('none')
 const createdTs = ref(Date.now())
 const flowId = ref('')
 
-const actionOptions: Array<{ id: HmiStep['action']; label: string; icon: HmiIconName }> = [
-  { id: 'none', label: '到点不动作', icon: 'stop' },
-  { id: 'get_pallet', label: '取栈板', icon: 'pallet' },
-  { id: 'fork', label: '货叉升降', icon: 'fork' }
-]
+const hasForkExtend = computed(() => {
+  const info = robot.forkInfo
+  if (!info || Object.keys(info).length === 0) return true
+  return Object.prototype.hasOwnProperty.call(info, 'fork_cur_dis')
+})
+
+const actionOptions = computed<Array<{ id: HmiStep['action']; label: string; icon: HmiIconName }>>(() => {
+  const base: Array<{ id: HmiStep['action']; label: string; icon: HmiIconName }> = [
+    { id: 'none', label: '到点不动作', icon: 'stop' },
+    { id: 'get_pallet', label: '取栈板', icon: 'pallet' },
+    { id: 'fork', label: '货叉升降', icon: 'fork' }
+  ]
+  if (hasForkExtend.value) {
+    base.push({ id: 'fork_extend', label: '插齿伸缩', icon: 'fork-extend' })
+  }
+  return base
+})
+
+const extendLimits = computed(() => {
+  const base = consoleStore.status?.limits?.forkExtend
+  const min = Math.max(0, base?.min ?? 0)
+  const cap = base?.max ?? 640
+  const maxDis = Number(robot.forkInfo?.fork_max_dis)
+  const max = Number.isFinite(maxDis) && maxDis > min ? Math.min(Math.round(maxDis), cap) : cap
+  const confirmThreshold =
+    base?.confirmThreshold ?? consoleStore.status?.limits?.forkLift?.confirmThreshold ?? 100
+  return { min, max, confirmThreshold }
+})
+
+function selectAction(step: HmiStep, id: HmiStep['action']) {
+  step.action = id
+  if (id === 'fork_extend' && step.forkExtendPos == null) {
+    step.forkExtendPos = 0
+  }
+}
 
 const dwellOptions = [
   { value: 0, label: '不停留' },
@@ -197,15 +249,39 @@ async function save() {
     return
   }
   const limits = consoleStore.status?.limits?.forkLift
+  const extLim = extendLimits.value
   for (const step of steps.value) {
-    if (step.action !== 'fork' || !limits || step.forkPos == null) continue
-    step.forkPos = Math.min(limits.max, Math.max(limits.min, step.forkPos))
-    const current = Number(robot.forkInfo?.fork_height ?? step.forkPos)
-    if (Math.abs(step.forkPos - current) > limits.confirmThreshold) {
-      try {
-        await ElMessageBox.confirm(`叉高将调到 ${step.forkPos} 毫米`, '确认货叉', box)
-      } catch {
+    if (step.action === 'fork' && limits && step.forkPos != null) {
+      step.forkPos = Math.min(limits.max, Math.max(limits.min, step.forkPos))
+      const current = Number(robot.forkInfo?.fork_height ?? step.forkPos)
+      if (Math.abs(step.forkPos - current) > limits.confirmThreshold) {
+        try {
+          await ElMessageBox.confirm(`叉高将调到 ${step.forkPos} 毫米`, '确认货叉', box)
+        } catch {
+          return
+        }
+      }
+    }
+    if (step.action === 'fork_extend') {
+      if (!hasForkExtend.value) {
+        ElMessage.warning('当前车型不支持插齿伸缩动作')
         return
+      }
+      const rawPos = Number(step.forkExtendPos)
+      if (step.forkExtendPos == null || !Number.isFinite(rawPos)) {
+        ElMessage.warning('请填写有效的插齿伸缩目标距离（毫米）')
+        return
+      }
+      step.forkExtendPos = Math.min(extLim.max, Math.max(extLim.min, Math.round(rawPos)))
+      const hasLiveCur =
+        robot.forkInfo && Object.prototype.hasOwnProperty.call(robot.forkInfo, 'fork_cur_dis')
+      const current = hasLiveCur ? Number(robot.forkInfo.fork_cur_dis ?? 0) : 0
+      if (Math.abs(step.forkExtendPos - current) > extLim.confirmThreshold) {
+        try {
+          await ElMessageBox.confirm(`插齿伸缩将调到 ${step.forkExtendPos} 毫米`, '确认插齿伸缩', box)
+        } catch {
+          return
+        }
       }
     }
   }
@@ -362,10 +438,22 @@ onMounted(async () => {
   color: var(--hmi-muted);
 }
 
-.seg-3 {
+.seg-4 {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.fork-extend-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fork-presets {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .seg-5 {

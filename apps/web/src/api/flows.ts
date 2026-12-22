@@ -14,9 +14,15 @@ export interface FlowEdge {
   on: 'success' | 'fail'
 }
 
+export interface FlowLoopConfig {
+  max_iterations?: number
+}
+
 export interface FlowDef {
   id?: string
   name: string
+  entry?: string
+  loop?: FlowLoopConfig
   nodes: FlowNode[]
   edges: FlowEdge[]
   parallel_groups?: string[][]
@@ -39,8 +45,14 @@ export interface EngineStatus {
   flowStatus: string
   currentNodeId: string | null
   nodeStates: Record<string, string>
+  nodeFailures?: Record<string, FlowFailure>
   lastFailure?: FlowFailure | null
   failureAcked?: boolean
+  isLoop?: boolean
+  iteration?: number
+  maxIterations?: number
+  stopAfterRound?: boolean
+  startedTs?: number
 }
 
 export async function listFlows(): Promise<FlowSummary[]> {
@@ -91,6 +103,11 @@ export async function cancelFlow() {
 export async function proceedFlow() {
   const { data } = await http.post('/flow-engine/proceed')
   return data
+}
+
+export async function stopFlowAfterRound(enabled = true) {
+  const { data } = await http.post('/flow-engine/stop-after-round', { enabled })
+  return data as { succeed: boolean; stopAfterRound: boolean }
 }
 
 export async function ackFlowFailure() {

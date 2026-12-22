@@ -230,6 +230,12 @@ export const useSessionStore = defineStore('session', {
     flowId: '' as string,
     currentNodeId: '' as string,
     flowNodeStates: {} as Record<string, string>,
+    flowNodeFailures: {} as Record<string, FlowFailure>,
+    flowIsLoop: false,
+    flowIteration: 0,
+    flowMaxIterations: 0,
+    flowStopAfterRound: false,
+    flowStartedTs: 0,
     lastFlowFailure: null as FlowFailure | null,
     activeFailure: null as FlowFailure | null,
     dismissedFailureKey: loadDismissedFailureKey(),
@@ -357,9 +363,19 @@ export const useSessionStore = defineStore('session', {
         if (p.flowStatus) this.flowStatus = p.flowStatus
         if (p.flowId) this.flowId = p.flowId
         if (p.nodeId) this.currentNodeId = p.nodeId
-        if (p.nodeId && p.nodeStatus) {
+        if (p.nodeStates && typeof p.nodeStates === 'object') {
+          this.flowNodeStates = { ...p.nodeStates }
+        } else if (p.nodeId && p.nodeStatus) {
           this.flowNodeStates = { ...this.flowNodeStates, [p.nodeId]: p.nodeStatus }
         }
+        if (p.nodeFailures && typeof p.nodeFailures === 'object') {
+          this.flowNodeFailures = { ...p.nodeFailures }
+        }
+        if (typeof p.isLoop === 'boolean') this.flowIsLoop = p.isLoop
+        if (typeof p.iteration === 'number') this.flowIteration = p.iteration
+        if (typeof p.maxIterations === 'number') this.flowMaxIterations = p.maxIterations
+        if (typeof p.stopAfterRound === 'boolean') this.flowStopAfterRound = p.stopAfterRound
+        if (typeof p.startedTs === 'number') this.flowStartedTs = p.startedTs
         if (p.flowStatus === 'running') {
           this.activeFailure = null
           this.lastFlowFailure = null
@@ -398,6 +414,12 @@ export const useSessionStore = defineStore('session', {
       this.flowId = st.flowId || ''
       this.currentNodeId = st.currentNodeId || ''
       this.flowNodeStates = st.nodeStates || {}
+      this.flowNodeFailures = st.nodeFailures || {}
+      this.flowIsLoop = !!st.isLoop
+      this.flowIteration = st.iteration ?? 0
+      this.flowMaxIterations = st.maxIterations ?? 0
+      this.flowStopAfterRound = !!st.stopAfterRound
+      this.flowStartedTs = st.startedTs ?? 0
       if (st.lastFailure && typeof st.lastFailure === 'object') {
         this.lastFlowFailure = st.lastFailure
         const key = failureFingerprint(st.lastFailure)

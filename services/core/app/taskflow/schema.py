@@ -1,9 +1,11 @@
-"""FlowJSON 结构定义与校验（步骤35）。
+"""FlowJSON 结构定义与校验（步骤35；扩展循环任务支持）。
 
 结构：
     {
       "id": "uuid", "name": "标准取货流程",
-      "nodes": [{"id": "n1", "type": "focklift|head|follow_back|get_pallet|charge|drive|auto_drive|wait",
+      "entry": "n1",                                # 可选；成环循环流时指定起点节点
+      "loop": {"max_iterations": 0},                # 可选；0=无限循环，1..999=指定轮次
+      "nodes": [{"id": "n1", "type": "focklift|forkextend|head|follow_back|get_pallet|charge|drive|auto_drive|wait",
                  "params": {...}}],
       "edges": [{"from": "n1", "to": "n2", "on": "success|fail"}],
       "parallel_groups": [["n3", "n4"]],           # 可选
@@ -15,12 +17,17 @@
 - auto_drive 节点（前往点位）：params {goal_name}，必须非空
 - wait 节点（停留等待）：params {time}，整数秒，0–3600，-1 为一直等待
 - 可选 "meta"（车载屏任务标记等），引擎不读取
-- 入口节点 = 无入边的节点（必须恰好 1 个，并行组视作整体）
+- 无环流入口节点 = 无入边的节点（必须恰好 1 个，并行组视作整体）；
+  循环流通过 entry 指定起点（未指定时若无入度 0 节点则默认取首个节点单元）
 """
+import math
+
 from ..tasks.schemas import TASK_SCHEMAS
 
 NODE_TYPES = {"focklift", "forkextend", "head", "follow_back", "get_pallet", "charge", "drive", "auto_drive", "wait"}
 WAIT_MAX_S = 3600
+LOOP_MAX_ITERATIONS = 999
+FORK_EXTEND_HARD_MAX_MM = 2000
 
 # route cmd → tasks/schemas.py 的意图名（复用其 required 参数定义）
 _CMD_INTENT = {
@@ -47,6 +54,16 @@ def validate(flow) -> list:
     if not isinstance(groups, list):
         return ["parallel_groups 必须是数组"]
 
+    loop_cfg = flow.get("loop")
+    if loop_cfg is not None:
+        if not isinstance(loop_cfg, dict):
+            errors.append("loop 必须是对象")
+        else:
+            mi = loop_cfg.get("max_iterations")
+            if mi is not None:
+                if isinstance(mi, bool) or not isinstance(mi, int) or not (0 <= mi <= LOOP_MAX_ITERATIONS):
+                    errors.append(f"loop.max_iterations 必须为 0（无限）或 1–{LOOP_MAX_ITERATIONS} 的整数")
+
     ids: list = []
     for n in nodes:
         if not isinstance(n, dict):
@@ -68,8 +85,13 @@ def validate(flow) -> list:
                 errors.append(f"{nid}: drive 缺 required 参数 duration_s")
         elif ntype in ("focklift", "forkextend"):
             for p in _FOCKLIFT_REQUIRED:
-                if params.get(p) is None:
+                v = params.get(p)
+                if v is None:
                     errors.append(f"{nid}: {ntype} 缺 required 参数 {p}")
+                elif isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+                    errors.append(f"{nid}: {ntype} 参数 {p} 必须为有限数字")
+                elif ntype == "forkextend" and not (0 <= float(v) <= FORK_EXTEND_HARD_MAX_MM):
+                    errors.append(f"{nid}: forkextend 参数 pos 必须为 0–{FORK_EXTEND_HARD_MAX_MM} 的数字")
         elif ntype == "auto_drive":
             goal = params.get("goal_name")
             if not isinstance(goal, str) or not goal.strip():
@@ -85,6 +107,12 @@ def validate(flow) -> list:
                     errors.append(f"{nid}: 缺 required 参数 {pname}")
 
     idset = set(ids)
+    entry_id = flow.get("entry")
+    if entry_id is not None and entry_id != "":
+        if not isinstance(entry_id, str) or entry_id not in idset:
+            errors.append(f"入口节点 entry 不存在: {entry_id}")
+            entry_id = None
+
     out_count: dict = {}
     for e in edges:
         if not isinstance(e, dict):
@@ -95,6 +123,8 @@ def validate(flow) -> list:
             errors.append(f"边 from 引用不存在: {f}")
         if t not in idset:
             errors.append(f"边 to 引用不存在: {t}")
+        if f and t and f == t:
+            errors.append(f"不允许节点自环连线: {f}->{t}")
         if on not in ("success", "fail"):
             errors.append(f"边 on 非法（须 success|fail）: {on}")
             continue
@@ -104,13 +134,71 @@ def validate(flow) -> list:
             errors.append(f"节点 {f} 的 {on} 出边多于一条")
 
     member_of = _group_map(groups, idset, errors)
-    units, adj, _members, _entry = build_units(ids, edges, member_of)
-    if len(_entry) != 1:
-        errors.append(f"入口节点必须恰好1个（并行组视作整体），当前 {len(_entry)} 个: {sorted(_entry)}")
+    units, adj, _members, entries = build_units(ids, edges, member_of)
     cycles = _find_cycles(units, adj)
-    if cycles:
-        errors.append(f"存在环: {cycles}")
+
+    entry_unit = resolve_entry_unit(flow, units, member_of, entries, has_cycles=bool(cycles))
+    if entry_unit is None:
+        errors.append(f"入口节点必须恰好1个（并行组视作整体），当前 {len(entries)} 个: {sorted(entries)}")
+    else:
+        extra_entries = entries - {entry_unit}
+        if extra_entries:
+            errors.append(f"存在多个入口节点（请连接所有孤立节点）: {sorted(extra_entries)}")
+        reachable = _reachable_units(entry_unit, adj)
+        unreachable = [u for u in units if u not in reachable]
+        if unreachable:
+            errors.append(f"存在无法从起点到达的孤立节点或子环: {sorted(unreachable)}")
+
     return errors
+
+
+def resolve_entry_unit(
+    flow: dict,
+    units: list,
+    member_of: dict,
+    entries: set,
+    has_cycles: bool | None = None,
+) -> str | None:
+    """解析流程起点单元。
+
+    优先级：
+    1. 显式 flow["entry"]（节点 id 映射到对应单元）
+    2. 唯一无入边单元（len(entries) == 1）
+    3. 纯首尾相接循环流（len(entries) == 0 且成环）回退到首个单元 units[0]
+    """
+    entry_id = flow.get("entry") if isinstance(flow, dict) else None
+    if isinstance(entry_id, str) and entry_id:
+        u = f"g{member_of[entry_id]}" if entry_id in member_of else entry_id
+        if u in units:
+            return u
+    if len(entries) == 1:
+        return sorted(entries)[0]
+    if len(entries) == 0 and has_cycles and units:
+        return units[0]
+    return None
+
+
+def _reachable_units(start_unit: str, adj: dict) -> set:
+    seen: set = set()
+    stack = [start_unit]
+    while stack:
+        u = stack.pop()
+        if u in seen or u not in adj:
+            continue
+        seen.add(u)
+        for on in ("success", "fail"):
+            v = adj[u].get(on)
+            if v is not None and v not in seen:
+                stack.append(v)
+    return seen
+
+
+def has_cycle(units: list, adj: dict, start_unit: str | None = None) -> bool:
+    if start_unit is not None:
+        reach = _reachable_units(start_unit, adj)
+        sub_units = [u for u in units if u in reach]
+        return bool(_find_cycles(sub_units, adj))
+    return bool(_find_cycles(units, adj))
 
 
 def _group_map(groups: list, idset: set, errors: list) -> dict:
@@ -155,7 +243,12 @@ def build_units(ids: list, edges: list, member_of: dict):
     adj: dict = {u: {"success": None, "fail": None} for u in units}
     indeg: dict = {}
     for e in edges:
-        a, b = unit_of(e["from"]), unit_of(e["to"])
+        f_id, t_id = e.get("from"), e.get("to")
+        if f_id not in member_of and f_id not in members:
+            continue
+        if t_id not in member_of and t_id not in members:
+            continue
+        a, b = unit_of(f_id), unit_of(t_id)
         if a == b:
             continue
         on = e.get("on")

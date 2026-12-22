@@ -68,6 +68,12 @@
       <path d="M7 14h9" />
       <path d="M16 5v6M13.5 7.5 16 5l2.5 2.5" />
     </template>
+    <template v-else-if="name === 'fork-extend'">
+      <path d="M4 5v14h4" />
+      <path d="M8 14h12" />
+      <path d="m17 11 3 3-3 3" />
+      <path d="m12 11-3 3 3 3" />
+    </template>
     <template v-else-if="name === 'map'">
       <path d="M3 6.5 9 4l6 2.5L21 4v13.5L15 20l-6-2.5L3 20V6.5Z" />
       <path d="M9 4v13.5M15 6.5V20" />
@@ -214,6 +220,7 @@ export type HmiIconName =
   | 'chevron-right'
   | 'radar'
   | 'fork'
+  | 'fork-extend'
   | 'map'
   | 'shield-ok'
   | 'shield-off'

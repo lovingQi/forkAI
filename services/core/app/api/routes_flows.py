@@ -170,6 +170,17 @@ async def proceed_flow(request: Request, _client_id: str = Depends(auth)):
     return {"succeed": True}
 
 
+@router.post("/api/flow-engine/stop-after-round")
+async def stop_after_round(request: Request, _client_id: str = Depends(auth)):
+    body = await read_body(request)
+    enabled = True if not isinstance(body, dict) or body.get("enabled") is None else bool(body.get("enabled"))
+    engine = _engine(request)
+    ok = engine.request_stop_after_round(enabled)
+    if not ok:
+        return JSONResponse(status_code=409, content={"succeed": False, "error": "not_looping"})
+    return {"succeed": True, "stopAfterRound": engine.status().get("stopAfterRound", False)}
+
+
 @router.post("/api/flow-engine/ack-failure")
 async def ack_flow_failure(request: Request, _client_id: str = Depends(auth)):
     _engine(request).ack_failure()

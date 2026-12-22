@@ -3,8 +3,9 @@ import type { FlowDef, FlowNode, FlowEdge } from '@/api/flows'
 
 export interface HmiStep {
   point: string
-  action: 'none' | 'get_pallet' | 'fork'
+  action: 'none' | 'get_pallet' | 'fork' | 'fork_extend'
   forkPos?: number
+  forkExtendPos?: number
   dwell: number
 }
 
@@ -40,6 +41,9 @@ export function compileTask(input: {
   for (const step of steps) {
     if (!step.point) return { error: '有步骤没有点位' }
     if (step.action === 'fork' && step.forkPos == null) return { error: '货叉升降需要目标高度' }
+    if (step.action === 'fork_extend' && (step.forkExtendPos == null || Number(step.forkExtendPos) < 0)) {
+      return { error: '插齿伸缩需要目标距离（非负毫米）' }
+    }
   }
 
   const nodes: FlowNode[] = []
@@ -53,6 +57,9 @@ export function compileTask(input: {
       }
       if (step.action === 'fork') {
         push(nodes, edges, { id: `${base}f`, type: 'focklift', params: { pos: step.forkPos } })
+      }
+      if (step.action === 'fork_extend') {
+        push(nodes, edges, { id: `${base}e`, type: 'forkextend', params: { pos: step.forkExtendPos } })
       }
       if (step.dwell !== 0) {
         push(nodes, edges, { id: `${base}w`, type: 'wait', params: { time: step.dwell } })
