@@ -77,27 +77,41 @@ export class RobotWs {
   private highConnected = false
   private lowConnected = false
   private laserEnabled = false
+  private laserIntervalMs = 250
   private onStatus?: StatusHandler
 
-  constructor(onMessage: MessageHandler, onStatus?: StatusHandler, wsBase = config.wsBase, initialLaser = false) {
+  constructor(
+    onMessage: MessageHandler,
+    onStatus?: StatusHandler,
+    wsBase = config.wsBase,
+    initialLaser = false,
+    laserIntervalMs = 250
+  ) {
     this.onStatus = onStatus
     this.laserEnabled = initialLaser
-    this.high = new WsChannel(`${wsBase}/high?laser=${initialLaser ? '1' : '0'}`, onMessage, (ok) => {
-      this.highConnected = ok
-      if (ok) this.high.send({ laser: this.laserEnabled })
-      this.emitStatus()
-    })
+    this.laserIntervalMs = laserIntervalMs
+    this.high = new WsChannel(
+      `${wsBase}/high?laser=${initialLaser ? '1' : '0'}&laser_ms=${laserIntervalMs}`,
+      onMessage,
+      (ok) => {
+        this.highConnected = ok
+        if (ok) this.high.send({ laser: this.laserEnabled, laser_interval_ms: this.laserIntervalMs })
+        this.emitStatus()
+      }
+    )
     this.low = new WsChannel(`${wsBase}/low`, onMessage, (ok) => {
       this.lowConnected = ok
       this.emitStatus()
     })
   }
 
-  setLaser(enabled: boolean) {
-    if (this.laserEnabled === enabled) return
+  setLaser(enabled: boolean, intervalMs?: number) {
+    const nextInterval = intervalMs !== undefined ? intervalMs : this.laserIntervalMs
+    if (this.laserEnabled === enabled && this.laserIntervalMs === nextInterval) return
     this.laserEnabled = enabled
+    this.laserIntervalMs = nextInterval
     if (this.highConnected) {
-      this.high.send({ laser: enabled })
+      this.high.send({ laser: enabled, laser_interval_ms: nextInterval })
     }
   }
 

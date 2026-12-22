@@ -26,14 +26,14 @@
       <el-button size="small" @click="zoom(1 / 1.2)">缩小</el-button>
       <el-tag size="small" type="info">{{ (scale * 1000).toFixed(1) }} px/m</el-tag>
     </div>
-    <div class="canvas-legend" v-if="store.laserGroups.length || hasChargePoints">
+    <div class="canvas-legend" v-if="store.laserNames.length || hasChargePoints">
       <div v-if="hasChargePoints" class="legend-item">
         <span class="legend-swatch charge-swatch"></span>
         <span>充电点</span>
       </div>
-      <div v-for="(g, i) in store.laserGroups" :key="i" class="legend-item">
+      <div v-for="(name, i) in store.laserNames" :key="i" class="legend-item">
         <span class="legend-swatch" :style="{ background: LASER_COLORS[i % LASER_COLORS.length] }"></span>
-        <span>{{ g.name || `组${i + 1}` }}</span>
+        <span>{{ name || `组${i + 1}` }}</span>
       </div>
     </div>
     <div
@@ -152,7 +152,24 @@ const wrap = ref<HTMLDivElement | null>(null)
 const cv = ref<HTMLCanvasElement | null>(null)
 let ctx: CanvasRenderingContext2D | null = null
 let raf = 0
+let renderTimer = 0
 let ro: ResizeObserver | null = null
+
+// 视口静态图层缓存（网格 + 缩放后的地图障碍 + 路网拓扑 + 充电点徽章），视口不变时每帧仅 1:1 blit
+let staticCanvas: HTMLCanvasElement | null = null
+let staticCtx: CanvasRenderingContext2D | null = null
+let lastStaticKey = ''
+let mapCacheRev = 0
+
+// 激光点像素去重缓冲（2px 网格，按代次递增免清零）
+let laserStampBuf = new Uint32Array(0)
+let laserStampW = 0
+let laserStampH = 0
+let laserStampGen = 0
+
+// clearances 凸包缓存（数组引用未变时不重复计算）
+let lastClearancesSrc: Point[] | null = null
+let cachedClearanceOutline: Point[] = []
 
 // 视图状态：scale 为 px/mm，pan 为附加在跟随中心上的世界偏移(mm)
 // 初始分辨率约 35px/m(0.035 px/mm)，以机器人为中心，其余区域靠拖动查看
@@ -223,6 +240,10 @@ function parsePoseWithYaw(s?: string): { x: number; y: number; yaw: number } | n
 }
 
 function buildMapCache() {
+  if (mapCanvas) {
+    mapCanvas.width = 0
+    mapCanvas.height = 0
+  }
   mapCanvas = null
   mapMeta = null
   mapGoals = []
@@ -231,37 +252,56 @@ function buildMapCache() {
   mapPathPts = {}
   mapPathEdges = []
   mapPathNodes = []
+  mapCacheRev += 1
+  lastStaticKey = ''
   const data = store.map.data
-  if (!data) return
+  if (!data) {
+    scheduleRender(true)
+    return
+  }
 
   const minP = String(data.MinPose || '0 0').trim().split(/\s+/).map((v: string) => parseFloat(v))
   const maxP = String(data.MaxPose || '0 0').trim().split(/\s+/).map((v: string) => parseFloat(v))
   const rawRes = Number(data.MapRes) || 20
-  const res = Math.max(1, rawRes < 1 ? rawRes * 1000 : rawRes)
+  const baseRes = Math.max(1, rawRes < 1 ? rawRes * 1000 : rawRes)
   const minX = minP[0]
   const minY = minP[1]
   const maxX = maxP[0]
   const maxY = maxP[1]
+  const rawW = Math.max(1, Math.ceil((maxX - minX) / baseRes))
+  const rawH = Math.max(1, Math.ceil((maxY - minY) / baseRes))
+  // 离屏地图单边上限 2048px（最大 16MB），避免超大 3D 地图占用上百 MB 并在软渲染下拖慢缩放
+  const MAX_OFFSCREEN_SIDE = 2048
+  const stride = Math.max(rawW, rawH) > MAX_OFFSCREEN_SIDE ? Math.max(rawW, rawH) / MAX_OFFSCREEN_SIDE : 1
+  const res = baseRes * stride
   const w = Math.max(1, Math.ceil((maxX - minX) / res))
   const h = Math.max(1, Math.ceil((maxY - minY) / res))
 
-  if (Array.isArray(data.ObsPoints) && w * h <= 64_000_000) {
+  if (Array.isArray(data.ObsPoints) && w * h <= 4_500_000) {
     const off = document.createElement('canvas')
     off.width = w
     off.height = h
     const octx = off.getContext('2d')
     if (octx) {
-      octx.fillStyle = '#9aa7b8'
-      // ObsPoints 每行为 [x, y1, y2, ...]
+      const img = octx.createImageData(w, h)
+      const buf = img.data
+      // ObsPoints 每行为 [x, y1, y2, ...]，直接写入 RGBA 像素缓冲（#9aa7b8）
       for (const row of data.ObsPoints) {
         if (!Array.isArray(row) || row.length < 2) continue
-        const x = row[0]
-        const px = Math.round((x - minX) / res)
+        const px = Math.round((row[0] - minX) / res)
+        if (px < 0 || px >= w) continue
         for (let i = 1; i < row.length; i++) {
           const py = Math.round((maxY - row[i]) / res)
-          if (px >= 0 && px < w && py >= 0 && py < h) octx.fillRect(px, py, 1, 1)
+          if (py >= 0 && py < h) {
+            const idx = (py * w + px) * 4
+            buf[idx] = 0x9a
+            buf[idx + 1] = 0xa7
+            buf[idx + 2] = 0xb8
+            buf[idx + 3] = 0xff
+          }
         }
       }
+      octx.putImageData(img, 0, 0)
       mapCanvas = off
       mapMeta = { minX, maxY, res, w, h }
     }
@@ -354,6 +394,7 @@ function buildMapCache() {
 
   // 地图首次就绪且用户尚未手动交互时，套用初始视图(整图自适应)
   if (!userInteracted) initialView()
+  scheduleRender(true)
 }
 
 watch(
@@ -414,6 +455,7 @@ function exitRelocate() {
   relocateStartScreen = null
   relocateStartWorld = null
   relocateGhost = null
+  scheduleRender(true)
 }
 
 function enterRouteNav() {
@@ -433,6 +475,7 @@ function exitRouteNav() {
   relocateStartScreen = null
   relocateStartWorld = null
   relocateGhost = null
+  scheduleRender(true)
 }
 
 function localizeErrorMessage(e: any): string {
@@ -501,11 +544,13 @@ function recenter() {
   follow = true
   panX = 0
   panY = 0
+  scheduleRender(true)
 }
 
 function zoom(factor: number) {
   userInteracted = true
   scale.value = Math.min(2, Math.max(0.001, scale.value * factor))
+  scheduleRender(true)
 }
 
 /** 固定地图视角：不跟随车；有地图则 fit 包围盒，无则定格当前 pose */
@@ -562,12 +607,14 @@ function fitMapView() {
     scale.value = Math.min(2, Math.max(0.001, Math.min(sx, sy)))
     panX = cx
     panY = cy
+    scheduleRender(true)
     return
   }
   // 无地图：定格机器人位置，不跟随
   panX = store.pose[0]
   panY = store.pose[1]
   scale.value = INIT_SCALE
+  scheduleRender(true)
 }
 
 // 初始视图：固定地图（不跟车），便于演示路径全程可见
@@ -598,6 +645,7 @@ function onDown(e: MouseEvent) {
     relocateStartScreen = screen
     relocateStartWorld = world
     relocateGhost = { x: world.x, y: world.y, th: 0, aimed: false }
+    scheduleRender(true)
     return
   }
   userInteracted = true
@@ -639,6 +687,7 @@ function onMove(e: MouseEvent) {
       th,
       aimed
     }
+    scheduleRender(true)
     return
   }
   if (!dragging) return
@@ -655,6 +704,7 @@ function onMove(e: MouseEvent) {
   }
   panX -= dx / scale.value
   panY += dy / scale.value
+  scheduleRender(true)
 }
 
 async function onUp() {
@@ -761,67 +811,82 @@ async function onRouteSlot() {
   }
 }
 
-function drawGrid() {
-  const c = cv.value!
-  if (!ctx) return
-  ctx.fillStyle = '#050806'
-  ctx.fillRect(0, 0, c.width, c.height)
-  ctx.strokeStyle = 'rgba(182,255,59,0.07)'
-  ctx.lineWidth = 1
+function drawGrid(target: CanvasRenderingContext2D, w: number, h: number, cw: Point, sc: number) {
+  target.fillStyle = '#050806'
+  target.fillRect(0, 0, w, h)
   const stepMm = 1000
-  const stepPx = stepMm * scale.value
+  const stepPx = stepMm * sc
   if (stepPx < 6) return
-  const cw = centerWorld()
-  const startX = c.width / 2 - ((cw.x % stepMm) * scale.value)
-  const startY = c.height / 2 + ((cw.y % stepMm) * scale.value)
-  for (let x = startX % stepPx; x < c.width; x += stepPx) {
-    ctx.beginPath()
-    ctx.moveTo(x, 0)
-    ctx.lineTo(x, c.height)
-    ctx.stroke()
+  target.strokeStyle = 'rgba(182,255,59,0.07)'
+  target.lineWidth = 1
+  const startX = w / 2 - (cw.x % stepMm) * sc
+  const startY = h / 2 + (cw.y % stepMm) * sc
+  // 合并所有网格线为单次 stroke，减少 100+ 次独立路径开销
+  target.beginPath()
+  for (let x = ((startX % stepPx) + stepPx) % stepPx; x < w; x += stepPx) {
+    target.moveTo(x, 0)
+    target.lineTo(x, h)
   }
-  for (let y = startY % stepPx; y < c.height; y += stepPx) {
-    ctx.beginPath()
-    ctx.moveTo(0, y)
-    ctx.lineTo(c.width, y)
-    ctx.stroke()
+  for (let y = ((startY % stepPx) + stepPx) % stepPx; y < h; y += stepPx) {
+    target.moveTo(0, y)
+    target.lineTo(w, y)
   }
+  target.stroke()
 }
 
-function drawMap() {
-  if (!props.showMap || !ctx) return
+function drawMap(target: CanvasRenderingContext2D, w: number, h: number, cw: Point, sc: number) {
+  if (!props.showMap) return
+  const baseX = w / 2 - cw.x * sc
+  const baseY = h / 2 + cw.y * sc
+  const toSx = (wx: number) => baseX + wx * sc
+  const toSy = (wy: number) => baseY - wy * sc
 
-  // 障碍点云(离屏整体缩放绘制)
+  // 障碍点云(离屏整体缩放绘制，仅在静态层重建时执行一次)
   if (mapCanvas && mapMeta) {
-    const topLeft = worldToScreen({ x: mapMeta.minX, y: mapMeta.maxY })
-    const dw = mapMeta.w * mapMeta.res * scale.value
-    const dh = mapMeta.h * mapMeta.res * scale.value
-    ctx.imageSmoothingEnabled = false
-    ctx.drawImage(mapCanvas, 0, 0, mapMeta.w, mapMeta.h, topLeft.x, topLeft.y, dw, dh)
+    const tlx = toSx(mapMeta.minX)
+    const tly = toSy(mapMeta.maxY)
+    const dw = mapMeta.w * mapMeta.res * sc
+    const dh = mapMeta.h * mapMeta.res * sc
+    target.imageSmoothingEnabled = false
+    target.drawImage(mapCanvas, 0, 0, mapMeta.w, mapMeta.h, tlx, tly, dw, dh)
   }
 
-  // 路径点拓扑边(直线/贝塞尔)
+  // 路径点拓扑边(直线/贝塞尔按样式合批绘制)
   if (mapPathEdges.length > 0) {
+    let hasStraight = false
+    let hasBezier = false
     for (const e of mapPathEdges) {
-      const sa = worldToScreen(e.a)
-      const sb = worldToScreen(e.b)
-      if (e.bezier && e.c1 && e.c2) {
-        const sc1 = worldToScreen(e.c1)
-        const sc2 = worldToScreen(e.c2)
-        ctx.strokeStyle = PATH_BEZIER_COLOR
-        ctx.lineWidth = 2
-        ctx.beginPath()
-        ctx.moveTo(sa.x, sa.y)
-        ctx.bezierCurveTo(sc1.x, sc1.y, sc2.x, sc2.y, sb.x, sb.y)
-        ctx.stroke()
-      } else {
-        ctx.strokeStyle = PATH_STRAIGHT_COLOR
-        ctx.lineWidth = 1
-        ctx.beginPath()
-        ctx.moveTo(sa.x, sa.y)
-        ctx.lineTo(sb.x, sb.y)
-        ctx.stroke()
+      if (e.bezier && e.c1 && e.c2) hasBezier = true
+      else hasStraight = true
+    }
+    if (hasStraight) {
+      target.strokeStyle = PATH_STRAIGHT_COLOR
+      target.lineWidth = 1
+      target.beginPath()
+      for (const e of mapPathEdges) {
+        if (e.bezier && e.c1 && e.c2) continue
+        target.moveTo(toSx(e.a.x), toSy(e.a.y))
+        target.lineTo(toSx(e.b.x), toSy(e.b.y))
       }
+      target.stroke()
+    }
+    if (hasBezier) {
+      target.strokeStyle = PATH_BEZIER_COLOR
+      target.lineWidth = 2
+      target.beginPath()
+      for (const e of mapPathEdges) {
+        if (!(e.bezier && e.c1 && e.c2)) continue
+        target.moveTo(toSx(e.a.x), toSy(e.a.y))
+        target.bezierCurveTo(
+          toSx(e.c1.x),
+          toSy(e.c1.y),
+          toSx(e.c2.x),
+          toSy(e.c2.y),
+          toSx(e.b.x),
+          toSy(e.b.y)
+        )
+      }
+      target.stroke()
     }
   }
 
@@ -829,95 +894,121 @@ function drawMap() {
   if (mapPathNodes.length > 0) {
     const half = PATH_NODE_SIZE / 2
     for (const n of mapPathNodes) {
-      const s = worldToScreen(n)
-      ctx.fillStyle = n.slot ? '#fb923c' : PATH_NODE_COLOR
-      ctx.fillRect(s.x - half, s.y - half, PATH_NODE_SIZE, PATH_NODE_SIZE)
+      const sx = toSx(n.x)
+      const sy = toSy(n.y)
+      target.fillStyle = n.slot ? '#fb923c' : PATH_NODE_COLOR
+      target.fillRect(sx - half, sy - half, PATH_NODE_SIZE, PATH_NODE_SIZE)
     }
-    if (scale.value >= PATH_LABEL_MIN_SCALE) {
-      ctx.fillStyle = PATH_NODE_TEXT_COLOR
-      ctx.font = '11px sans-serif'
+    if (sc >= PATH_LABEL_MIN_SCALE) {
+      target.fillStyle = PATH_NODE_TEXT_COLOR
+      target.font = '11px sans-serif'
       for (const n of mapPathNodes) {
-        const s = worldToScreen(n)
-        ctx.fillText(n.name, s.x + 6, s.y - 6)
+        target.fillText(n.name, toSx(n.x) + 6, toSy(n.y) - 6)
       }
     }
   }
 
   // 目标点
   if (mapGoals.length > 0) {
-    ctx.fillStyle = '#a78bfa'
-    ctx.font = '11px sans-serif'
+    target.fillStyle = '#a78bfa'
+    target.font = '11px sans-serif'
     for (const g of mapGoals) {
-      const s = worldToScreen(g)
-      ctx.beginPath()
-      ctx.arc(s.x, s.y, 4, 0, Math.PI * 2)
-      ctx.fill()
-      ctx.fillText(g.name, s.x + 6, s.y - 6)
+      const sx = toSx(g.x)
+      const sy = toSy(g.y)
+      target.beginPath()
+      target.arc(sx, sy, 4, 0, Math.PI * 2)
+      target.fill()
+      target.fillText(g.name, sx + 6, sy - 6)
     }
   }
 
   // 充电点位（Dock / ChargingPoint），始终可见并错开重合路径点标签
   if (mapChargePoints.length > 0) {
-    ctx.save()
+    target.save()
     for (const cp of mapChargePoints) {
-      const s = worldToScreen(cp)
+      const sx = toSx(cp.x)
+      const sy = toSy(cp.y)
       const rad = poseYawToRad(cp.yaw)
 
       // 朝向指示短线
-      ctx.strokeStyle = CHARGE_POINT_RING
-      ctx.lineWidth = 2
-      ctx.beginPath()
-      ctx.moveTo(s.x, s.y)
-      ctx.lineTo(s.x + Math.cos(rad) * 16, s.y - Math.sin(rad) * 16)
-      ctx.stroke()
+      target.strokeStyle = CHARGE_POINT_RING
+      target.lineWidth = 2
+      target.beginPath()
+      target.moveTo(sx, sy)
+      target.lineTo(sx + Math.cos(rad) * 16, sy - Math.sin(rad) * 16)
+      target.stroke()
 
       // 外圈柔和光晕
-      ctx.fillStyle = 'rgba(34, 197, 94, 0.24)'
-      ctx.beginPath()
-      ctx.arc(s.x, s.y, 13, 0, Math.PI * 2)
-      ctx.fill()
+      target.fillStyle = 'rgba(34, 197, 94, 0.24)'
+      target.beginPath()
+      target.arc(sx, sy, 13, 0, Math.PI * 2)
+      target.fill()
 
       // 充电点主体徽章
-      ctx.fillStyle = CHARGE_POINT_COLOR
-      ctx.strokeStyle = '#dcfce7'
-      ctx.lineWidth = 1.6
-      ctx.beginPath()
-      ctx.arc(s.x, s.y, 8, 0, Math.PI * 2)
-      ctx.fill()
-      ctx.stroke()
+      target.fillStyle = CHARGE_POINT_COLOR
+      target.strokeStyle = '#dcfce7'
+      target.lineWidth = 1.6
+      target.beginPath()
+      target.arc(sx, sy, 8, 0, Math.PI * 2)
+      target.fill()
+      target.stroke()
 
       // 白色闪电图标
-      ctx.fillStyle = '#ffffff'
-      ctx.beginPath()
-      ctx.moveTo(s.x + 1.0, s.y - 4.8)
-      ctx.lineTo(s.x - 3.0, s.y + 0.5)
-      ctx.lineTo(s.x + 0.2, s.y + 0.5)
-      ctx.lineTo(s.x - 1.0, s.y + 4.8)
-      ctx.lineTo(s.x + 3.0, s.y - 0.5)
-      ctx.lineTo(s.x - 0.2, s.y - 0.5)
-      ctx.closePath()
-      ctx.fill()
+      target.fillStyle = '#ffffff'
+      target.beginPath()
+      target.moveTo(sx + 1.0, sy - 4.8)
+      target.lineTo(sx - 3.0, sy + 0.5)
+      target.lineTo(sx + 0.2, sy + 0.5)
+      target.lineTo(sx - 1.0, sy + 4.8)
+      target.lineTo(sx + 3.0, sy - 0.5)
+      target.lineTo(sx - 0.2, sy - 0.5)
+      target.closePath()
+      target.fill()
 
       // 标签胶囊（重合路径点时置于下方，避免与路径点名称重叠）
       const label = `⚡ ${cp.name}`
-      ctx.font = '600 11px sans-serif'
-      const tw = ctx.measureText(label).width
+      target.font = '600 11px sans-serif'
+      const tw = target.measureText(label).width
       const padX = 5
       const boxW = tw + padX * 2
       const boxH = 17
-      const bx = s.x - boxW / 2
-      const by = cp.hasPathOverlap ? s.y + 12 : s.y - 28
-      ctx.fillStyle = 'rgba(5, 16, 10, 0.88)'
-      ctx.strokeStyle = 'rgba(74, 222, 128, 0.72)'
-      ctx.lineWidth = 1
-      ctx.beginPath()
-      ctx.roundRect(bx, by, boxW, boxH, 4)
-      ctx.fill()
-      ctx.stroke()
-      ctx.fillStyle = '#bbf7d0'
-      ctx.fillText(label, bx + padX, by + 12)
+      const bx = sx - boxW / 2
+      const by = cp.hasPathOverlap ? sy + 12 : sy - 28
+      target.fillStyle = 'rgba(5, 16, 10, 0.88)'
+      target.strokeStyle = 'rgba(74, 222, 128, 0.72)'
+      target.lineWidth = 1
+      target.beginPath()
+      target.roundRect(bx, by, boxW, boxH, 4)
+      target.fill()
+      target.stroke()
+      target.fillStyle = '#bbf7d0'
+      target.fillText(label, bx + padX, by + 12)
     }
-    ctx.restore()
+    target.restore()
+  }
+}
+
+function drawStaticLayer(c: HTMLCanvasElement, cw: Point, sc: number) {
+  if (!ctx || c.width <= 0 || c.height <= 0) return
+  const key = `${c.width}x${c.height}|${sc.toFixed(6)}|${Math.round(cw.x)}|${Math.round(cw.y)}|${mapCacheRev}|${props.showMap ? 1 : 0}`
+  if (!staticCanvas) {
+    staticCanvas = document.createElement('canvas')
+    staticCtx = staticCanvas.getContext('2d')
+  }
+  if (staticCanvas && staticCtx) {
+    if (key !== lastStaticKey) {
+      if (staticCanvas.width !== c.width || staticCanvas.height !== c.height) {
+        staticCanvas.width = c.width
+        staticCanvas.height = c.height
+      }
+      drawGrid(staticCtx, c.width, c.height, cw, sc)
+      drawMap(staticCtx, c.width, c.height, cw, sc)
+      lastStaticKey = key
+    }
+    ctx.drawImage(staticCanvas, 0, 0)
+  } else {
+    drawGrid(ctx, c.width, c.height, cw, sc)
+    drawMap(ctx, c.width, c.height, cw, sc)
   }
 }
 
@@ -1006,7 +1097,11 @@ function clearanceOutline(points: Point[]): Point[] {
 
 function drawClearances() {
   if (!ctx) return
-  const outline = clearanceOutline(store.clearances)
+  if (lastClearancesSrc !== store.clearances) {
+    lastClearancesSrc = store.clearances
+    cachedClearanceOutline = clearanceOutline(store.clearances)
+  }
+  const outline = cachedClearanceOutline
   if (outline.length < 2) return
   ctx.strokeStyle = '#f59e0b'
   ctx.lineWidth = 2
@@ -1077,15 +1172,50 @@ function drawAvoidBox() {
   ctx.setLineDash([])
 }
 
-function drawLaser() {
-  if (!ctx) return
-  store.laserGroups.forEach((group, i) => {
-    ctx!.fillStyle = LASER_COLORS[i % LASER_COLORS.length]
-    for (const p of group.points) {
-      const s = worldToScreen(p)
-      ctx!.fillRect(s.x - 1, s.y - 1, 2, 2)
+function drawLaser(c: HTMLCanvasElement, cw: Point, sc: number) {
+  if (!ctx || store.laserGroups.length === 0) return
+  const w = c.width
+  const h = c.height
+  if (w <= 0 || h <= 0) return
+  const gw = (w + 1) >> 1
+  const gh = (h + 1) >> 1
+  if (gw !== laserStampW || gh !== laserStampH) {
+    laserStampW = gw
+    laserStampH = gh
+    laserStampBuf = new Uint32Array(gw * gh)
+    laserStampGen = 0
+  }
+  const baseX = w / 2 - cw.x * sc
+  const baseY = h / 2 + cw.y * sc
+  const groups = store.laserGroups
+  for (let i = 0; i < groups.length; i++) {
+    const coords = groups[i].coords
+    if (!coords || coords.length < 2) continue
+    laserStampGen += 1
+    if (laserStampGen >= 0x7ffffff0) {
+      laserStampBuf.fill(0)
+      laserStampGen = 1
     }
-  })
+    const gen = laserStampGen
+    ctx.fillStyle = LASER_COLORS[i % LASER_COLORS.length]
+    ctx.beginPath()
+    let drew = false
+    for (let j = 0; j + 1 < coords.length; j += 2) {
+      const sx = baseX + coords[j] * sc
+      const sy = baseY - coords[j + 1] * sc
+      if (sx < -2 || sx > w + 2 || sy < -2 || sy > h + 2) continue
+      const cx = sx >> 1
+      const cy = sy >> 1
+      if (cx >= 0 && cx < gw && cy >= 0 && cy < gh) {
+        const cell = cy * gw + cx
+        if (laserStampBuf[cell] === gen) continue
+        laserStampBuf[cell] = gen
+      }
+      ctx.rect(sx - 1, sy - 1, 2, 2)
+      drew = true
+    }
+    if (drew) ctx.fill()
+  }
 }
 
 function drawTop(x: number, y: number, th: number) {
@@ -1225,38 +1355,128 @@ function drawRobotAt(x: number, y: number, yaw: number) {
 }
 
 let lastRenderAt = 0
-const MIN_RENDER_INTERVAL_MS = 50 // ~20fps：无 GPU 车机避免 60fps 全量重绘
+let pendingUrgent = false
+let dirtyWhileHidden = false
+let lastDrawnPose: [number, number, number] = [Number.NaN, Number.NaN, Number.NaN]
 
-function render(now = 0) {
-  if (!lastRenderAt || now - lastRenderAt >= MIN_RENDER_INTERVAL_MS) {
-    lastRenderAt = now || performance.now()
-    if (ctx && cv.value) {
-      drawGrid()
-      drawMap()
-      drawReplayOverlays()
-      drawPath()
-      drawRoutePlan()
-      drawClearances()
-      drawAvoidBox()
-      drawLaser()
-      drawRobot()
-      drawGhost()
-    }
-  }
-  raf = requestAnimationFrame(render)
+function isKioskMode(): boolean {
+  return typeof document !== 'undefined' && document.documentElement.dataset.hmiKiosk === '1'
 }
+
+function telemetryRenderIntervalMs(): number {
+  if (isKioskMode()) {
+    const moving =
+      Math.hypot(store.vel[0], store.vel[1]) > 0.02 || Math.abs(store.vel[2]) > 0.02
+    return moving ? 160 : 300
+  }
+  return 100
+}
+
+function paintFrame() {
+  const c = cv.value
+  if (!ctx || !c || c.width <= 0 || c.height <= 0) return
+  const cw = centerWorld()
+  const sc = scale.value
+  drawStaticLayer(c, cw, sc)
+  drawReplayOverlays()
+  drawPath()
+  drawRoutePlan()
+  drawClearances()
+  drawAvoidBox()
+  drawLaser(c, cw, sc)
+  drawRobot()
+  drawGhost()
+  lastDrawnPose = [store.pose[0], store.pose[1], store.pose[2]]
+}
+
+function flushRender(now = 0) {
+  raf = 0
+  pendingUrgent = false
+  lastRenderAt = now || performance.now()
+  paintFrame()
+}
+
+function scheduleRender(urgent = false) {
+  if (typeof document !== 'undefined' && document.hidden) {
+    dirtyWhileHidden = true
+    return
+  }
+  if (urgent) pendingUrgent = true
+  if (raf) return
+  const minInterval = pendingUrgent ? 33 : telemetryRenderIntervalMs()
+  const elapsed = lastRenderAt ? performance.now() - lastRenderAt : minInterval
+  const wait = Math.max(0, minInterval - elapsed)
+  if (wait <= 4) {
+    if (renderTimer) {
+      clearTimeout(renderTimer)
+      renderTimer = 0
+    }
+    raf = requestAnimationFrame(flushRender)
+  } else if (urgent && renderTimer) {
+    clearTimeout(renderTimer)
+    renderTimer = window.setTimeout(() => {
+      renderTimer = 0
+      if (!raf) raf = requestAnimationFrame(flushRender)
+    }, wait)
+  } else if (!renderTimer) {
+    renderTimer = window.setTimeout(() => {
+      renderTimer = 0
+      if (!raf) raf = requestAnimationFrame(flushRender)
+    }, wait)
+  }
+}
+
+function onVisibilityChange() {
+  if (!document.hidden && dirtyWhileHidden) {
+    dirtyWhileHidden = false
+    scheduleRender(true)
+  }
+}
+
+watch(() => store.laserVersion, () => scheduleRender(false))
+watch(
+  () => [store.pose[0], store.pose[1], store.pose[2]] as const,
+  ([x, y, th]) => {
+    const sc = scale.value
+    const pxMoved =
+      !Number.isFinite(lastDrawnPose[0]) ||
+      Math.abs(x - lastDrawnPose[0]) * sc >= 0.5 ||
+      Math.abs(y - lastDrawnPose[1]) * sc >= 0.5 ||
+      Math.abs(th - lastDrawnPose[2]) >= 0.25
+    if (pxMoved) scheduleRender(false)
+  }
+)
+watch(
+  () => [store.pathPoints, store.routePlan, store.clearances, store.paramsInfo, store.robotSize],
+  () => scheduleRender(false)
+)
+watch(
+  () => [props.showMap, props.showAvoidBox, props.trajectory, props.eventPoints],
+  () => scheduleRender(true)
+)
 
 function resize() {
   const w = wrap.value
   const c = cv.value
   if (!w || !c) return
-  c.width = w.clientWidth
-  c.height = w.clientHeight
+  if (c.width !== w.clientWidth || c.height !== w.clientHeight) {
+    c.width = w.clientWidth
+    c.height = w.clientHeight
+    lastStaticKey = ''
+    scheduleRender(true)
+  }
 }
 
 onMounted(() => {
   store.acquireLaser()
-  vehicleTopImage().then((image) => { topImage = image }).catch(() => { topFailed = true })
+  vehicleTopImage()
+    .then((image) => {
+      topImage = image
+      scheduleRender(true)
+    })
+    .catch(() => {
+      topFailed = true
+    })
   ctx = cv.value!.getContext('2d')
   resize()
   ro = new ResizeObserver(resize)
@@ -1267,14 +1487,22 @@ onMounted(() => {
   c.addEventListener('contextmenu', onContextMenu)
   window.addEventListener('mousemove', onMove)
   window.addEventListener('mouseup', onUp)
+  document.addEventListener('visibilitychange', onVisibilityChange)
   buildMapCache()
   if (!userInteracted) initialView()
-  render()
+  scheduleRender(true)
 })
 
 onBeforeUnmount(() => {
   store.releaseLaser()
-  cancelAnimationFrame(raf)
+  if (raf) {
+    cancelAnimationFrame(raf)
+    raf = 0
+  }
+  if (renderTimer) {
+    clearTimeout(renderTimer)
+    renderTimer = 0
+  }
   if (ro && wrap.value) ro.unobserve(wrap.value)
   const c = cv.value
   if (c) {
@@ -1284,6 +1512,18 @@ onBeforeUnmount(() => {
   }
   window.removeEventListener('mousemove', onMove)
   window.removeEventListener('mouseup', onUp)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  if (mapCanvas) {
+    mapCanvas.width = 0
+    mapCanvas.height = 0
+    mapCanvas = null
+  }
+  if (staticCanvas) {
+    staticCanvas.width = 0
+    staticCanvas.height = 0
+    staticCanvas = null
+    staticCtx = null
+  }
 })
 </script>
 

@@ -24,7 +24,8 @@ export interface Point {
 
 export interface LaserGroup {
   name: string
-  points: Point[]
+  /** 紧凑平面坐标数组 [x0, y0, x1, y1, ...]，避免每帧分配数千个 {x, y} 对象 */
+  coords: Float32Array
 }
 
 export interface RobotSize {
@@ -40,14 +41,45 @@ function parseTriple(s?: string): [number, number, number] {
   return [parts[0] || 0, parts[1] || 0, parts[2] || 0]
 }
 
-function parsePointsString(s?: string): Point[] {
-  if (!s) return []
-  const nums = s.trim().split(/\s+/).map((v) => parseFloat(v))
-  const pts: Point[] = []
-  for (let i = 0; i + 1 < nums.length; i += 2) {
-    pts.push({ x: nums[i], y: nums[i + 1] })
+let laserScratch = new Float32Array(4096)
+
+function parsePointsToFloat32(s?: string): Float32Array {
+  if (!s) return new Float32Array(0)
+  const len = s.length
+  let i = 0
+  let count = 0
+  while (i < len) {
+    while (i < len && s.charCodeAt(i) <= 32) i++
+    if (i >= len) break
+    const start = i
+    while (i < len && s.charCodeAt(i) > 32) i++
+    const val = Number(s.slice(start, i))
+    if (Number.isFinite(val)) {
+      if (count >= laserScratch.length) {
+        const grown = new Float32Array(laserScratch.length * 2)
+        grown.set(laserScratch)
+        laserScratch = grown
+      }
+      laserScratch[count++] = val
+    }
   }
-  return pts
+  const evenCount = count & ~1
+  return evenCount > 0 ? laserScratch.slice(0, evenCount) : new Float32Array(0)
+}
+
+function strArrEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function desiredLaserIntervalMs(): number {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.hmiKiosk === '1') {
+    return 300
+  }
+  return 200
 }
 
 function tripleChanged(a: [number, number, number], b: [number, number, number]): boolean {
@@ -117,7 +149,6 @@ const MAP_RETRY_COOLDOWN_MS = 10_000
 let loadInitialInFlight: Promise<void> | null = null
 let laserConsumers = 0
 let lastLaserParseAt = 0
-const LASER_MIN_INTERVAL_MS = 200
 
 export const useRobotStore = defineStore('robot', {
   state: () => ({
@@ -151,7 +182,9 @@ export const useRobotStore = defineStore('robot', {
     steerAngle: null as number | null,
     wheelSpeed: null as number | null,
     pose: [0, 0, 0] as [number, number, number],
-    laserGroups: [] as LaserGroup[],
+    laserGroups: markRaw([]) as LaserGroup[],
+    laserNames: [] as string[],
+    laserVersion: 0,
     pathPoints: [] as Point[],
     routePlan: { status: 'idle', version: 0, points: [] as Point[] },
     clearances: [] as Point[],
@@ -243,14 +276,21 @@ export const useRobotStore = defineStore('robot', {
       }
       if (laserConsumers > 0 && msg.laser_data && Array.isArray(msg.laser_data.data)) {
         const now = performance.now()
-        if (now - lastLaserParseAt >= LASER_MIN_INTERVAL_MS) {
+        const minInterval = Math.max(80, desiredLaserIntervalMs() - 40)
+        if (now - lastLaserParseAt >= minInterval) {
           lastLaserParseAt = now
-          this.laserGroups = markRaw(
-            msg.laser_data.data.map((g: any) => ({
-              name: typeof g?.name === 'string' ? g.name.trim() : '',
-              points: parsePointsString(g?.points)
-            }))
-          )
+          const groups: LaserGroup[] = []
+          const names: string[] = []
+          for (const g of msg.laser_data.data) {
+            const name = typeof g?.name === 'string' ? g.name.trim() : ''
+            groups.push({ name, coords: parsePointsToFloat32(g?.points) })
+            names.push(name)
+          }
+          this.laserGroups = markRaw(groups)
+          if (!strArrEqual(this.laserNames, names)) {
+            this.laserNames = names
+          }
+          this.laserVersion += 1
         }
       }
       if (msg.path_points && Array.isArray(msg.path_points.points)) {
@@ -412,7 +452,7 @@ export const useRobotStore = defineStore('robot', {
       laserConsumers += 1
       if (laserConsumers === 1) {
         lastLaserParseAt = 0
-        wsClient?.setLaser(true)
+        wsClient?.setLaser(true, desiredLaserIntervalMs())
       }
     },
 
@@ -421,6 +461,7 @@ export const useRobotStore = defineStore('robot', {
       if (laserConsumers === 0) {
         wsClient?.setLaser(false)
         if (this.laserGroups.length) this.laserGroups = markRaw([])
+        if (this.laserNames.length) this.laserNames = []
       }
     },
 
@@ -437,7 +478,8 @@ export const useRobotStore = defineStore('robot', {
           }
         },
         config.wsBase,
-        laserConsumers > 0
+        laserConsumers > 0,
+        desiredLaserIntervalMs()
       )
       wsClient.connect()
     },

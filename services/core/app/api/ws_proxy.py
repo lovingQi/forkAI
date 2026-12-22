@@ -6,6 +6,7 @@
 """
 import asyncio
 import json
+import time
 
 import websockets
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -60,11 +61,32 @@ async def _connect_upstream(url: str):
 
 
 _WS_EOF = object()
+_DEFAULT_LASER_INTERVAL_S = 0.25
+_MIN_LASER_INTERVAL_S = 0.05
+_MAX_LASER_INTERVAL_S = 2.0
 
 
-def _strip_laser_data(msg: str) -> str:
-    if '"laser_data"' not in msg:
-        return msg
+def _skip_json_string(s: str, start: int) -> int:
+    """给定起始双引号索引 start，返回结束双引号之后的位置；非法返回 -1。"""
+    n = len(s)
+    pos = start + 1
+    while pos < n:
+        q = s.find('"', pos)
+        if q < 0:
+            return -1
+        # 统计紧邻的反斜杠数量，偶数个表示未被转义
+        bs = 0
+        k = q - 1
+        while k >= start + 1 and s[k] == "\\":
+            bs += 1
+            k -= 1
+        if bs % 2 == 0:
+            return q + 1
+        pos = q + 1
+    return -1
+
+
+def _strip_laser_data_slow(msg: str) -> str:
     try:
         obj = json.loads(msg)
     except Exception:
@@ -75,12 +97,89 @@ def _strip_laser_data(msg: str) -> str:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
-class _WsSub:
-    __slots__ = ("queue", "want_laser")
+def _strip_laser_data(msg: str) -> str:
+    """快速剔除顶层 "laser_data" 字段，避免对数十 KB 点云字符串反复 json.loads/dumps。"""
+    key = '"laser_data"'
+    key_idx = msg.find(key)
+    if key_idx < 0:
+        return msg
+    n = len(msg)
+    # 检查 key 之前的非空白字符必须是 '{' 或 ','
+    prev = key_idx - 1
+    while prev >= 0 and msg[prev] in " \t\r\n":
+        prev -= 1
+    if prev < 0 or msg[prev] not in "{,":
+        return _strip_laser_data_slow(msg)
 
-    def __init__(self, maxsize: int, want_laser: bool = True):
+    # 跳过 key 后的空白和 ':'
+    i = key_idx + len(key)
+    while i < n and msg[i] in " \t\r\n":
+        i += 1
+    if i >= n or msg[i] != ":":
+        return _strip_laser_data_slow(msg)
+    i += 1
+    while i < n and msg[i] in " \t\r\n":
+        i += 1
+    if i >= n:
+        return _strip_laser_data_slow(msg)
+
+    # 仅快路径处理常见对象/数组/null 值；其余情况回退标准解析
+    ch = msg[i]
+    if ch in "{[":
+        depth = 0
+        pos = i
+        while pos < n:
+            c = msg[pos]
+            if c == '"':
+                nxt = _skip_json_string(msg, pos)
+                if nxt < 0:
+                    return _strip_laser_data_slow(msg)
+                pos = nxt
+                continue
+            if c == "{" or c == "[":
+                depth += 1
+            elif c == "}" or c == "]":
+                depth -= 1
+                if depth == 0:
+                    val_end = pos + 1
+                    break
+            pos += 1
+        else:
+            return _strip_laser_data_slow(msg)
+    elif msg.startswith("null", i):
+        val_end = i + 4
+    else:
+        return _strip_laser_data_slow(msg)
+
+    # 拼接剩余片段并保持合法 JSON 逗号
+    nxt = val_end
+    while nxt < n and msg[nxt] in " \t\r\n":
+        nxt += 1
+    if msg[prev] == ",":
+        return msg[:prev] + msg[val_end:]
+    if nxt < n and msg[nxt] == ",":
+        return msg[:key_idx] + msg[nxt + 1:]
+    return msg[:key_idx] + msg[val_end:]
+
+
+def _clamp_laser_interval(ms_val) -> float:
+    try:
+        sec = float(ms_val) / 1000.0
+    except (TypeError, ValueError):
+        return _DEFAULT_LASER_INTERVAL_S
+    if sec <= 0:
+        return 0.0
+    return max(_MIN_LASER_INTERVAL_S, min(_MAX_LASER_INTERVAL_S, sec))
+
+
+class _WsSub:
+    __slots__ = ("queue", "want_laser", "laser_interval_s", "last_laser_sent")
+
+    def __init__(self, maxsize: int, want_laser: bool = True, laser_interval_s: float = _DEFAULT_LASER_INTERVAL_S):
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=maxsize)
         self.want_laser = want_laser
+        self.laser_interval_s = laser_interval_s
+        self.last_laser_sent = 0.0
 
     def push(self, item, drop_oldest: bool) -> None:
         if item is _WS_EOF:
@@ -118,8 +217,12 @@ class _JarvisWsHub:
         self._connect_ok = False
         self._lock = asyncio.Lock()
 
-    async def subscribe(self, want_laser: bool = True) -> _WsSub | None:
-        sub = _WsSub(maxsize=4 if self.kind == "high" else 16, want_laser=want_laser)
+    async def subscribe(self, want_laser: bool = True, laser_interval_s: float = _DEFAULT_LASER_INTERVAL_S) -> _WsSub | None:
+        sub = _WsSub(
+            maxsize=4 if self.kind == "high" else 16,
+            want_laser=want_laser,
+            laser_interval_s=laser_interval_s,
+        )
         async with self._lock:
             need_start = self._task is None or self._task.done()
             if need_start:
@@ -201,11 +304,19 @@ class _JarvisWsHub:
                 if not subs:
                     break
                 stripped: str | None = None
+                now = time.monotonic() if self.kind == "high" else 0.0
                 for s in subs:
-                    if self.kind == "high" and not s.want_laser and isinstance(msg, str):
-                        if stripped is None:
-                            stripped = _strip_laser_data(msg)
-                        s.push(stripped, drop_oldest=drop_oldest)
+                    if self.kind == "high" and isinstance(msg, str):
+                        send_laser = s.want_laser and (
+                            s.laser_interval_s <= 0.0 or (now - s.last_laser_sent) >= s.laser_interval_s
+                        )
+                        if send_laser:
+                            s.last_laser_sent = now
+                            s.push(msg, drop_oldest=drop_oldest)
+                        else:
+                            if stripped is None:
+                                stripped = _strip_laser_data(msg)
+                            s.push(stripped, drop_oldest=drop_oldest)
                     else:
                         s.push(msg, drop_oldest=drop_oldest)
         except asyncio.CancelledError:
@@ -272,19 +383,29 @@ async def _client_reader(client: WebSocket, sub: _WsSub, kind: str) -> None:
                     data = json.loads(raw)
                 except Exception:
                     continue
-                if isinstance(data, dict) and "laser" in data:
-                    sub.want_laser = bool(data["laser"])
+                if isinstance(data, dict):
+                    if "laser_interval_ms" in data:
+                        sub.laser_interval_s = _clamp_laser_interval(data["laser_interval_ms"])
+                    if "laser" in data:
+                        want = bool(data["laser"])
+                        if want and not sub.want_laser:
+                            sub.last_laser_sent = 0.0
+                        sub.want_laser = want
 
 
 async def _pipe_jarvis(client: WebSocket, kind: str) -> None:
     await client.accept()
     want_laser = True
+    laser_interval_s = _DEFAULT_LASER_INTERVAL_S
     if kind == "high":
         q_laser = str(client.query_params.get("laser", "")).strip().lower()
         if q_laser in ("0", "false", "no", "off"):
             want_laser = False
+        q_ms = client.query_params.get("laser_ms")
+        if q_ms is not None:
+            laser_interval_s = _clamp_laser_interval(q_ms)
     hub = _get_hub(client.app, kind)
-    sub = await hub.subscribe(want_laser=want_laser)
+    sub = await hub.subscribe(want_laser=want_laser, laser_interval_s=laser_interval_s)
     if sub is None:
         try:
             await client.close()

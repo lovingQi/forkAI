@@ -2395,12 +2395,15 @@ function drawVehicleOverlay(ctx: CanvasRenderingContext2D, width: number, height
   ctx.save()
   // 实时激光点
   ctx.fillStyle = 'rgba(244, 63, 94, 0.72)'
+  ctx.beginPath()
   for (const g of robot.laserGroups) {
-    for (const p of g.points) {
-      const [lx, ly] = screenFromWorld(p.x, p.y, width, height)
-      ctx.fillRect(lx - 1.5, ly - 1.5, 3, 3)
+    const coords = g.coords
+    for (let i = 0; i + 1 < coords.length; i += 2) {
+      const [lx, ly] = screenFromWorld(coords[i], coords[i + 1], width, height)
+      ctx.rect(lx - 1.5, ly - 1.5, 3, 3)
     }
   }
+  ctx.fill()
 
   // 实时车体位姿与朝向箭头
   const [rx, ry, yaw] = robot.pose
