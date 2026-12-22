@@ -128,13 +128,19 @@ class NetworkService:
                 "interfaces": [{"device": name} for name in wifi_ifaces],
                 "needPick": len(wifi_ifaces) != 1 and chosen is None,
                 "ssid": wifi_cfg.get("ssid") or "",
+                "connectedSsid": wifi_cfg.get("connectedSsid") or "",
                 "hasPassword": bool(wifi_cfg.get("hasPassword")),
                 "method": wifi_cfg.get("method"),
                 "ip": wifi_cfg.get("ip") or "",
                 "netmask": wifi_cfg.get("netmask") or "",
                 "gateway": wifi_cfg.get("gateway") or "",
                 "dns": wifi_cfg.get("dns") or "",
-                "unfinished": wifi_cfg.get("method") == "auto",
+                "liveIp": wifi_cfg.get("liveIp") or "",
+                "liveNetmask": wifi_cfg.get("liveNetmask") or "",
+                "liveGateway": wifi_cfg.get("liveGateway") or "",
+                "liveDns": wifi_cfg.get("liveDns") or "",
+                "liveDynamic": bool(wifi_cfg.get("liveDynamic")),
+                "unfinished": self._read_snapshot() is not None,
             },
             "fiveg": {
                 "interface": selected_fiveg,
@@ -197,19 +203,59 @@ class NetworkService:
             self._apply()
         self._remove_snapshot()
 
-    def save_wifi(self, ssid: str, password: str, security: str, ip: str, netmask: str, gateway: str, dns: str) -> None:
+    def save_wifi(
+        self,
+        ssid: str,
+        password: str,
+        security: str,
+        ip: str = "",
+        netmask: str = "",
+        gateway: str = "",
+        dns: str = "",
+        method: str = "manual",
+    ) -> dict:
         self._require_netplan()
         iface = self._iface_for_wifi_action()
         ssid = _check_ssid(ssid)
         secret = self._password_for(ssid, password, security)
+        mode = str(method or "manual").strip().lower()
+        if mode == "auto":
+            prev_ip, _prev_prefix, prev_dynamic = self._live_addr_info(iface)
+            had_snapshot = self.snapshot_path.is_file()
+            self._ensure_snapshot()
+            self._write_wifi_yaml(iface, ssid, secret, dhcp=True, address="", gateway="", dns="")
+            try:
+                self._apply()
+                lease = self._wait_lease(
+                    iface,
+                    wait_for_change_from=prev_ip if (prev_ip and not prev_dynamic) else "",
+                )
+            except NetError:
+                self._rollback_failed_save(had_snapshot)
+                raise
+            if not lease:
+                self._rollback_failed_save(had_snapshot)
+                raise NetError("connect_failed")
+            self._remember_wifi_iface(iface)
+            self._remove_snapshot()
+            return lease
+        if mode != "manual":
+            raise NetError("invalid_params")
         prefix = netmask_prefix(netmask)
-        address = f"{_ipv4(ip)}/{prefix}"
+        ip_clean = _ipv4(ip)
+        address = f"{ip_clean}/{prefix}"
         gateway = _ipv4(gateway)
         dns = _ipv4(dns)
         self._write_wifi_yaml(iface, ssid, secret, dhcp=False, address=address, gateway=gateway, dns=dns)
         self._apply()
         self._remember_wifi_iface(iface)
         self._remove_snapshot()
+        return {
+            "ip": ip_clean,
+            "netmask": prefix_to_netmask(prefix),
+            "gateway": gateway,
+            "dns": dns,
+        }
 
     def set_fiveg_interface(self, name: str) -> None:
         iface = _check_iface(name)
@@ -223,8 +269,8 @@ class NetworkService:
 
     def set_priority(self, mode: str) -> None:
         if mode == "wifi":
-            if not self._static_saved():
-                raise NetError("not_static")
+            if not self._wifi_saved():
+                raise NetError("wifi_not_saved")
             values = {"use_5G": False, "wireless_metric": _PREFERRED_METRIC, "5G_metric": _OTHER_METRIC}
         elif mode == "5g":
             if not self._fiveg_ready():
@@ -281,10 +327,14 @@ class NetworkService:
             return str(current["password"])
         raise NetError("invalid_params")
 
-    def _wait_lease(self, iface: str) -> dict:
-        for _ in range(_CONNECT_POLLS):
-            ip, prefix = self._live_addr(iface)
+    def _wait_lease(self, iface: str, wait_for_change_from: str = "") -> dict:
+        stale_grace = 3
+        for idx in range(_CONNECT_POLLS):
+            ip, prefix, is_dynamic = self._live_addr_info(iface)
             if ip:
+                if wait_for_change_from and ip == wait_for_change_from and not is_dynamic and idx < stale_grace:
+                    self._sleep(1)
+                    continue
                 gateway = self._live_gateway(iface)
                 dns = self._live_dns(iface)
                 mask = prefix_to_netmask(prefix) if prefix is not None else ""
@@ -294,19 +344,32 @@ class NetworkService:
 
     def _wifi_form(self, iface: str | None) -> dict:
         saved = self._load_netplan()
-        live_ip, prefix = self._live_addr(iface) if iface else ("", None)
+        live_ip, prefix, live_dynamic = self._live_addr_info(iface) if iface else ("", None, False)
+        live_netmask = prefix_to_netmask(prefix) if (live_ip and prefix is not None) else ""
+        live_gateway = self._live_gateway(iface) if live_ip else ""
+        live_dns = self._live_dns(iface) if live_ip else ""
+        link_ssid = ""
+        if iface and self._have("iw"):
+            code, out, _err = self._run(["iw", "dev", iface, "link"], timeout=10)
+            if code == 0:
+                link_ssid = _link_ssid(out)
         form = {
-            "ssid": "",
+            "ssid": link_ssid,
+            "connectedSsid": link_ssid,
             "hasPassword": False,
             "method": None,
-            "ip": "",
-            "netmask": "",
-            "gateway": "",
-            "dns": "",
+            "ip": live_ip,
+            "netmask": live_netmask,
+            "gateway": live_gateway,
+            "dns": live_dns,
             "liveIp": live_ip,
+            "liveNetmask": live_netmask,
+            "liveGateway": live_gateway,
+            "liveDns": live_dns,
+            "liveDynamic": live_dynamic,
         }
         if saved and saved.get("iface") == iface:
-            form["ssid"] = saved.get("ssid") or ""
+            form["ssid"] = saved.get("ssid") or link_ssid
             form["hasPassword"] = bool(saved.get("password"))
             form["method"] = "auto" if saved.get("dhcp") else "manual"
             if form["method"] == "manual":
@@ -314,34 +377,32 @@ class NetworkService:
                 form["netmask"] = saved.get("netmask") or ""
                 form["gateway"] = saved.get("gateway") or ""
                 form["dns"] = saved.get("dns") or ""
-                return form
-        if live_ip:
-            form["ip"] = live_ip
-            form["netmask"] = prefix_to_netmask(prefix) if prefix is not None else ""
-            form["gateway"] = self._live_gateway(iface)
-            form["dns"] = self._live_dns(iface)
-        if not form["ssid"] and iface:
-            code, out, _err = self._run(["iw", "dev", iface, "link"], timeout=10) if self._have("iw") else (1, "", "")
-            if code == 0:
-                form["ssid"] = _link_ssid(out)
         return form
 
-    def _live_addr(self, iface: str | None) -> tuple:
+    def _live_addr_info(self, iface: str | None) -> tuple:
         if not iface or not self._have("ip"):
-            return "", None
+            return "", None, False
         code, out, _err = self._run(["ip", "-4", "-j", "addr", "show", "dev", iface], timeout=10)
         if code != 0 or not out.strip():
-            return "", None
+            return "", None, False
         try:
             data = json.loads(out)
         except json.JSONDecodeError:
-            return "", None
+            return "", None, False
         for item in data if isinstance(data, list) else []:
             for info in item.get("addr_info") or []:
                 if info.get("family") == "inet" and info.get("local"):
                     prefix = info.get("prefixlen")
-                    return str(info["local"]), int(prefix) if prefix is not None else None
-        return "", None
+                    return (
+                        str(info["local"]),
+                        int(prefix) if prefix is not None else None,
+                        bool(info.get("dynamic")),
+                    )
+        return "", None, False
+
+    def _live_addr(self, iface: str | None) -> tuple:
+        ip, prefix, _dynamic = self._live_addr_info(iface)
+        return ip, prefix
 
     def _live_gateway(self, iface: str | None) -> str:
         if not iface or not self._have("ip"):
@@ -427,9 +488,15 @@ class NetworkService:
             return "5g"
         return "unknown"
 
-    def _static_saved(self) -> bool:
+    def _wifi_saved(self) -> bool:
+        if self._read_snapshot() is not None:
+            return False
         saved = self._load_netplan()
-        return bool(saved and not saved.get("dhcp") and saved.get("ip"))
+        if not saved or not saved.get("ssid"):
+            return False
+        if saved.get("dhcp"):
+            return True
+        return bool(saved.get("ip"))
 
     def _fiveg_ready(self) -> bool:
         section = self._network_section() or {}
@@ -604,6 +671,32 @@ class NetworkService:
         self._write_netplan_text(str(snap.get("content") or ""))
         if self._have("netplan"):
             self._apply()
+
+    def _rollback_failed_save(self, had_snapshot: bool) -> None:
+        snap = self._read_snapshot()
+        if snap is None:
+            return
+        if snap.get("absent"):
+            if not had_snapshot:
+                try:
+                    self.netplan_path.unlink()
+                except FileNotFoundError:
+                    pass
+                if self._have("netplan"):
+                    try:
+                        self._apply()
+                    except NetError:
+                        pass
+                self._remove_snapshot()
+            return
+        self._write_netplan_text(str(snap.get("content") or ""))
+        if self._have("netplan"):
+            try:
+                self._apply()
+            except NetError:
+                pass
+        if not had_snapshot:
+            self._remove_snapshot()
 
     def _remove_snapshot(self) -> None:
         try:

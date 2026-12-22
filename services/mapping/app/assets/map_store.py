@@ -23,7 +23,7 @@ from ..errors import MappingError
 from ..preview.png import encode_gray8, occupancy_gray
 from .traverse_state import is_valid_localization, read_traverse_localization
 from .umcl import is_umcl_json_map
-from .umcl_objects import normalize_umcl, validate_revision
+from .umcl_objects import align_umcl_to_first_quadrant, normalize_umcl, validate_revision
 
 _ALLOWED_PROJECT_KEYS = frozenset({
     "schemaVersion",
@@ -291,21 +291,30 @@ class MapStore:
             raise MappingError("MAPPING_RESULT_INVALID", "map_2d.json 不是合法 UMCL 地图")
         project_id = str(uuid.uuid4())
         objective = task.get("objective") or {"kind": "create"}
+        is_create = objective.get("kind") in (None, "create")
         parent = None
-        if objective.get("kind") not in (None, "create"):
+        if not is_create:
             parent_dir = self._dir(objective["baseProjectId"])
             parent = json.loads((parent_dir / "project.json").read_text(encoding="utf-8"))
             parent["stateSha256"] = _sha256(parent_dir / "mapping_state.mcap")
+        align_transform = None
+        if is_create:
+            parsed, align_transform = align_umcl_to_first_quadrant(parsed)
         project = project_manifest(
             project_id, task["name"], robot_resource_id, endpoint, task.get("stopReason"), objective, parent,
         )
+        if align_transform is not None:
+            project["map2dFromLocalization"] = align_transform
         validate_project(project, require_engine_state=True)
         incoming = self.root / f".incoming-{project_id}"
         final = self.root / project_id
         if incoming.exists():
             shutil.rmtree(incoming)
         incoming.mkdir(parents=True)
-        shutil.copy2(map_json, incoming / "map_2d.json")
+        if is_create:
+            (incoming / "map_2d.json").write_text(json.dumps(parsed, ensure_ascii=False, indent=2), encoding="utf-8")
+        else:
+            shutil.copy2(map_json, incoming / "map_2d.json")
         for name in ("mapping_state.mcap", "mapping-profile.json", "online-input.json", "robot.urdf"):
             src = staging / name
             if src.is_file():
@@ -547,6 +556,17 @@ class MapStore:
         if not nav.is_file():
             raise MappingError("MAPPING_RESULT_INVALID", "3D 结果缺少 map_2d.json")
         localization = read_traverse_localization(state, validate_complete=True)
+        try:
+            umcl = json.loads(nav.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise MappingError("MAPPING_RESULT_INVALID", "map_2d.json 不是合法 JSON") from exc
+        if not is_umcl_json_map(umcl):
+            raise MappingError("MAPPING_RESULT_INVALID", "map_2d.json 不是合法 UMCL 地图")
+        objective = task.get("objective") or {"kind": "create"}
+        is_create = objective.get("kind") in (None, "create")
+        map_transform = {"txMm": 0.0, "tyMm": 0.0, "yawRad": 0.0}
+        if is_create:
+            umcl, map_transform = align_umcl_to_first_quadrant(umcl)
         project_id = str(uuid.uuid4())
         project: dict = {
             "schemaVersion": 2,
@@ -558,24 +578,22 @@ class MapStore:
                 {"role": "localization-map-3d", "kind": "point-cloud", "path": "global.pcd"},
                 {"role": "engine-state", "kind": "engine-state", "path": "mapping_state.mcap"},
             ],
-            "map2dFromLocalization": {"txMm": 0.0, "tyMm": 0.0, "yawRad": 0.0},
+            "map2dFromLocalization": map_transform,
         }
         if endpoint:
             project["onlineSource"] = {"robotResourceId": robot_resource_id, "endpoint": endpoint}
         validate_project(project, require_engine_state=True)
-        try:
-            umcl = json.loads(nav.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise MappingError("MAPPING_RESULT_INVALID", "map_2d.json 不是合法 JSON") from exc
-        if not is_umcl_json_map(umcl):
-            raise MappingError("MAPPING_RESULT_INVALID", "map_2d.json 不是合法 UMCL 地图")
         final = self.root / project_id
         incoming = self.root / f".incoming-{project_id}"
         if incoming.exists():
             shutil.rmtree(incoming)
         incoming.mkdir()
         try:
-            for name in ("map_2d.json", "global.pcd", "mapping_state.mcap"):
+            if is_create:
+                (incoming / "map_2d.json").write_text(json.dumps(umcl, ensure_ascii=False, indent=2), encoding="utf-8")
+            else:
+                shutil.copy2(nav, incoming / "map_2d.json")
+            for name in ("global.pcd", "mapping_state.mcap"):
                 shutil.copy2(staging / name, incoming / name)
             (incoming / "project.json").write_text(json.dumps(project, ensure_ascii=False, indent=2), encoding="utf-8")
             (incoming / "preview.png").write_bytes(umcl_preview_png(umcl))

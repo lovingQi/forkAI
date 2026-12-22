@@ -153,12 +153,22 @@ def test_scan_and_files() -> None:
 
         try:
             svc.set_priority("wifi")
-            check("未保存静态不能优先 WiFi", False)
+            check("未保存 WiFi 配置不能优先 WiFi", False)
         except NetError as exc:
-            check("未保存静态不能优先 WiFi", exc.code == "not_static")
+            check("未保存 WiFi 配置不能优先 WiFi", exc.code == "wifi_not_saved", exc.code)
         svc.save_wifi("Shop", "secret", "wpa", "192.168.1.50", "255.255.255.0", "192.168.1.1", "8.8.8.8")
         mode = (root / "60-forkai-wifi.yaml").stat().st_mode & 0o777
         check("netplan 权限", mode == 0o600, oct(mode))
+        manual_state = svc.status("192.168.1.20")
+        check(
+            "静态模式仍返回实时 IP 字段",
+            manual_state["wifi"]["method"] == "manual"
+            and manual_state["wifi"]["ip"] == "192.168.1.50"
+            and manual_state["wifi"]["liveIp"] == "192.168.1.20"
+            and manual_state["wifi"]["connectedSsid"] == "Shop"
+            and manual_state["wifi"]["unfinished"] is False,
+            str(manual_state["wifi"]),
+        )
         svc.set_priority("wifi")
         info = json.loads((root / "params" / "info.json").read_text(encoding="utf-8"))
         section = info["network"]
@@ -212,10 +222,99 @@ def test_snapshot() -> None:
         check("恢复上一份", svc.netplan_path.read_text(encoding="utf-8") == old)
 
 
+def test_dhcp_save_and_rollback() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        dyn_run_calls = []
+
+        def run_dhcp(argv, timeout=30):
+            dyn_run_calls.append(argv)
+            if argv[:4] == ["ip", "-4", "-j", "addr"]:
+                return 0, json.dumps([
+                    {"addr_info": [{"family": "inet", "local": "172.10.25.151", "prefixlen": 22, "dynamic": True}]}
+                ]), ""
+            if argv[:3] == ["ip", "-4", "route"]:
+                return 0, "default via 172.10.24.254 dev wlan0\n", ""
+            if argv[0] == "resolvectl":
+                return 0, "Link 2 (wlan0): 192.168.0.1\n", ""
+            return run(argv, timeout=timeout)
+
+        svc = make(root)
+        svc._run = run_dhcp
+
+        # 临时探针连接期间不能设为 WiFi 优先
+        svc.connect("Shop", "secret", "wpa")
+        probe_state = svc.status("172.10.25.151")
+        check("临时探针 unfinished 为真", probe_state["wifi"]["unfinished"] is True)
+        try:
+            svc.set_priority("wifi")
+            check("临时探针未保存不能优先 WiFi", False)
+        except NetError as exc:
+            check("临时探针未保存不能优先 WiFi", exc.code == "wifi_not_saved", exc.code)
+
+        # 正式保存 DHCP
+        lease = svc.save_wifi("Shop", "", "wpa", method="auto")
+        text = (root / "60-forkai-wifi.yaml").read_text(encoding="utf-8")
+        check(
+            "DHCP 正式保存写入 dhcp4 且无静态字段",
+            "dhcp4: true" in text and "addresses:" not in text and "gateway4:" not in text,
+            text,
+        )
+        check("DHCP 保存清除 snapshot", not (root / "wifi-snapshot.json").exists())
+        check(
+            "DHCP 保存返回当前分配 IP 与参数",
+            lease["ip"] == "172.10.25.151"
+            and lease["netmask"] == "255.255.252.0"
+            and lease["gateway"] == "172.10.24.254"
+            and lease["dns"] == "192.168.0.1",
+            str(lease),
+        )
+        st = svc.status("172.10.25.151")
+        check(
+            "DHCP 状态返回 liveIp 与 dynamic 且 unfinished 为假",
+            st["wifi"]["method"] == "auto"
+            and st["wifi"]["liveIp"] == "172.10.25.151"
+            and st["wifi"]["liveNetmask"] == "255.255.252.0"
+            and st["wifi"]["liveGateway"] == "172.10.24.254"
+            and st["wifi"]["liveDns"] == "192.168.0.1"
+            and st["wifi"]["liveDynamic"] is True
+            and st["wifi"]["unfinished"] is False
+            and st["actual"] == "wifi",
+            str(st["wifi"]),
+        )
+
+        # DHCP 正式保存后允许设为 WiFi 优先
+        svc.set_priority("wifi")
+        info = json.loads((root / "params" / "info.json").read_text(encoding="utf-8"))
+        check("DHCP 模式允许设 WiFi 优先", info["network"]["use_5G"] is False and info["network"]["wireless_metric"] == 1)
+
+        # DHCP 保存失败（拿不到租约）应回滚旧配置且不残留 snapshot
+        old_yaml = (root / "60-forkai-wifi.yaml").read_text(encoding="utf-8")
+
+        def run_no_ip(argv, timeout=30):
+            if argv[:4] == ["ip", "-4", "-j", "addr"]:
+                return 0, json.dumps([{"addr_info": []}]), ""
+            return run(argv, timeout=timeout)
+
+        svc._run = run_no_ip
+        failed = False
+        try:
+            svc.save_wifi("BadNet", "wrongpass", "wpa", method="auto")
+        except NetError as exc:
+            failed = exc.code == "connect_failed"
+        check("DHCP 连接失败报错", failed)
+        check(
+            "DHCP 失败回滚原 netplan 且清理 snapshot",
+            (root / "60-forkai-wifi.yaml").read_text(encoding="utf-8") == old_yaml
+            and not (root / "wifi-snapshot.json").exists(),
+        )
+
+
 def main() -> int:
     test_signal_and_mask()
     test_scan_and_files()
     test_snapshot()
+    test_dhcp_save_and_rollback()
     fails = [name for name, ok in RESULTS if not ok]
     print(f"[NET] ===== 汇总: {len(RESULTS) - len(fails)}/{len(RESULTS)} PASS"
           + (f"，失败: {fails}" if fails else "，全部通过 ====="), flush=True)

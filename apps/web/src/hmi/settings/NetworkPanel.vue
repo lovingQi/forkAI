@@ -31,16 +31,34 @@
 
     <section v-if="pane === 'wifi'" class="section hmi-panel">
       <div class="sec-head">
-        <div>
+        <div class="sec-meta">
           <h3>无线网卡与热点</h3>
           <p v-if="status && status.wifi.interfaces.length === 0">没有检测到无线网卡</p>
           <p v-else-if="status?.wifi.needPick">检测到多块无线网卡，请先选择</p>
-          <p v-else-if="status?.wifi.interface">当前网卡：<span class="hmi-mono">{{ status.wifi.interface }}</span></p>
+          <div v-else-if="status?.wifi.interface" class="meta-pills">
+            <span class="meta-text">当前网卡：<strong class="hmi-mono">{{ status.wifi.interface }}</strong></span>
+            <span v-if="status.wifi.connectedSsid" class="meta-pill">已连热点：{{ status.wifi.connectedSsid }}</span>
+            <span data-testid="hmi-net-live-ip" class="meta-pill" :class="liveIp ? 'accent' : ''">
+              当前 IP：<strong class="hmi-mono">{{ liveIp || '未分配' }}</strong>
+              <em v-if="currentMethodTag" class="meta-tag">{{ currentMethodTag }}</em>
+            </span>
+          </div>
         </div>
-        <button type="button" class="hmi-btn scan-btn" :disabled="!status?.scanAvailable" @click="scan">
-          <HmiIcon name="refresh" :size="18" />
-          <span>重新扫描</span>
-        </button>
+        <div class="head-actions">
+          <button type="button" class="hmi-btn scan-btn" :disabled="submitting !== ''" @click="refresh">
+            <HmiIcon name="refresh" :size="18" />
+            <span>{{ submitting === 'refresh' ? '刷新中...' : '刷新状态' }}</span>
+          </button>
+          <button
+            type="button"
+            class="hmi-btn scan-btn"
+            :disabled="!status?.scanAvailable || submitting !== ''"
+            @click="scan"
+          >
+            <HmiIcon name="wifi" :size="18" />
+            <span>{{ submitting === 'scan' ? '扫描中...' : '重新扫描' }}</span>
+          </button>
+        </div>
       </div>
 
       <div v-if="status && status.wifi.interfaces.length > 1" class="nic-row">
@@ -83,25 +101,139 @@
       </div>
 
       <div class="form-grid">
-        <input
-          v-if="security === 'wpa'"
-          v-model="password"
-          type="password"
-          class="net-input full"
-          :placeholder="passwordHolder"
-        />
-        <input v-model="ip" class="net-input hmi-mono" placeholder="IP" />
-        <input v-model="netmask" class="net-input hmi-mono" placeholder="子网掩码" />
-        <input v-model="gateway" class="net-input hmi-mono" placeholder="网关" />
-        <input v-model="dns" class="net-input hmi-mono" placeholder="DNS" />
+        <div class="field">
+          <label class="field-label" for="net-wifi-ssid">WiFi 名称（SSID）</label>
+          <input
+            id="net-wifi-ssid"
+            v-model="ssid"
+            class="net-input"
+            placeholder="请选择上方热点或输入 WiFi 名称"
+          />
+        </div>
+        <div class="field">
+          <span class="field-label">加密方式</span>
+          <div class="mini-seg">
+            <button
+              type="button"
+              class="hmi-btn mini-seg-btn"
+              :class="{ on: security === 'wpa' }"
+              @click="security = 'wpa'"
+            >
+              WPA 密码
+            </button>
+            <button
+              type="button"
+              class="hmi-btn mini-seg-btn"
+              :class="{ on: security === 'open' }"
+              @click="security = 'open'"
+            >
+              开放网络
+            </button>
+          </div>
+        </div>
+        <div v-if="security === 'wpa'" class="field full">
+          <label class="field-label" for="net-wifi-password">WiFi 密码</label>
+          <input
+            id="net-wifi-password"
+            v-model="password"
+            type="password"
+            class="net-input"
+            :placeholder="passwordHolder"
+          />
+        </div>
       </div>
 
-      <p v-if="status?.wifi.unfinished" class="warn-text">当前仅完成临时自动地址连接，还没配完固定地址</p>
+      <div class="field">
+        <span class="field-label">IP 分配方式</span>
+        <div class="mode-tabs">
+          <button
+            type="button"
+            data-testid="hmi-net-mode-dhcp"
+            class="hmi-btn mode-btn"
+            :class="{ on: ipMode === 'auto' }"
+            @click="switchIpMode('auto')"
+          >
+            自动获取（DHCP）
+          </button>
+          <button
+            type="button"
+            data-testid="hmi-net-mode-static"
+            class="hmi-btn mode-btn"
+            :class="{ on: ipMode === 'manual' }"
+            @click="switchIpMode('manual')"
+          >
+            静态 IP（手动配置）
+          </button>
+        </div>
+      </div>
 
-      <div class="action-row">
-        <button type="button" class="hmi-btn" :disabled="wifiWriteDisabled" @click="connect">先连接</button>
-        <button type="button" class="hmi-btn primary" :disabled="wifiWriteDisabled" @click="saveStatic">保存固定地址</button>
-        <button type="button" class="hmi-btn" :disabled="wifiPriorityDisabled" @click="prefer('wifi')">设为 WiFi 优先</button>
+      <div v-if="ipMode === 'auto'" data-testid="hmi-net-dhcp-card" class="dhcp-card">
+        <div class="dhcp-head">
+          <div>
+            <strong>当前分配地址（DHCP）</strong>
+            <p class="dhcp-hint">{{ dhcpHint }}</p>
+          </div>
+          <span class="dhcp-badge" :class="dhcpBadgeTone">{{ dhcpBadgeText }}</span>
+        </div>
+        <div class="dhcp-grid">
+          <div class="dhcp-item">
+            <span class="dhcp-label">当前分配 IP</span>
+            <strong class="dhcp-val accent hmi-mono">{{ liveIp || '未分配' }}</strong>
+          </div>
+          <div class="dhcp-item">
+            <span class="dhcp-label">子网掩码</span>
+            <strong class="dhcp-val hmi-mono">{{ liveNetmask || '—' }}</strong>
+          </div>
+          <div class="dhcp-item">
+            <span class="dhcp-label">默认网关</span>
+            <strong class="dhcp-val hmi-mono">{{ liveGateway || '—' }}</strong>
+          </div>
+          <div class="dhcp-item">
+            <span class="dhcp-label">DNS 服务器</span>
+            <strong class="dhcp-val hmi-mono">{{ liveDns || '—' }}</strong>
+          </div>
+        </div>
+      </div>
+
+      <div v-else class="form-grid">
+        <div class="field">
+          <label class="field-label" for="net-wifi-ip">IP 地址</label>
+          <input id="net-wifi-ip" v-model="ip" class="net-input hmi-mono" placeholder="例如 192.168.1.50" />
+        </div>
+        <div class="field">
+          <label class="field-label" for="net-wifi-netmask">子网掩码</label>
+          <input id="net-wifi-netmask" v-model="netmask" class="net-input hmi-mono" placeholder="例如 255.255.255.0" />
+        </div>
+        <div class="field">
+          <label class="field-label" for="net-wifi-gateway">默认网关</label>
+          <input id="net-wifi-gateway" v-model="gateway" class="net-input hmi-mono" placeholder="例如 192.168.1.1" />
+        </div>
+        <div class="field">
+          <label class="field-label" for="net-wifi-dns">DNS 服务器</label>
+          <input id="net-wifi-dns" v-model="dns" class="net-input hmi-mono" placeholder="例如 114.114.114.114" />
+        </div>
+      </div>
+
+      <p v-if="status?.wifi.unfinished" class="warn-text">当前仅完成临时自动地址连接，还没保存最终配置</p>
+
+      <div v-if="ipMode === 'auto'" class="action-row two">
+        <button type="button" class="hmi-btn primary" :disabled="wifiWriteDisabled" @click="saveDhcp">
+          {{ submitting === 'save-dhcp' ? '正在连接并获取 IP...' : '保存自动获取（DHCP）' }}
+        </button>
+        <button type="button" class="hmi-btn" :disabled="wifiPriorityDisabled" @click="prefer('wifi')">
+          设为 WiFi 优先
+        </button>
+      </div>
+      <div v-else class="action-row">
+        <button type="button" class="hmi-btn" :disabled="wifiWriteDisabled" @click="connect">
+          {{ submitting === 'connect' ? '正在连接获取...' : '先连接获取参数' }}
+        </button>
+        <button type="button" class="hmi-btn primary" :disabled="wifiWriteDisabled" @click="saveStatic">
+          {{ submitting === 'save-static' ? '正在保存...' : '保存固定地址' }}
+        </button>
+        <button type="button" class="hmi-btn" :disabled="wifiPriorityDisabled" @click="prefer('wifi')">
+          设为 WiFi 优先
+        </button>
       </div>
     </section>
 
@@ -129,7 +261,10 @@
         </button>
       </div>
 
-      <input v-model="robotIp" class="net-input hmi-mono" placeholder="5G 对外地址" />
+      <div class="field">
+        <label class="field-label" for="net-fiveg-robot-ip">5G 对外地址（robot_ip）</label>
+        <input id="net-fiveg-robot-ip" v-model="robotIp" class="net-input hmi-mono" placeholder="5G 对外地址" />
+      </div>
 
       <div class="action-row">
         <button type="button" class="hmi-btn" :disabled="fivegWriteDisabled || !fivegIface" @click="saveFivegIface">保存网卡</button>
@@ -141,7 +276,10 @@
     <section class="section hmi-panel">
       <h3>连通性测试（Ping）</h3>
       <div class="ping-row">
-        <input v-model="pingHost" class="net-input hmi-mono" placeholder="要 ping 的 IP" />
+        <div class="field">
+          <label class="field-label" for="net-ping-host">目标 IP 地址</label>
+          <input id="net-ping-host" v-model="pingHost" class="net-input hmi-mono" placeholder="要 ping 的 IP" />
+        </div>
         <button type="button" class="hmi-btn primary ping-btn" :disabled="!pingIface" @click="ping">测试连通</button>
       </div>
       <p v-if="pingText" class="ping-res hmi-num" :class="pingOk ? 'ok' : 'danger'">{{ pingText }}</p>
@@ -176,6 +314,7 @@ const hotspots = ref<WifiHotspot[]>([])
 const ssid = ref('')
 const security = ref<'open' | 'wpa'>('wpa')
 const password = ref('')
+const ipMode = ref<'auto' | 'manual'>('auto')
 const ip = ref('')
 const netmask = ref('')
 const gateway = ref('')
@@ -187,9 +326,11 @@ const pingText = ref('')
 const pingOk = ref(false)
 const startedProbe = ref(false)
 const paneReady = ref(false)
+const formReady = ref(false)
+const submitting = ref<'' | 'refresh' | 'scan' | 'connect' | 'save-dhcp' | 'save-static'>('')
 
 const flowBusy = computed(() => session.flowStatus === 'running' || session.flowStatus === 'paused')
-const busy = computed(() => flowBusy.value || Boolean(status.value?.busy))
+const busy = computed(() => flowBusy.value || Boolean(status.value?.busy) || submitting.value !== '')
 const preferredLabel = computed(() => (status.value?.preferred === '5g' ? '5G' : status.value?.preferred === 'wifi' ? 'WiFi' : '未设置'))
 const actualLabel = computed(() => {
   if (status.value?.actual === 'wifi') return '无线'
@@ -206,9 +347,53 @@ const notices = computed(() => {
   }
   return list
 })
-const passwordHolder = computed(() => (status.value?.wifi.hasPassword && status.value.wifi.ssid === ssid.value ? '已设置' : '密码'))
+const liveIp = computed(() => status.value?.wifi.liveIp || (status.value?.wifi.method === 'auto' ? status.value?.wifi.ip || '' : ''))
+const liveNetmask = computed(() => status.value?.wifi.liveNetmask || (status.value?.wifi.method === 'auto' ? status.value?.wifi.netmask || '' : ''))
+const liveGateway = computed(() => status.value?.wifi.liveGateway || (status.value?.wifi.method === 'auto' ? status.value?.wifi.gateway || '' : ''))
+const liveDns = computed(() => status.value?.wifi.liveDns || (status.value?.wifi.method === 'auto' ? status.value?.wifi.dns || '' : ''))
+const currentMethodTag = computed(() => {
+  const wifi = status.value?.wifi
+  if (!wifi || !liveIp.value) return ''
+  if (wifi.method === 'auto') return 'DHCP'
+  if (wifi.method === 'manual') return '静态 IP'
+  if (wifi.liveDynamic) return '系统 DHCP'
+  return '当前生效'
+})
+const dhcpBadgeText = computed(() => {
+  const wifi = status.value?.wifi
+  if (!wifi) return '读取中'
+  if (wifi.method === 'auto' && !wifi.unfinished) return liveIp.value ? '已启用 DHCP' : '等待分配'
+  if (wifi.method === 'manual') return '待切换为 DHCP'
+  if (wifi.liveDynamic && liveIp.value) return '系统 DHCP'
+  return liveIp.value ? '当前网卡地址' : '未分配'
+})
+const dhcpBadgeTone = computed(() => {
+  const wifi = status.value?.wifi
+  if (!wifi) return 'muted'
+  if (wifi.method === 'auto' && !wifi.unfinished && liveIp.value) return 'ok'
+  if (wifi.method === 'manual') return 'warn'
+  return liveIp.value ? 'ok' : 'muted'
+})
+const dhcpHint = computed(() => {
+  const wifi = status.value?.wifi
+  if (!wifi) return '无需手动填写 IP，由路由器自动分配'
+  if (wifi.method === 'manual') return '当前已保存为静态 IP，点击下方「保存自动获取（DHCP）」后将切换为自动分配并更新 IP'
+  if (wifi.method === 'auto' && !wifi.unfinished) {
+    return liveIp.value ? '当前已使用 DHCP 自动分配，无需手动配置 IP 参数' : '已启用 DHCP，正在等待路由器分配 IP，可稍后点「刷新状态」'
+  }
+  return '由路由器自动分配 IP、子网掩码、网关和 DNS，保存后立即生效'
+})
+const passwordHolder = computed(() =>
+  status.value?.wifi.hasPassword && status.value.wifi.ssid === ssid.value ? '已保存密码，留空沿用原密码' : '请输入 WiFi 密码'
+)
 const wifiWriteDisabled = computed(() => busy.value || !status.value?.netplanAvailable || Boolean(status.value?.wifi.needPick))
-const wifiPriorityDisabled = computed(() => wifiWriteDisabled.value || status.value?.wifi.method !== 'manual' || !status.value?.jarvisParamsConfigured)
+const wifiPriorityDisabled = computed(
+  () =>
+    wifiWriteDisabled.value ||
+    !status.value?.wifi.method ||
+    Boolean(status.value?.wifi.unfinished) ||
+    !status.value?.jarvisParamsConfigured
+)
 const fivegWriteDisabled = computed(() => busy.value || !status.value?.jarvisParamsConfigured)
 const fivegPriorityDisabled = computed(() => fivegWriteDisabled.value || !status.value?.fiveg.interface || !status.value?.fiveg.robotIp)
 const fivegAddress = computed(() => status.value?.fiveg.interfaces.find((item) => item.device === fivegIface.value)?.address || '')
@@ -224,27 +409,57 @@ function fail(error: any) {
     netplan_missing: '没有 netplan，不能保存无线连接',
     wifi_nic_required: '请先选择无线网卡',
     no_wifi_device: '没有无线网卡',
-    not_static: '请先保存固定地址',
+    ssid_not_allowed: '请先选择或输入 WiFi 名称',
+    not_static: '请先保存 WiFi 配置',
+    wifi_not_saved: '请先保存 WiFi 配置',
     fiveg_incomplete: '请先保存 5G 网卡和对外地址',
-    connect_failed: '没有连上，已恢复原来的配置',
-    invalid_params: '参数不正确'
+    connect_failed: '没有连上或未获取到 IP，已恢复原来的配置',
+    command_failed: '网络命令执行失败',
+    invalid_params: '参数不正确，请检查填写内容'
   }
   ElMessage.error(text[code] || '操作失败')
 }
 
-async function load() {
+async function load(options: { syncForm?: boolean } = {}) {
   status.value = await getNetwork()
   const wifi = status.value.wifi
-  ssid.value = wifi.ssid || ssid.value
-  ip.value = wifi.ip
-  netmask.value = wifi.netmask
-  gateway.value = wifi.gateway
-  dns.value = wifi.dns
-  security.value = wifi.hasPassword ? 'wpa' : wifi.ssid ? 'open' : security.value
+  const shouldSync = Boolean(options.syncForm) || !formReady.value
+  if (shouldSync) {
+    ssid.value = wifi.ssid || ssid.value
+    ip.value = wifi.ip || wifi.liveIp || ''
+    netmask.value = wifi.netmask || wifi.liveNetmask || ''
+    gateway.value = wifi.gateway || wifi.liveGateway || ''
+    dns.value = wifi.dns || wifi.liveDns || ''
+    if (wifi.method === 'auto') {
+      ipMode.value = 'auto'
+    } else if (wifi.method === 'manual') {
+      ipMode.value = 'manual'
+    } else if (wifi.liveDynamic || !wifi.liveIp) {
+      ipMode.value = 'auto'
+    } else {
+      ipMode.value = 'manual'
+    }
+    if (wifi.method !== null) {
+      security.value = wifi.hasPassword ? 'wpa' : 'open'
+    } else if (!formReady.value) {
+      security.value = 'wpa'
+    }
+    formReady.value = true
+  }
   fivegIface.value = status.value.fiveg.interface || fivegIface.value || status.value.fiveg.interfaces[0]?.device || ''
   robotIp.value = status.value.fiveg.robotIp
   if (!paneReady.value && status.value.preferred) pane.value = status.value.preferred
   paneReady.value = true
+}
+
+function switchIpMode(next: 'auto' | 'manual') {
+  ipMode.value = next
+  if (next === 'manual' && !ip.value && liveIp.value) {
+    ip.value = liveIp.value
+    netmask.value = netmask.value || liveNetmask.value
+    gateway.value = gateway.value || liveGateway.value
+    dns.value = dns.value || liveDns.value
+  }
 }
 
 function chooseHotspot(item: WifiHotspot) {
@@ -253,24 +468,39 @@ function chooseHotspot(item: WifiHotspot) {
   password.value = ''
 }
 
+async function refresh() {
+  submitting.value = 'refresh'
+  try {
+    await load()
+  } catch (error) {
+    fail(error)
+  } finally {
+    submitting.value = ''
+  }
+}
+
 async function scan() {
+  submitting.value = 'scan'
   try {
     hotspots.value = await scanWifi()
   } catch (error) {
     fail(error)
+  } finally {
+    submitting.value = ''
   }
 }
 
 async function pickWifi(iface: string) {
   try {
     await setWifiInterface(iface)
-    await load()
+    await load({ syncForm: true })
   } catch (error) {
     fail(error)
   }
 }
 
 async function connect() {
+  submitting.value = 'connect'
   try {
     const lease = await connectWifi({ ssid: ssid.value, password: password.value, security: security.value })
     ip.value = lease.ip
@@ -279,18 +509,45 @@ async function connect() {
     dns.value = lease.dns
     startedProbe.value = true
     await load()
+    ElMessage.success(lease.ip ? `已连接，获取到参考 IP：${lease.ip}` : '已连接，已填入网络参数')
   } catch (error) {
     fail(error)
     await load().catch(() => undefined)
+  } finally {
+    submitting.value = ''
+  }
+}
+
+async function saveDhcp() {
+  submitting.value = 'save-dhcp'
+  try {
+    const res = await saveWifi({
+      ssid: ssid.value,
+      password: password.value,
+      security: security.value,
+      method: 'auto'
+    })
+    startedProbe.value = false
+    password.value = ''
+    await load({ syncForm: true })
+    const assigned = res.ip || liveIp.value
+    ElMessage.success(assigned ? `DHCP 已生效，当前分配 IP：${assigned}` : 'DHCP 自动获取已生效')
+  } catch (error) {
+    fail(error)
+    await load().catch(() => undefined)
+  } finally {
+    submitting.value = ''
   }
 }
 
 async function saveStatic() {
+  submitting.value = 'save-static'
   try {
     await saveWifi({
       ssid: ssid.value,
       password: password.value,
       security: security.value,
+      method: 'manual',
       ip: ip.value,
       netmask: netmask.value,
       gateway: gateway.value,
@@ -298,10 +555,12 @@ async function saveStatic() {
     })
     startedProbe.value = false
     password.value = ''
-    await load()
+    await load({ syncForm: true })
     ElMessage.success('固定地址已生效')
   } catch (error) {
     fail(error)
+  } finally {
+    submitting.value = ''
   }
 }
 
@@ -345,7 +604,7 @@ async function ping() {
 }
 
 onMounted(() => {
-  load().catch((error) => fail(error))
+  load({ syncForm: true }).catch((error) => fail(error))
 })
 
 onBeforeUnmount(() => {
@@ -427,7 +686,7 @@ onBeforeUnmount(() => {
   padding: 20px 22px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .section h3 {
@@ -438,9 +697,15 @@ onBeforeUnmount(() => {
 
 .sec-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
+}
+
+.sec-meta {
+  min-width: 0;
+  flex: 1;
 }
 
 .sec-head p {
@@ -449,9 +714,60 @@ onBeforeUnmount(() => {
   color: var(--hmi-muted);
 }
 
+.meta-pills {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  font-size: 15px;
+  color: var(--hmi-muted);
+}
+
+.meta-text strong {
+  color: var(--hmi-text);
+}
+
+.meta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--hmi-surface-2);
+  border: 1px solid var(--hmi-line);
+  color: var(--hmi-text-2);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.meta-pill.accent {
+  background: var(--hmi-accent-soft);
+  border-color: var(--hmi-accent-border);
+  color: var(--hmi-accent);
+}
+
+.meta-tag {
+  font-style: normal;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--hmi-surface-2);
+  color: var(--hmi-text-2);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .scan-btn {
-  min-height: 54px;
-  padding: 0 20px;
+  min-height: 52px;
+  padding: 0 18px;
+  font-size: 16px;
 }
 
 .nic-row {
@@ -543,18 +859,138 @@ onBeforeUnmount(() => {
 .form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 12px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.field.full {
+  grid-column: 1 / -1;
+}
+
+.field-label {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--hmi-text-2);
+  padding-left: 2px;
 }
 
 .net-input {
-  min-height: 60px;
+  min-height: 58px;
   padding: 0 16px;
   border-radius: 14px;
   font-size: 18px;
+  width: 100%;
+  box-sizing: border-box;
 }
 
-.net-input.full {
-  grid-column: 1 / -1;
+.mini-seg {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mini-seg-btn {
+  min-height: 58px;
+  padding: 0 12px;
+  font-size: 16px;
+}
+
+.mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.mode-btn {
+  min-height: 56px;
+  font-size: 17px;
+}
+
+.dhcp-card {
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: var(--hmi-surface-2);
+  border: 1px solid var(--hmi-line);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dhcp-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dhcp-head strong {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--hmi-text);
+}
+
+.dhcp-hint {
+  margin: 4px 0 0;
+  font-size: 14px;
+  color: var(--hmi-muted);
+}
+
+.dhcp-badge {
+  flex-shrink: 0;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  background: var(--hmi-surface-inset);
+  color: var(--hmi-muted);
+}
+
+.dhcp-badge.ok {
+  background: var(--hmi-ok-soft);
+  color: var(--hmi-ok);
+}
+
+.dhcp-badge.warn {
+  background: var(--hmi-warn-soft);
+  color: var(--hmi-warn);
+}
+
+.dhcp-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.dhcp-item {
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: var(--hmi-surface-inset);
+  border: 1px solid var(--hmi-line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dhcp-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--hmi-muted);
+}
+
+.dhcp-val {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--hmi-text);
+}
+
+.dhcp-val.accent {
+  color: var(--hmi-accent);
 }
 
 .warn-text {
@@ -570,14 +1006,19 @@ onBeforeUnmount(() => {
   gap: 10px;
 }
 
+.action-row.two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .ping-row {
   display: grid;
   grid-template-columns: 1fr 180px;
   gap: 12px;
+  align-items: end;
 }
 
 .ping-btn {
-  min-height: 60px;
+  min-height: 58px;
 }
 
 .ping-res {

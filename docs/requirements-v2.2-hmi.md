@@ -76,9 +76,11 @@
 车载屏在更多设置中提供网络设置。Ubuntu 20.04 服务器版不启用 NetworkManager。无线扫描使用 `iw`，连接只写 `/etc/netplan/60-forkai-wifi.yaml` 后执行 `netplan apply`，不改系统里的其他 netplan 文件。
 
 - 页面分两行。优先读 Jarvis 参数：`use_5G` 为真且 `5G_metric` 更小是 5G，`use_5G` 为假且 `wireless_metric` 更小是 WiFi，否则为未设置。当前实际在用比较 Jarvis `/api/state` 的 `ip`：等于无线网卡地址为无线，等于 core 启动时读到的 `robot_ip` 为 5G；空、对不上或两个地址相同为未能判断。两者不一致时提示重启后生效。屏幕不提供重启按钮。
-- 选 WiFi 优先写入 `use_5G=false`、`wireless_metric=1`、`5G_metric=1000`。选 5G 优先写入 `use_5G=true`、`5G_metric=1`、`wireless_metric=1000`。WiFi 优先必须已经保存固定地址。5G 优先必须已经保存网卡和对外地址。这些参数写入 Jarvis 的 `info.json` 与 `service.json`，重启 Jarvis 后生效。`network.jarvisParamsDir` 为空时不能写这些文件。
+- 选 WiFi 优先写入 `use_5G=false`、`wireless_metric=1`、`5G_metric=1000`。选 5G 优先写入 `use_5G=true`、`5G_metric=1`、`wireless_metric=1000`。WiFi 优先必须已经完成保存（DHCP 自动获取或静态 IP 均可，临时探针未保存不可）。5G 优先必须已经保存网卡和对外地址。这些参数写入 Jarvis 的 `info.json` 与 `service.json`，重启 Jarvis 后生效。`network.jarvisParamsDir` 为空时不能写这些文件。
 - WiFi 只有一块无线网卡时直接使用。没有或多块时先选择，名字写入 `network_interface`。热点来自扫描，只保留开放网络和 WPA/WPA2 密码热点。同一名称只留一行，正在使用的优先，否则留信号更强的。信号由 dBm 换算成百分比后再分成 0–4 格。密码不回显。
-- 先连接使用自动地址，把租约填进 IP、掩码、网关和一条 DNS。保存固定地址后立即生效，不改 `robot_ip`，也不改优先。没有旧配置时，离开页面仍留下这次的自动地址并标明还没配完；已有配置则恢复上一份。
+- WiFi 支持两种 IP 分配方式：
+  - **自动获取（DHCP）**：写入 `dhcp4: true` 后执行 `netplan apply` 并等待租约生效，不要求手动填写 IP 参数；页面持续展示当前已分配 IP、子网掩码、默认网关和 DNS，并支持随时刷新状态；若连接失败则自动回滚上一份配置。
+  - **静态 IP（手动配置）**：所有输入栏（WiFi 名称、密码、IP 地址、子网掩码、默认网关、DNS 服务器）均带明确字段标签；支持「先连接获取参数」通过临时 DHCP 预填租约参数，保存固定地址后立即生效，不改 `robot_ip`，也不改优先。没有旧配置时，临时探针离开页面仍留下这次的自动地址并标明还没配完；已有配置则恢复上一份。
 - 5G 列出除回环和无线以外的网卡，选中的名字写入 `5G_interface`。网卡当前地址只读。对外地址写入 `robot_ip`。
 - ping 绑定当前选中的网卡，只接受一个 IPv4，发 3 次、每次 1 秒。任务执行或暂停时，禁止先连接、保存固定地址、改网卡、改对外地址和改优先；扫描、读取和 ping 仍可用。
 

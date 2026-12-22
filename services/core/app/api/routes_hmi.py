@@ -62,6 +62,7 @@ _NET_STATUS = {
     "ssid_not_allowed": 400,
     "invalid_params": 400,
     "not_static": 400,
+    "wifi_not_saved": 400,
     "fiveg_incomplete": 400,
     "connect_failed": 400,
     "command_failed": 502,
@@ -293,10 +294,11 @@ async def hmi_network_save_wifi(request: Request, _client_id: str = Depends(auth
         str(body.get("netmask") or ""),
         str(body.get("gateway") or ""),
         str(body.get("dns") or ""),
+        str(body.get("method") or "manual"),
     ))
     if isinstance(result, JSONResponse):
         return result
-    return {"succeed": True}
+    return {"succeed": True, **(result or {})}
 
 
 @router.put("/api/hmi/network/fiveg/interface")

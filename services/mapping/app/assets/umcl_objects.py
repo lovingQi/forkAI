@@ -4,6 +4,7 @@ import math
 from ..errors import MappingError
 
 MAX_POINTS = 2_000_000
+DEFAULT_FIRST_QUADRANT_MARGIN_MM = 1_000.0
 ZONE_GROUPS = (
     "ReflectorSector",
     "LandmarkLocalizationSector",
@@ -222,3 +223,114 @@ def _normalize_connection(conn: dict) -> dict:
         if key in conn:
             item[key] = conn[key]
     return item
+
+
+def _cross(origin: tuple[float, float], left: tuple[float, float], right: tuple[float, float]) -> float:
+    return (left[0] - origin[0]) * (right[1] - origin[1]) - (left[1] - origin[1]) * (right[0] - origin[0])
+
+
+def _convex_hull(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    unique = sorted(set(points))
+    if len(unique) <= 2:
+        return unique
+    lower: list[tuple[float, float]] = []
+    for pt in unique:
+        while len(lower) >= 2 and _cross(lower[-2], lower[-1], pt) <= 0:
+            lower.pop()
+        lower.append(pt)
+    upper: list[tuple[float, float]] = []
+    for pt in reversed(unique):
+        while len(upper) >= 2 and _cross(upper[-2], upper[-1], pt) <= 0:
+            upper.pop()
+        upper.append(pt)
+    lower.pop()
+    upper.pop()
+    return lower + upper
+
+
+def _estimate_long_side_yaw(points: list[tuple[float, float]]) -> float:
+    hull = _convex_hull(points)
+    if len(hull) < 2:
+        return 0.0
+    best_area = math.inf
+    best_angle = 0.0
+    best_width = 0.0
+    best_height = 0.0
+    count = len(hull)
+    for index in range(count):
+        cur = hull[index]
+        nxt = hull[(index + 1) % count]
+        angle = math.atan2(nxt[1] - cur[1], nxt[0] - cur[0])
+        cos_a = math.cos(-angle)
+        sin_a = math.sin(-angle)
+        min_x = math.inf
+        max_x = -math.inf
+        min_y = math.inf
+        max_y = -math.inf
+        for hx, hy in hull:
+            rx = hx * cos_a - hy * sin_a
+            ry = hx * sin_a + hy * cos_a
+            if rx < min_x:
+                min_x = rx
+            if rx > max_x:
+                max_x = rx
+            if ry < min_y:
+                min_y = ry
+            if ry > max_y:
+                max_y = ry
+        width = max_x - min_x
+        height = max_y - min_y
+        area = width * height
+        if area < best_area:
+            best_area = area
+            best_angle = angle
+            best_width = width
+            best_height = height
+    long_side = best_angle if best_width >= best_height else best_angle + math.pi / 2
+    yaw = -long_side
+    while yaw <= -math.pi / 2:
+        yaw += math.pi
+    while yaw > math.pi / 2:
+        yaw -= math.pi
+    return 0.0 if abs(yaw) < 1e-12 else yaw
+
+
+def align_umcl_to_first_quadrant(
+    umcl: dict,
+    margin_mm: float = DEFAULT_FIRST_QUADRANT_MARGIN_MM,
+) -> tuple[dict, dict]:
+    """按障碍点最小外接矩形长边摆正并平移到第一象限（留 margin_mm 边距）。
+
+    返回 (变换后的 UMCL 字典, T_M←L 的 map2dFromLocalization)。
+    算法与 RoboSpace MapEditorSession.alignMapToAxesAndFirstQuadrant 保持一致。
+    """
+    points: list[tuple[float, float]] = []
+    for column in umcl.get("ObsPoints") or []:
+        if not isinstance(column, list) or len(column) < 2:
+            continue
+        x = float(column[0])
+        for raw_y in column[1:]:
+            points.append((x, float(raw_y)))
+    if not points:
+        return normalize_umcl(umcl), {"txMm": 0.0, "tyMm": 0.0, "yawRad": 0.0}
+
+    yaw_rad = _estimate_long_side_yaw(points) if len(points) > 1 else 0.0
+    if has_functional_zones(umcl) and not _quarter_turn(yaw_rad):
+        yaw_rad = 0.0
+    cos_y = math.cos(yaw_rad)
+    sin_y = math.sin(yaw_rad)
+    rotated = [(x * cos_y - y * sin_y, x * sin_y + y * cos_y) for x, y in points]
+    min_x = min(pt[0] for pt in rotated)
+    min_y = min(pt[1] for pt in rotated)
+    tx_mm = float(-min_x + margin_mm)
+    ty_mm = float(-min_y + margin_mm)
+
+    columns: dict[int, set[int]] = {}
+    for rx, ry in rotated:
+        nx = _mm(rx + tx_mm)
+        ny = _mm(ry + ty_mm)
+        columns.setdefault(nx, set()).add(ny)
+    obs = [[x, *sorted(ys)] for x, ys in sorted(columns.items()) if ys]
+    aligned = dict(umcl)
+    aligned["ObsPoints"] = obs
+    return normalize_umcl(aligned), {"txMm": tx_mm, "tyMm": ty_mm, "yawRad": float(yaw_rad)}

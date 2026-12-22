@@ -120,12 +120,18 @@ export interface NetworkStatus {
     interfaces: Array<{ device: string }>
     needPick: boolean
     ssid: string
+    connectedSsid?: string
     hasPassword: boolean
     method: 'manual' | 'auto' | null
     ip: string
     netmask: string
     gateway: string
     dns: string
+    liveIp: string
+    liveNetmask: string
+    liveGateway: string
+    liveDns: string
+    liveDynamic: boolean
     unfinished: boolean
   }
   fiveg: {
@@ -165,13 +171,14 @@ export async function saveWifi(body: {
   ssid: string
   password: string
   security: string
-  ip: string
-  netmask: string
-  gateway: string
-  dns: string
+  method: 'auto' | 'manual'
+  ip?: string
+  netmask?: string
+  gateway?: string
+  dns?: string
 }) {
   const { data } = await http.put('/hmi/network/wifi', body, { headers: unlockHeader() })
-  return data
+  return data as { succeed: boolean; ip?: string; netmask?: string; gateway?: string; dns?: string }
 }
 
 export async function setFivegInterface(iface: string) {

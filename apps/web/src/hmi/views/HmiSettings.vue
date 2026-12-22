@@ -69,7 +69,7 @@ const menu: Array<{ id: string; label: string; icon: HmiIconName; desc: string }
   { id: 'security', label: '密码与安全', icon: 'lock', desc: '设置或清除车载屏设置与任务编辑解锁密码' },
   { id: 'maps', label: '地图管理', icon: 'map', desc: '建图与触屏地图编辑' },
   { id: 'join', label: '手机接入', icon: 'qr', desc: '手机扫码接入控制台调试与查看状态' },
-  { id: 'network', label: '网络设置', icon: 'wifi', desc: '配置车端 WiFi / 5G 网卡、固定地址与链路优先级' },
+  { id: 'network', label: '网络设置', icon: 'wifi', desc: '配置车端 WiFi / 5G 网卡、IP 地址模式与链路优先级' },
   { id: 'diagnosis', label: '诊断', icon: 'diag', desc: '核心服务自检、车况、语音模型与最近事件只读视图' },
   { id: 'version', label: '版本信息', icon: 'tag', desc: '车载屏界面、后端 core 与构建提交信息' }
 ]

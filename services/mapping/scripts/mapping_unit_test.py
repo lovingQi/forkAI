@@ -710,6 +710,69 @@ def test_p0_state_runtime_and_import() -> None:
         check("导出 ZIP 拦截目录内符号链接", sym_rejected)
 
 
+def test_first_quadrant_auto_align() -> None:
+    import math
+    import tempfile
+    from app.assets.map_store import MapStore
+    from app.assets.traverse_state import write_traverse_state
+    from app.assets.umcl_objects import align_umcl_to_first_quadrant
+
+    # 构造一个斜着 30 度且位于负象限的矩形墙体（长边 10m，短边 4m）
+    angle = math.radians(30)
+    ca, sa = math.cos(angle), math.sin(angle)
+    raw_pts = []
+    for lx, ly in [(0, 0), (10000, 0), (10000, 4000), (0, 4000), (5000, 0), (5000, 4000)]:
+        rx = round(lx * ca - ly * sa - 8000)
+        ry = round(lx * sa + ly * ca - 5000)
+        raw_pts.append((rx, ry))
+    cols: dict[int, list[int]] = {}
+    for x, y in raw_pts:
+        cols.setdefault(x, []).append(y)
+    obs = [[x, *sorted(set(ys))] for x, ys in sorted(cols.items())]
+    umcl = {
+        "Header": "umcl-map3", "MapRes": 50,
+        "MinPose": f"{min(p[0] for p in raw_pts)} {min(p[1] for p in raw_pts)}",
+        "MaxPose": f"{max(p[0] for p in raw_pts)} {max(p[1] for p in raw_pts)}",
+        "NumPoints": sum(len(c) - 1 for c in obs),
+        "ObsPoints": obs,
+    }
+    aligned, tf = align_umcl_to_first_quadrant(umcl)
+    check("自动对齐后 MinPose 落在第一象限 1000 1000", aligned["MinPose"] == "1000 1000", aligned["MinPose"])
+    check("自动对齐后长边水平摆正（约 10m×4m）", aligned["MaxPose"] == "11000 5000", aligned["MaxPose"])
+    # 校验 T_M←L 变换合同：原始点代入 map2dFromLocalization 后精确落在对齐后的障碍点集合内
+    aligned_set = {(c[0], y) for c in aligned["ObsPoints"] for y in c[1:]}
+    cy, sy = math.cos(tf["yawRad"]), math.sin(tf["yawRad"])
+    all_match = all(
+        (round(cy * x - sy * y + tf["txMm"]), round(sy * x + cy * y + tf["tyMm"])) in aligned_set
+        for x, y in raw_pts
+    )
+    check("map2dFromLocalization 变换与对齐后 ObsPoints 严格一致", all_match, str(tf))
+
+    # 校验 commit_3d 新建地图自动写入第一象限地图与 map2dFromLocalization，且不改 global.pcd / MCAP
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        staging = root / "staging"
+        staging.mkdir()
+        (staging / "map_2d.json").write_text(json.dumps(umcl), encoding="utf-8")
+        (staging / "global.pcd").write_bytes(b"pcd-raw")
+        write_traverse_state(staging / "mapping_state.mcap", {
+            "format_version": 13, "map_id": "align-3d", "version": 1, "coordinate_frame": "map",
+        })
+        store = MapStore(root / "maps")
+        pid = store.commit_3d({"id": "t-align", "name": "自动对齐3D", "snapshot": {}}, staging, "ws://127.0.0.1:8765", "fork-01")
+        saved_proj = json.loads((root / "maps" / pid / "project.json").read_text(encoding="utf-8"))
+        saved_map = json.loads((root / "maps" / pid / "map_2d.json").read_text(encoding="utf-8"))
+        check(
+            "3D 保存自动对齐第一象限并同步记录变换",
+            saved_map["MinPose"] == "1000 1000"
+            and saved_map["MaxPose"] == "11000 5000"
+            and abs(saved_proj["map2dFromLocalization"]["txMm"] - tf["txMm"]) < 1e-6
+            and abs(saved_proj["map2dFromLocalization"]["yawRad"] - tf["yawRad"]) < 1e-6
+            and (root / "maps" / pid / "global.pcd").read_bytes() == b"pcd-raw",
+            f"min={saved_map['MinPose']} max={saved_map['MaxPose']}",
+        )
+
+
 def main() -> int:
     test_time()
     test_scan()
@@ -729,6 +792,7 @@ def main() -> int:
     test_traverse_time_order()
     test_edit_revision()
     test_p0_state_runtime_and_import()
+    test_first_quadrant_auto_align()
     failed = RESULTS.count(False)
     print(f"[MAP-UNIT] {len(RESULTS) - failed}/{len(RESULTS)} passed", flush=True)
     return 1 if failed else 0
