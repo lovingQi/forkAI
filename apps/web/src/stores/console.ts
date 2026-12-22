@@ -6,6 +6,8 @@ import {
   type SelfCheck
 } from '@/api/console'
 
+import { useRobotStore } from '@/stores/robot'
+
 const KIOSK_FLAG = 'forkai_is_kiosk'
 const KIOSK_TOKEN = 'forkai_kiosk_token'
 
@@ -46,6 +48,9 @@ export const useConsoleStore = defineStore('console', {
     },
     async loadStatus() {
       this.status = await getConsoleStatus()
+      if (this.status?.directDriver) {
+        useRobotStore().applyDirectDriver(this.status.directDriver)
+      }
       return this.status
     },
     onEvent(msg: any) {

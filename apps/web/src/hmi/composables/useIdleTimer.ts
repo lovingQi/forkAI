@@ -25,7 +25,7 @@ export function useIdleTimer() {
   function busy() {
     const flow = session.flowStatus === 'running' || session.flowStatus === 'paused'
     const voice = trace.mission?.status === 'running' || trace.mission?.status === 'paused'
-    const hasActiveFault = robot.connected && robot.faults.active.length > 0
+    const hasActiveFault = robot.effectiveActiveFaults.length > 0
     const alert =
       !!consoleStore.status?.estopLatched ||
       robot.alarm === 'estop' ||
@@ -39,7 +39,7 @@ export function useIdleTimer() {
   watch(
     () => [
       robot.alarm,
-      robot.faults.active.length,
+      robot.effectiveActiveFaults.length,
       consoleStore.status?.estopLatched,
       session.flowStatus,
       session.activeFailure?.occurredAt ?? 0,

@@ -223,11 +223,9 @@ const obstacleDir = computed<ObstacleDir | null>(() => {
 const obstacleAlert = computed(() => obstacleDir.value !== null)
 const hasOtherAlarm = computed(() => isOnline.value && Boolean(robot.alarm && robot.alarm !== 'normal') && !isEstop.value && !isLost.value && !obstacleAlert.value)
 
-// 车端活跃故障（排除仅做避障冗余的 ERROR0900，优先展示传感器超时与底层硬件故障）
+// 车端活跃故障（包含 jarvis-g 离线时的 ROS 底层驱动直连故障；排除仅做避障冗余的 ERROR0900）
 const resolvedActiveFaults = computed(() =>
-  isOnline.value
-    ? sortResolvedFaults(robot.faults.active.map((f) => resolveVehicleFault(f, hmi.faultCatalog)))
-    : []
+  sortResolvedFaults(robot.effectiveActiveFaults.map((f) => resolveVehicleFault(f, hmi.faultCatalog)))
 )
 const nonObsActiveFaults = computed(() => resolvedActiveFaults.value.filter((f) => f.code !== 'ERROR0900'))
 const topActiveFault = computed(() => nonObsActiveFaults.value[0] || null)
@@ -235,38 +233,43 @@ const unresetTaskError = computed(() =>
   isOnline.value && robot.faults.taskError ? resolveTaskError(robot.faults.taskError, hmi.faultCatalog) : null
 )
 const faultBadgeCount = computed(() => {
-  if (!isOnline.value) return 0
   const raw = resolvedActiveFaults.value.length + (unresetTaskError.value ? 1 : 0)
   if (raw > 0) return raw
+  if (!isOnline.value) return 0
   return isLost.value || hasOtherAlarm.value ? 1 : 0
 })
 
-const anyAlarm = computed(() =>
-  isOnline.value && (isEstop.value || isLost.value || obstacleAlert.value || Boolean(topActiveFault.value) || hasOtherAlarm.value)
+const anyAlarm = computed(
+  () =>
+    Boolean(topActiveFault.value) ||
+    (isOnline.value && (isEstop.value || isLost.value || obstacleAlert.value || hasOtherAlarm.value))
 )
 
 const perimeterTone = computed<'danger' | 'warn' | null>(() => {
+  if (topActiveFault.value) return topActiveFault.value.severity === 'warn' ? 'warn' : 'danger'
   if (!isOnline.value) return null
   if (isEstop.value || obstacleDir.value === 'generic') return 'danger'
-  if (topActiveFault.value) return topActiveFault.value.severity === 'warn' ? 'warn' : 'danger'
   if (!avoidEnabled.value && !obstacleAlert.value && !isLost.value) return 'warn'
   return null
 })
 
 const alarm = computed(() => {
-  if (!isOnline.value) return '离线'
   if (isEstop.value) return '急停'
   if (isLost.value) return '定位丢失'
   if (obstacleDir.value) return OBSTACLE_META[obstacleDir.value].label
   if (topActiveFault.value) return topActiveFault.value.title
+  if (!isOnline.value) return robot.directOnline ? '正常' : '离线'
   if (hasOtherAlarm.value) return robot.alarm
   if (unresetTaskError.value) return unresetTaskError.value.title
   return '正常'
 })
 
 const alarmSubText = computed(() => {
-  if (!isOnline.value || isEstop.value) return ''
-  if (topActiveFault.value) return topActiveFault.value.code
+  if (isEstop.value) return ''
+  if (topActiveFault.value) {
+    return robot.usingDirectFallback ? `${topActiveFault.value.code} · 直连` : topActiveFault.value.code
+  }
+  if (!isOnline.value) return robot.directOnline ? '驱动直连正常' : ''
   if (unresetTaskError.value && !obstacleAlert.value && !isLost.value) {
     return `${unresetTaskError.value.code} · 未复位`
   }
@@ -274,8 +277,8 @@ const alarmSubText = computed(() => {
 })
 
 const alarmTextClass = computed(() => {
-  if (!isOnline.value) return 'tone-muted'
   if (anyAlarm.value) return 'tone-danger'
+  if (!isOnline.value) return robot.directOnline ? 'tone-ok' : 'tone-muted'
   if (unresetTaskError.value) return 'tone-warn'
   return 'tone-ok'
 })
@@ -288,19 +291,19 @@ const locRingTone = computed<'ok' | 'warn' | 'danger'>(() => {
 })
 
 const stageTone = computed(() => {
-  if (!isOnline.value) return 'muted'
   if (anyAlarm.value) return 'danger'
+  if (!isOnline.value) return robot.directOnline ? 'warn' : 'muted'
   if (robot.charging) return 'ok'
   if (unresetTaskError.value || !avoidEnabled.value || locRingTone.value === 'warn') return 'warn'
   return 'accent'
 })
 
 const stateLabel = computed(() => {
-  if (!isOnline.value) return '车端离线'
   if (isEstop.value) return '急停触发'
   if (isLost.value) return '定位丢失'
   if (obstacleDir.value) return OBSTACLE_META[obstacleDir.value].label
   if (topActiveFault.value) return `${topActiveFault.value.code} · ${topActiveFault.value.title}`
+  if (!isOnline.value) return robot.directOnline ? '主控启动中' : '车端离线'
   if (hasOtherAlarm.value) return `告警 · ${robot.alarm}`
   if (unresetTaskError.value) return `待复位 · ${unresetTaskError.value.code}`
   if (robot.charging) return '充电中'
@@ -312,15 +315,9 @@ const stateLabel = computed(() => {
   return raw
 })
 
-const batteryPct = computed(() => {
-  if (robot.battery == null) return 0
-  return Math.max(0, Math.min(100, Math.round(Number(robot.battery))))
-})
+const batteryPct = computed(() => robot.effectiveBattery)
 
 const coaching = computed<{ tone: 'danger' | 'warn'; icon: HmiIconName; text: string; action?: 'charge' | 'faults' } | null>(() => {
-  if (!isOnline.value) {
-    return { tone: 'danger', icon: 'alert', text: '车端通信断开，请检查电源与网络' }
-  }
   if (isEstop.value) {
     return { tone: 'danger', icon: 'alert', text: '急停已触发，请确认现场安全后再解除' }
   }
@@ -331,12 +328,19 @@ const coaching = computed<{ tone: 'danger' | 'warn'; icon: HmiIconName; text: st
     return { tone: 'danger', icon: 'alert', text: OBSTACLE_META[obstacleDir.value].guide }
   }
   if (topActiveFault.value) {
+    const prefix = robot.usingDirectFallback ? '底层驱动直连：' : ''
     return {
       tone: topActiveFault.value.severity === 'warn' ? 'warn' : 'danger',
       icon: 'alert',
-      text: `${topActiveFault.value.code} ${topActiveFault.value.title}：${topActiveFault.value.suggestion}`,
+      text: `${prefix}${topActiveFault.value.code} ${topActiveFault.value.title}：${topActiveFault.value.suggestion}`,
       action: 'faults'
     }
+  }
+  if (!isOnline.value) {
+    if (robot.directOnline) {
+      return { tone: 'warn', icon: 'diag', text: '车端主控正在启动中，底层驱动直连正常，请稍候发车', action: 'faults' }
+    }
+    return { tone: 'danger', icon: 'alert', text: '车端通信断开，请检查电源与网络' }
   }
   if (hasOtherAlarm.value) {
     return { tone: 'danger', icon: 'alert', text: `告警 ${robot.alarm}，请检查车体状态`, action: 'faults' }
@@ -352,7 +356,7 @@ const coaching = computed<{ tone: 'danger' | 'warn'; icon: HmiIconName; text: st
   if (!avoidEnabled.value) {
     return { tone: 'warn', icon: 'shield-off', text: '避障已关闭，请留意周边安全' }
   }
-  if (robot.battery != null && batteryPct.value < 20 && !robot.charging) {
+  if (batteryPct.value != null && batteryPct.value < 20 && !robot.charging) {
     return { tone: 'warn', icon: 'charge', text: '电量偏低，建议及时返航充电', action: 'charge' }
   }
   if (locRingTone.value === 'warn') {

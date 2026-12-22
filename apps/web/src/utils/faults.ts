@@ -33,6 +33,18 @@ export interface DriverStatus {
   systemErrorCode: number
 }
 
+export interface DirectDriverSnapshot {
+  connected: boolean
+  source: string
+  systemStatus: string
+  systemErrorCode: number
+  battery: number | null
+  faultSystem: number
+  faultDriver: number
+  activeFaults: VehicleFaultItem[]
+  ts: number
+}
+
 export interface FlowFailure {
   code: string
   title: string
@@ -115,6 +127,42 @@ export function parseDriverStatus(raw: unknown): DriverStatus | null {
   return {
     systemStatus: typeof obj.system_status === 'string' ? obj.system_status.trim() : '',
     systemErrorCode: Number.isFinite(code) && code > 0 ? Math.floor(code) : 0
+  }
+}
+
+export function parseDirectDriver(raw: unknown): DirectDriverSnapshot | null {
+  if (!raw || typeof raw !== 'object') return null
+  const obj = raw as Record<string, any>
+  const connected = Boolean(obj.connected)
+  const errCodeRaw = Number(obj.system_error_code)
+  const fSysRaw = Number(obj.fault_system)
+  const fDrvRaw = Number(obj.fault_driver)
+  const batRaw = obj.battery
+  let battery: number | null = null
+  if (typeof batRaw === 'number' && Number.isFinite(batRaw) && batRaw >= 0 && batRaw <= 100) {
+    battery = Math.round(batRaw)
+  }
+  const activeFaults: VehicleFaultItem[] = Array.isArray(obj.active_faults)
+    ? obj.active_faults
+        .filter((x: any) => x && typeof x === 'object' && typeof x.code === 'string' && x.code.trim())
+        .map((x: any) => ({
+          code: String(x.code).trim(),
+          source: typeof x.source === 'string' && x.source ? x.source : 'driver',
+          level: Number(x.level) || 2,
+          detail: typeof x.detail === 'string' ? x.detail.trim() : '',
+          ts: typeof x.ts === 'string' ? x.ts.trim() : ''
+        }))
+    : []
+  return {
+    connected,
+    source: typeof obj.source === 'string' && obj.source ? obj.source : 'ros_direct',
+    systemStatus: typeof obj.system_status === 'string' ? obj.system_status.trim() : '',
+    systemErrorCode: Number.isFinite(errCodeRaw) && errCodeRaw > 0 ? Math.floor(errCodeRaw) : 0,
+    battery,
+    faultSystem: Number.isFinite(fSysRaw) && fSysRaw > 0 ? Math.floor(fSysRaw) : 0,
+    faultDriver: Number.isFinite(fDrvRaw) && fDrvRaw > 0 ? Math.floor(fDrvRaw) : 0,
+    activeFaults: connected ? activeFaults : [],
+    ts: Number(obj.ts) || 0
   }
 }
 

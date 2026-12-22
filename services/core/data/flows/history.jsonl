@@ -115,3 +115,6 @@
 {"flowId": "hmi-adhoc", "flowName": "前往p1", "source": "hmi", "startedTs": 1797925821410, "endedTs": 1797925823431, "status": "succeeded", "failedNodeId": null}
 {"flowId": "5facbb60430e", "flowName": "屏上演示24042", "source": "hmi", "startedTs": 1797925824293, "endedTs": 1797925827271, "status": "cancelled", "failedNodeId": null}
 {"flowId": "hmi-adhoc", "flowName": "前往p1", "source": "hmi", "startedTs": 1797925829991, "endedTs": 1797925831619, "status": "cancelled", "failedNodeId": null}
+{"flowId": "36194dc17423", "flowName": "故障抽屉运行隔离演练", "source": "backend", "startedTs": 1797927749825, "endedTs": 1797927749854, "status": "cancelled", "failedNodeId": null}
+{"flowId": "5191b155ce6f", "flowName": "取栈板故障演练9901", "source": "backend", "startedTs": 1797927749905, "endedTs": 1797927751922, "status": "failed", "failedNodeId": "n1", "failure": {"code": "ERROR1016", "title": "相机无法识别到栈板", "category": "栈板取放", "severity": "error", "detail": "相机无法识别到栈板", "suggestion": "确认栈板在相机视野内、偏角小于 20°、无杂物遮挡，且栈板宽度配置正确后重试", "source": "task", "ts": "2026-12-22 16:22:31", "flowId": "5191b155ce6f", "flowName": "取栈板故障演练9901", "nodeId": "n1", "nodeLabel": "栈板识别取货", "occurredAt": 1797927751921}}
+{"flowId": "36194dc17423", "flowName": "故障抽屉运行隔离演练", "source": "backend", "startedTs": 1797927752114, "endedTs": 1797927752133, "status": "cancelled", "failedNodeId": null}

@@ -18,13 +18,17 @@
             <h2 id="hmi-fault-drawer-title">车辆故障与排查</h2>
             <p class="head-sub">
               {{
-                !robot.connected
-                  ? '车端离线，以下为最近同步状态'
-                  : activeItems.length > 0
-                    ? `发现 ${activeItems.length} 项活跃故障${taskErrorItem || lastFailure ? ' · 含任务异常' : ''}`
-                    : taskErrorItem || lastFailure
-                      ? '当前无活跃故障 · 含未复位任务异常'
-                      : '当前无活跃故障，车辆状态正常'
+                robot.usingDirectFallback
+                  ? activeItems.length > 0
+                    ? `主控启动中 · 底层驱动直连发现 ${activeItems.length} 项故障`
+                    : '主控启动中 · 底层驱动直连正常'
+                  : !robot.connected
+                    ? '车端离线，以下为最近同步状态'
+                    : activeItems.length > 0
+                      ? `发现 ${activeItems.length} 项活跃故障${taskErrorItem || lastFailure ? ' · 含任务异常' : ''}`
+                      : taskErrorItem || lastFailure
+                        ? '当前无活跃故障 · 含未复位任务异常'
+                        : '当前无活跃故障，车辆状态正常'
               }}
             </p>
           </div>
@@ -71,9 +75,15 @@
           <div v-else class="empty-box ok">
             <HmiIcon name="shield-ok" :size="26" />
             <span>
-              {{ robot.connected ? '当前无传感器、定位或底层硬件故障' : '车端当前离线，请检查通信链路' }}
-              <template v-if="robot.connected && robot.driverStatus">
-                （底层驱动：{{ robot.driverStatus.systemStatus || '-' }} · {{ formatDriverErrorHex(robot.driverStatus.systemErrorCode) }}）
+              {{
+                robot.connected
+                  ? '当前无传感器、定位或底层硬件故障'
+                  : robot.directOnline
+                    ? '车端主控正在启动，底层驱动直连无故障'
+                    : '车端当前离线，请检查通信链路'
+              }}
+              <template v-if="robot.effectiveDriverStatus">
+                （底层驱动{{ robot.usingDirectFallback ? '直连' : '' }}：{{ robot.effectiveDriverStatus.systemStatus || '-' }} · {{ formatDriverErrorHex(robot.effectiveDriverStatus.systemErrorCode) }}）
               </template>
             </span>
           </div>
@@ -184,7 +194,7 @@ const robot = useRobotStore()
 const session = useSessionStore()
 
 const activeItems = computed<ResolvedFault[]>(() => {
-  const list = robot.faults.active.map((item) => resolveVehicleFault(item, hmi.faultCatalog))
+  const list = robot.effectiveActiveFaults.map((item) => resolveVehicleFault(item, hmi.faultCatalog))
   const codes = new Set(list.map((i) => i.code))
   if (robot.connected) {
     if (robot.alarm === 'lost' && !codes.has('ERROR0508') && !codes.has('ERROR0603')) {

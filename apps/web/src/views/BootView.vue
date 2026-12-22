@@ -62,6 +62,7 @@
       <div class="mark">EASYFORK</div>
       <div class="line">{{ lines.core }}</div>
       <div class="line">{{ lines.jarvis }}</div>
+      <div v-if="lines.driver" class="line" :class="{ fail: driverHasFault }">{{ lines.driver }}</div>
       <div class="line">{{ lines.ros }}</div>
       <p v-if="waiting" class="wait">{{ waiting }}</p>
       <p v-if="error" class="fail">{{ error }}</p>
@@ -84,6 +85,7 @@ import { useSessionStore } from '@/stores/session'
 
 const RETRY_INTERVAL_MS = 2000
 const SKIP_HTTPS_KEY = 'forkai_skip_https_guide'
+const INTRO_SEEN_KEY = 'forkai_intro_seen'
 
 const router = useRouter()
 const consoleStore = useConsoleStore()
@@ -91,6 +93,22 @@ const session = useSessionStore()
 const robot = useRobotStore()
 const params = new URLSearchParams(window.location.search)
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+function hasSeenIntro(): boolean {
+  try {
+    return window.localStorage.getItem(INTRO_SEEN_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function markIntroSeen() {
+  try {
+    window.localStorage.setItem(INTRO_SEEN_KEY, '1')
+  } catch {
+    /* 隐私模式或只读存储忽略 */
+  }
+}
 
 function detectOs(): 'ios' | 'android' | 'desktop' {
   const ua = navigator.userAgent || ''
@@ -111,9 +129,11 @@ function isSkippedHttps(): boolean {
 
 const isKioskBoot = Boolean(params.get('kiosk') || (consoleStore.isKiosk && consoleStore.kioskToken))
 const shouldProbeTls = !window.isSecureContext && !isKioskBoot && !isSkippedHttps()
+// 车载屏永远不播放开机动画；后台调试屏仅首次访问该浏览器时播放一次
+const shouldPlayIntro = !isKioskBoot && !reduceMotion && !hasSeenIntro()
 
 const phase = ref<'tls' | 'intro' | 'check'>(
-  shouldProbeTls ? 'tls' : reduceMotion ? 'check' : 'intro'
+  shouldProbeTls ? 'tls' : shouldPlayIntro ? 'intro' : 'check'
 )
 const tlsProbing = ref(shouldProbeTls)
 const tlsRechecking = ref(false)
@@ -129,8 +149,10 @@ const waiting = ref('')
 const lines = reactive({
   core: '[ .. ] core',
   jarvis: '[ .. ] jarvis',
+  driver: '',
   ros: '[ .. ] rosbridge'
 })
+const driverHasFault = ref(false)
 
 let retryTimer: number | null = null
 let enterTimer: number | null = null
@@ -165,7 +187,7 @@ async function checkLanTls() {
     const st = await getTlsStatus()
     if (disposed) return
     if (!st.active || !st.port) {
-      phase.value = reduceMotion ? 'check' : 'intro'
+      phase.value = shouldPlayIntro ? 'intro' : 'check'
       if (phase.value === 'check') void run()
       return
     }
@@ -181,7 +203,7 @@ async function checkLanTls() {
     tlsProbing.value = false
   } catch {
     if (disposed) return
-    phase.value = reduceMotion ? 'check' : 'intro'
+    phase.value = shouldPlayIntro ? 'intro' : 'check'
     if (phase.value === 'check') void run()
   }
 }
@@ -259,16 +281,13 @@ async function enter() {
     }
     session.connectEvents()
     try {
-      await robot.loadInitial()
-      robot.connectWs()
-    } catch {
-      /* 车端未就绪时主页仍可打开 */
-    }
-    try {
       await consoleStore.loadStatus()
     } catch {
-      /* 控制台限值拉取失败时后续进入页面再重试 */
+      /* 控制台限值与直连驱动快照拉取失败时后续进入页面再重试 */
     }
+    // 不阻塞等待 jarvis-g：立即建 WS 后台重连，同时异步拉一次初始状态（jarvis 上线后 WS 也会自动补拉）
+    robot.connectWs()
+    void robot.loadInitial().catch(() => {})
   }
   consoleStore.finishBoot()
   stripAuthQuery()
@@ -335,14 +354,42 @@ async function run() {
       return
     }
 
+    // 车载屏上电后只要 forkai-core 完成本机配对即秒进首页，不等待 jarvis-g 启动
+    if (kiosk) {
+      lines.core = '[ OK ] core'
+      lines.jarvis = '[ .. ] jarvis 后台连接中'
+      waiting.value = ''
+      if (!disposed) void enter()
+      return
+    }
+
     try {
       const check = await getSelfCheck()
       consoleStore.selfcheck = check
+      if (check.directDriver) {
+        robot.applyDirectDriver(check.directDriver)
+        const dd = robot.directDriver
+        if (dd?.connected) {
+          const batStr = dd.battery != null ? ` · 电量 ${dd.battery}%` : ''
+          if (dd.activeFaults.length > 0) {
+            driverHasFault.value = true
+            const codes = dd.activeFaults.map((f) => f.code).join(', ')
+            lines.driver = `[WARN] 底层驱动直连故障: ${codes}${batStr}`
+          } else {
+            driverHasFault.value = false
+            lines.driver = `[ OK ] 底层驱动直连${dd.systemStatus ? ` (${dd.systemStatus})` : ''}${batStr}`
+          }
+        } else {
+          driverHasFault.value = false
+          lines.driver = ''
+        }
+      }
       lines.core = check.core.ok ? '[ OK ] core' : '[WAIT] core 等待启动...'
       lines.jarvis = check.jarvis.ok
         ? `[ OK ] jarvis ${check.jarvis.latencyMs ?? 0}ms`
         : '[WAIT] jarvis 等待启动...'
       lines.ros = `[ -- ] rosbridge ${check.rosbridge.detail || '二期接入'}`
+      // 后台调试屏（PC/手机）在 jarvis-g 未启动时继续停在自检页等待并自动重试
       if (!check.ok) {
         waiting.value = '等待启动...'
         scheduleRetry()
@@ -351,6 +398,8 @@ async function run() {
     } catch {
       lines.core = '[WAIT] core 等待启动...'
       lines.jarvis = '[ .. ] jarvis'
+      lines.driver = ''
+      driverHasFault.value = false
       waiting.value = '等待启动...'
       scheduleRetry()
       return
@@ -367,6 +416,7 @@ async function run() {
 }
 
 function beginCheck() {
+  if (!isKioskBoot) markIntroSeen()
   if (phase.value === 'check') return
   cardEl.value?.removeAttribute('style')
   phase.value = 'check'

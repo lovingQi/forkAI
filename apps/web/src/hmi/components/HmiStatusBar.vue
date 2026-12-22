@@ -30,9 +30,9 @@
         <span class="hmi-num">故障 {{ faultCount }}</span>
       </button>
 
-      <span class="pill" :class="robot.connected ? 'ok' : 'danger'">
-        <span class="status-dot" :class="{ pulse: robot.connected }"></span>
-        <span>{{ robot.connected ? '车端在线' : '车端离线' }}</span>
+      <span class="pill" :class="connTone">
+        <span class="status-dot" :class="{ pulse: robot.connected || robot.directOnline }"></span>
+        <span>{{ connText }}</span>
       </span>
 
       <span class="pill hmi-num" :class="locTone">
@@ -90,17 +90,28 @@ const title = computed(() => String(route.meta.title || '首页'))
 const showBack = computed(() => route.name !== 'hmi-home')
 const vehicleLabel = computed(() => robot.name || session.vehicleId || '未连接')
 
+const connTone = computed(() => {
+  if (robot.connected) return 'ok'
+  if (robot.directOnline) return 'warn'
+  return 'danger'
+})
+const connText = computed(() => {
+  if (robot.connected) return '车端在线'
+  if (robot.directOnline) return '主控启动中'
+  return '车端离线'
+})
+
 const faultCount = computed(() => {
-  if (!robot.connected) return 0
-  const active = robot.faults.active.length
-  const task = robot.faults.taskError ? 1 : 0
+  const active = robot.effectiveActiveFaults.length
+  const task = robot.connected && robot.faults.taskError ? 1 : 0
   if (active + task > 0) return active + task
+  if (!robot.connected) return 0
   return robot.alarm && robot.alarm !== 'normal' ? 1 : 0
 })
 const hasSevereFault = computed(() => {
+  if (robot.effectiveActiveFaults.some((f) => f.code !== 'ERROR0900')) return true
   if (!robot.connected) return false
   if (robot.alarm === 'estop' || robot.alarm === 'lost') return true
-  if (robot.faults.active.some((f) => f.code !== 'ERROR0900')) return true
   return Boolean(robot.faults.taskError)
 })
 
@@ -111,10 +122,7 @@ const locTone = computed(() => {
   return 'neutral'
 })
 
-const batteryPct = computed(() => {
-  if (robot.battery == null) return null
-  return Math.max(0, Math.min(100, Math.round(Number(robot.battery))))
-})
+const batteryPct = computed(() => robot.effectiveBattery)
 const batteryFill = computed(() => ((batteryPct.value ?? 0) / 100) * 15.6)
 const batteryText = computed(() => (batteryPct.value == null ? '- %' : `${batteryPct.value}%`))
 const batteryTone = computed(() => {

@@ -31,7 +31,8 @@ def _service_result(result: dict):
 
 @router.get("/api/console/selfcheck")
 async def selfcheck(request: Request):
-    return await run_selfcheck(request.app.state.jarvis)
+    dd = getattr(request.app.state, "direct_driver", None)
+    return await run_selfcheck(request.app.state.jarvis, direct_driver=dd)
 
 
 @router.get("/api/console/setup")
@@ -57,7 +58,16 @@ async def reset_setup(request: Request, client_id: str = Depends(auth)):
 
 @router.get("/api/console/status")
 async def console_status(request: Request, _client_id: str = Depends(auth)):
-    return {"succeed": True, **request.app.state.console.status()}
+    dd = getattr(request.app.state, "direct_driver", None)
+    extra = {"directDriver": dd.snapshot()} if dd is not None else {}
+    return {"succeed": True, **request.app.state.console.status(), **extra}
+
+
+@router.get("/api/console/driver-status")
+async def console_driver_status(request: Request, _client_id: str = Depends(auth)):
+    dd = getattr(request.app.state, "direct_driver", None)
+    snap = dd.snapshot() if dd is not None else {"connected": False, "active_faults": []}
+    return {"succeed": True, **snap}
 
 
 @router.post("/api/console/drive")

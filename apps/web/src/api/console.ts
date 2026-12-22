@@ -6,6 +6,7 @@ export type ConsoleStatus = {
   forkBusy: boolean
   chassisMoving: boolean
   allowRemoteForce: boolean
+  directDriver?: Record<string, any>
   limits: {
     trans: { min: number; max: number; step: number; default: number; unsafeMax: number }
     rot: number
@@ -19,6 +20,7 @@ export type SelfCheck = {
   core: { ok: boolean; detail?: string }
   jarvis: { ok: boolean; latencyMs?: number; error?: string }
   rosbridge: { ok: boolean; status?: string; detail?: string }
+  directDriver?: Record<string, any>
 }
 
 const ERROR_TEXT: Record<string, string> = {

@@ -13,7 +13,7 @@
       <div class="card hmi-card">
         <span class="lbl">实时车况</span>
         <p class="val hmi-num">
-          {{ robot.connected ? '在线' : '离线' }} · 电量 {{ robot.battery }}% · 告警 {{ robot.alarm }} · 叉高 {{ robot.forkInfo?.fork_height ?? '-' }}
+          {{ robot.connected ? '在线' : robot.directOnline ? '主控启动中' : '离线' }} · 电量 {{ robot.effectiveBattery ?? '-' }}% · 告警 {{ robot.alarm }} · 叉高 {{ robot.forkInfo?.fork_height ?? '-' }}
         </p>
       </div>
 
@@ -27,11 +27,11 @@
         <p class="val">{{ models }}</p>
       </div>
 
-      <div v-if="robot.driverStatus" data-testid="hmi-diag-driver" class="card hmi-card">
-        <span class="lbl">底层驱动状态</span>
+      <div v-if="robot.effectiveDriverStatus" data-testid="hmi-diag-driver" class="card hmi-card">
+        <span class="lbl">底层驱动状态{{ robot.usingDirectFallback ? '（ROS 直连）' : '' }}</span>
         <div class="chips">
           <span class="chip hmi-mono" :class="driverErr ? 'danger' : 'ok'">{{ driverErrorHex }}</span>
-          <span class="val">{{ robot.driverStatus.systemStatus || '-' }}</span>
+          <span class="val">{{ robot.effectiveDriverStatus.systemStatus || '-' }}</span>
         </div>
       </div>
     </div>
@@ -111,14 +111,14 @@ const mapping = ref('读取中')
 const models = ref('-')
 const recent = computed(() => trace.entries.filter((entry) => entry.cat === 'GUARD' || entry.cat === 'LINK').slice(-50).reverse())
 const activeFaults = computed(() =>
-  sortResolvedFaults(robot.faults.active.map((f) => resolveVehicleFault(f, hmi.faultCatalog)))
+  sortResolvedFaults(robot.effectiveActiveFaults.map((f) => resolveVehicleFault(f, hmi.faultCatalog)))
 )
 const taskError = computed(() =>
-  robot.faults.taskError ? resolveTaskError(robot.faults.taskError, hmi.faultCatalog) : null
+  robot.connected && robot.faults.taskError ? resolveTaskError(robot.faults.taskError, hmi.faultCatalog) : null
 )
-const driverErr = computed(() => (robot.driverStatus?.systemErrorCode ?? 0) !== 0)
+const driverErr = computed(() => (robot.effectiveDriverStatus?.systemErrorCode ?? 0) !== 0)
 const driverErrorHex = computed(() =>
-  robot.driverStatus ? formatDriverErrorHex(robot.driverStatus.systemErrorCode) : '0x0000'
+  robot.effectiveDriverStatus ? formatDriverErrorHex(robot.effectiveDriverStatus.systemErrorCode) : '0x0000'
 )
 
 onMounted(async () => {

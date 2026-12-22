@@ -7,10 +7,10 @@
         <span>IP 地址</span><b>{{ store.ip || '-' }}</b>
         <span>车型</span><b>{{ store.robotType || '-' }}</b>
         <span>地图</span><b>{{ store.mapName || '-' }}</b>
-        <span>模式/状态</span><b>{{ store.status || '-' }}</b>
+        <span>模式/状态</span><b>{{ statusText }}</b>
         <span>告警</span><b :class="{ bad: alarmBad }">{{ alarmText }}</b>
-        <template v-if="store.driverStatus">
-          <span>底层状态</span><b :class="{ bad: driverErr }" class="span-3">{{ store.driverStatus.systemStatus || '-' }}</b>
+        <template v-if="store.effectiveDriverStatus">
+          <span>{{ store.usingDirectFallback ? '底层(直连)' : '底层状态' }}</span><b :class="{ bad: driverErr }" class="span-3">{{ store.effectiveDriverStatus.systemStatus || '-' }}</b>
           <span>系统错误码</span><b :class="{ bad: driverErr }" class="span-3">{{ driverErrorHex }}</b>
         </template>
         <template v-if="faultSummary">
@@ -21,7 +21,7 @@
     <section>
       <div class="group">TELEMETRY · 实时数据</div>
       <div class="kv-grid">
-        <span>电量</span><b>{{ store.battery }}%</b>
+        <span>电量</span><b>{{ store.effectiveBattery == null ? '-' : `${store.effectiveBattery}%` }}</b>
         <span>定位分</span><b>{{ store.score }}</b>
         <span>充电</span><b>{{ store.charging ? '是' : '否' }}</b>
         <span>电机</span><b>{{ store.motor ? '使能' : '断开' }}</b>
@@ -88,13 +88,18 @@ const baffleLabel = computed(() => {
   if (palletRight.value) return '仅右触发'
   return '未触发'
 })
-const driverErr = computed(() => (store.driverStatus?.systemErrorCode ?? 0) !== 0)
+const statusText = computed(() => {
+  if (store.connected) return store.status || '-'
+  if (store.directOnline) return '主控启动中（驱动直连）'
+  return store.status || '离线'
+})
+const driverErr = computed(() => (store.effectiveDriverStatus?.systemErrorCode ?? 0) !== 0)
 const driverErrorHex = computed(() =>
-  store.driverStatus ? formatDriverErrorHex(store.driverStatus.systemErrorCode) : '0x0000'
+  store.effectiveDriverStatus ? formatDriverErrorHex(store.effectiveDriverStatus.systemErrorCode) : '0x0000'
 )
 const faultSummary = computed(() => {
-  const codes = store.faults.active.map((f) => f.code)
-  if (store.faults.taskError) codes.push(`${store.faults.taskError.code}(任务)`)
+  const codes = store.effectiveActiveFaults.map((f) => f.code)
+  if (store.connected && store.faults.taskError) codes.push(`${store.faults.taskError.code}(任务)`)
   return codes.join(', ')
 })
 const alarmBad = computed(() => (!!store.alarm && store.alarm !== 'normal') || driverErr.value || Boolean(faultSummary.value))

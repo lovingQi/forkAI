@@ -3,10 +3,19 @@ import { defineStore } from 'pinia'
 import { RobotWs } from '@/api/ws'
 import { getState, getMap, getParamsInfo } from '@/api/http'
 import { config } from '@/config'
-import { emptyVehicleFaults, parseDriverStatus, parseVehicleFaults, type DriverStatus, type VehicleFaults } from '@/utils/faults'
+import {
+  emptyVehicleFaults,
+  parseDirectDriver,
+  parseDriverStatus,
+  parseVehicleFaults,
+  type DirectDriverSnapshot,
+  type DriverStatus,
+  type VehicleFaultItem,
+  type VehicleFaults
+} from '@/utils/faults'
 import { VALID_TRUCK_STATES, type TruckState } from '@/utils/truckState'
 
-export type { DriverStatus, TruckState, VehicleFaults }
+export type { DirectDriverSnapshot, DriverStatus, TruckState, VehicleFaults }
 
 export interface Point {
   x: number
@@ -74,6 +83,7 @@ export const useRobotStore = defineStore('robot', {
     faults: emptyVehicleFaults() as VehicleFaults,
     faultsKnown: false,
     driverStatus: null as DriverStatus | null,
+    directDriver: null as DirectDriverSnapshot | null,
     currentRoutes: {} as Record<string, any>,
     routesKnown: false,
     forkInfo: {} as Record<string, any>,
@@ -93,7 +103,46 @@ export const useRobotStore = defineStore('robot', {
     lastLowUpdate: 0
   }),
 
+  getters: {
+    directOnline(state): boolean {
+      return Boolean(state.directDriver?.connected)
+    },
+    usingDirectFallback(state): boolean {
+      return !state.connected && Boolean(state.directDriver?.connected)
+    },
+    effectiveDriverStatus(state): DriverStatus | null {
+      if (state.connected) return state.driverStatus
+      if (state.directDriver?.connected) {
+        return {
+          systemStatus: state.directDriver.systemStatus,
+          systemErrorCode: state.directDriver.systemErrorCode
+        }
+      }
+      return null
+    },
+    effectiveActiveFaults(state): VehicleFaultItem[] {
+      if (state.connected) return state.faults.active
+      if (state.directDriver?.connected) return state.directDriver.activeFaults
+      return []
+    },
+    effectiveBattery(state): number | null {
+      if (state.connected) {
+        return state.battery == null ? null : Math.max(0, Math.min(100, Math.round(Number(state.battery))))
+      }
+      if (state.directDriver?.connected && state.directDriver.battery !== null) {
+        return state.directDriver.battery
+      }
+      return null
+    }
+  },
+
   actions: {
+    applyDirectDriver(raw: unknown) {
+      const parsed = parseDirectDriver(raw)
+      if (parsed) {
+        this.directDriver = parsed
+      }
+    },
     applyHigh(msg: any) {
       if (msg.vel) {
         const nextVel = parseTriple(msg.vel)
@@ -266,7 +315,12 @@ export const useRobotStore = defineStore('robot', {
       wsClient = new RobotWs(
         (msg) => this.applyMessage(msg),
         (connected) => {
+          const becameOnline = connected && !this.connected
           this.connected = connected
+          if (becameOnline) {
+            // 车载屏/后台在 jarvis-g 未启动前先进入后，jarvis-g 上线瞬间自动补拉地图、参数与全量状态
+            void this.loadInitial()
+          }
         },
         config.wsBase,
         laserConsumers > 0

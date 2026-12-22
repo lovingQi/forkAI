@@ -63,6 +63,9 @@
 | GET | /api/tasks/schemas | 节点参数元信息（按 route cmd 建键，含 auto_drive、wait，见 §3） |
 | GET | /api/trace | `?limit=`（默认 300，夹在 1～缓冲容量）。`{"entries":[...],"mission":null\|{...}}`。entries 为最近追踪日志，mission 为当前任务时间线。只读内存，不落盘 |
 
+| GET | /api/console/status | 返回控制台状态（急停锁存、避障开关、速度/货叉限值，并附只读 `directDriver` ROS 底层驱动直连快照） |
+| GET | /api/console/driver-status | 返回只读 ROS 底层驱动直连快照（`connected`, `system_status`, `system_error_code`, `battery`, `fault_system`, `fault_driver`, `active_faults`, `ts`），不依赖 `jarvis-g` |
+
 ### 1.6 mock 调试（仅 services/mock-jarvis）
 
 | 方法 | 路径 | 说明 |

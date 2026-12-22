@@ -1,8 +1,8 @@
-"""开机自检。rosbridge 一期不参与通过判定。"""
+"""开机自检。rosbridge 一期不参与通过判定；另附 ROS 底层驱动旁路快照。"""
 import time
 
 
-async def run_selfcheck(jarvis) -> dict:
+async def run_selfcheck(jarvis, direct_driver=None) -> dict:
     core = {"ok": True, "detail": "forkai-core"}
     started = time.perf_counter()
     try:
@@ -11,9 +11,12 @@ async def run_selfcheck(jarvis) -> dict:
     except Exception as e:
         jarvis_item = {"ok": False, "error": str(e) or "jarvis unreachable"}
     rosbridge = {"ok": True, "status": "phase2", "detail": "二期接入"}
-    return {
+    out = {
         "ok": bool(core["ok"] and jarvis_item["ok"]),
         "core": core,
         "jarvis": jarvis_item,
         "rosbridge": rosbridge,
     }
+    if direct_driver is not None:
+        out["directDriver"] = direct_driver.snapshot()
+    return out

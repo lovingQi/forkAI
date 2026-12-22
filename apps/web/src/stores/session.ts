@@ -324,6 +324,9 @@ export const useSessionStore = defineStore('session', {
       ) {
         useConsoleStore().onEvent(msg)
       }
+      if (msg.type === 'direct_driver_status') {
+        useRobotStore().applyDirectDriver(msg.payload)
+      }
       if (msg.type === 'hmi_settings') {
         useHmiStore().onEvent(msg.payload || {})
       }

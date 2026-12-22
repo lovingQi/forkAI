@@ -31,6 +31,7 @@ from .speak import load_overrides
 from .jarvis.client import JarvisClient
 from .nlu.llm import LLMClient
 from .safety.alarm_monitor import AlarmMonitor
+from .safety.driver_direct import DirectDriverMonitor
 from .safety.watchdog import MotionWatchdog
 from .session.manager import SessionManager
 from .taskflow.engine import FlowEngine
@@ -71,6 +72,7 @@ watchdog = MotionWatchdog(
 executor = IntentExecutor(cfg, sessions, jarvis, watchdog)
 llm = LLMClient(cfg)
 alarm_monitor = AlarmMonitor(app)
+direct_driver = DirectDriverMonitor(cfg, bus)
 flow_store = FlowStore()
 _trace_cfg = cfg.get("trace") or {}
 try:
@@ -115,6 +117,7 @@ app.state.traverse_maps = traverse_maps
 app.state.network = network
 app.state.flow_history = flow_history
 app.state.console = console
+app.state.direct_driver = direct_driver
 app.state.params_svc = params_svc
 app.state.tls = tls_sidecar
 attach_prewarm_state(app)
@@ -166,6 +169,7 @@ async def _startup_log():
         f"vehicle={cfg['vehicleId']} jarvis={cfg['jarvis']['baseUrl']}"
     )
     await alarm_monitor.start()
+    await direct_driver.start()
     await console.on_startup()
     await state_observer.start()
     await flow_engine.restore_snapshot()
@@ -191,6 +195,7 @@ async def _shutdown():
     await stop_prewarm(app)
     await console.shutdown()
     await state_observer.stop()
+    await direct_driver.stop()
     await alarm_monitor.stop()
     await flow_engine.shutdown()
     await llm.close()
