@@ -13,14 +13,19 @@
     </div>
     <div v-else class="mask">
       <p>当前没有控制权</p>
-      <button type="button" @click="openSite">现场解锁</button>
+      <button v-if="consoleStore.isKiosk" type="button" :disabled="takingSite" @click="takeLocalSite">
+        {{ takingSite ? '获取中...' : session.siteHolderId ? '收回本屏控制权' : '获取本屏控制权' }}
+      </button>
+      <button v-else type="button" @click="openSite">现场解锁</button>
     </div>
   </aside>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import DrivePad from '@/components/control/DrivePad.vue'
+import { consoleErrorMessage } from '@/api/console'
 import { useConsoleStore } from '@/stores/console'
 import { useSessionStore } from '@/stores/session'
 
@@ -29,6 +34,7 @@ const emit = defineEmits<{ finish: []; cancel: [] }>()
 const session = useSessionStore()
 const consoleStore = useConsoleStore()
 const speed = ref(500)
+const takingSite = ref(false)
 const limits = computed(() => consoleStore.status?.limits.trans || { min: 100, max: 1000, step: 50, default: 500 })
 const padOff = computed(() => !!consoleStore.status?.estopLatched || !!consoleStore.status?.forkBusy)
 const canFinish = computed(() => ['running', 'ready-to-save'].includes(props.task.status) && session.iAmHolder)
@@ -45,6 +51,22 @@ const label = computed(() => ({
 } as Record<string, string>)[props.task.status] || props.task.status)
 function openSite() {
   window.dispatchEvent(new Event('forkai-open-site'))
+}
+async function takeLocalSite() {
+  if (takingSite.value) return
+  takingSite.value = true
+  try {
+    const result = await session.doUnlock({ local: true, force: true })
+    if (result === 'held') {
+      ElMessage.warning('控制权仍被占用')
+      return
+    }
+    ElMessage.success('已获取本屏控制权')
+  } catch (e: any) {
+    ElMessage.error(consoleErrorMessage(e))
+  } finally {
+    takingSite.value = false
+  }
 }
 onMounted(async () => {
   try {

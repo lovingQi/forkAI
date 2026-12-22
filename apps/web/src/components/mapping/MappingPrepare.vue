@@ -32,19 +32,49 @@
       <input v-model="name" maxlength="64" />
     </label>
     <MappingReadinessPanel :busy="checking" :checks="checks" :issues="issues" @check="runCheck" />
+    <div v-if="!session.iAmHolder" class="site-gate" data-testid="prepare-site-gate">
+      <span v-if="consoleStore.isKiosk">
+        需要获取本屏控制权后才能开始建图{{ session.siteHolderId ? '（当前由其他终端持有）' : '' }}。
+      </span>
+      <span v-else>需要获取现场控制权后才能开始建图。</span>
+      <button
+        v-if="consoleStore.isKiosk"
+        type="button"
+        class="site-btn"
+        data-testid="prepare-take-site"
+        :disabled="takingSite"
+        @click="takeLocalSite"
+      >
+        {{ takingSite ? '获取中...' : session.siteHolderId ? '收回本屏控制权' : '获取本屏控制权' }}
+      </button>
+      <button
+        v-else
+        type="button"
+        class="site-btn"
+        data-testid="prepare-open-site"
+        @click="openSiteDialog"
+      >
+        打开现场授权
+      </button>
+    </div>
     <button type="button" class="go" :disabled="!canStart" @click="emit('start', draft())">开始建图</button>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import MappingReadinessPanel from '@/components/mapping/MappingReadinessPanel.vue'
+import { consoleErrorMessage } from '@/api/console'
 import { mappingRobot, validateDraft } from '@/api/mapping'
+import { useConsoleStore } from '@/stores/console'
 import { useSessionStore } from '@/stores/session'
 
 const props = defineProps<{ profiles: any[]; dimension?: '2d' | '3d' }>()
 const emit = defineEmits<{ back: []; start: [draft: Record<string, unknown>] }>()
 const session = useSessionStore()
+const consoleStore = useConsoleStore()
+const takingSite = ref(false)
 const dimension = computed(() => props.dimension === '3d' ? '3d' : '2d')
 const visibleProfiles = computed(() => props.profiles.filter((item) => (item.dimension || '2d') === dimension.value))
 const profileId = ref('')
@@ -117,6 +147,28 @@ async function runCheck() {
   }
 }
 const canStart = computed(() => ready.value && session.iAmHolder && !!name.value.trim())
+
+async function takeLocalSite() {
+  if (takingSite.value) return
+  takingSite.value = true
+  try {
+    const result = await session.doUnlock({ local: true, force: true })
+    if (result === 'held') {
+      ElMessage.warning('控制权仍被占用')
+      return
+    }
+    ElMessage.success('已获取本屏控制权')
+  } catch (e: any) {
+    ElMessage.error(consoleErrorMessage(e))
+  } finally {
+    takingSite.value = false
+  }
+}
+
+function openSiteDialog() {
+  window.dispatchEvent(new Event('forkai-open-site'))
+}
+
 onMounted(async () => {
   try { robot.value = await mappingRobot() } catch { /* 建图服务未启动时留空 */ }
 })
@@ -126,6 +178,8 @@ onMounted(async () => {
 .prepare { padding: 16px; display: flex; flex-direction: column; gap: 12px; max-width: 640px; overflow: auto; height: 100%; }
 label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
 input, select, button { background: #101712; color: var(--hud-text, #e8f5e1); border: 1px solid var(--hud-line, rgba(182, 255, 59, 0.22)); min-height: 32px; }
+.site-gate { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid rgba(245, 158, 11, 0.5); background: rgba(245, 158, 11, 0.12); color: #fcd34d; font-size: 13px; border-radius: 8px; }
+.site-btn { flex-shrink: 0; padding: 0 14px; min-height: 38px; border-radius: 6px; border-color: rgba(245, 158, 11, 0.7); color: #fde68a; font-weight: 700; cursor: pointer; }
 .go { min-height: 40px; }
 .go:disabled { opacity: 0.4; }
 details { color: var(--hud-muted, #7f8f84); font-size: 12px; }

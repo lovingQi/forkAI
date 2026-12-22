@@ -772,6 +772,49 @@ def test_first_quadrant_auto_align() -> None:
             f"min={saved_map['MinPose']} max={saved_map['MaxPose']}",
         )
 
+    # 校验带远距离群飞点的真实仓库墙体：主体墙面倾斜 12° + 25m 外少数飞点，主方向投票不被飞点带偏且幂等
+    wall_angle = math.radians(12.0)
+    cw, sw = math.cos(wall_angle), math.sin(wall_angle)
+    noisy_pts: list[tuple[int, int]] = []
+    # 12m × 6m 仓库四面墙，间隔 100mm
+    for t in range(0, 12001, 100):
+        for lx, ly in ((t, 0), (t, 6000)):
+            noisy_pts.append((round(lx * cw - ly * sw), round(lx * sw + ly * cw)))
+    for t in range(0, 6001, 100):
+        for lx, ly in ((0, t), (12000, t)):
+            noisy_pts.append((round(lx * cw - ly * sw), round(lx * sw + ly * cw)))
+    # 在远距斜角加 6 个离群飞点（模拟 3D 雷达远距噪点拉偏凸包）
+    for ox, oy in ((-22000, -9000), (-21900, -8950), (-19500, 14000), (26000, -7000)):
+        noisy_pts.append((ox, oy))
+    noisy_cols: dict[int, list[int]] = {}
+    for x, y in noisy_pts:
+        noisy_cols.setdefault(x, []).append(y)
+    noisy_obs = [[x, *sorted(set(ys))] for x, ys in sorted(noisy_cols.items())]
+    noisy_umcl = {
+        "Header": "umcl-map3", "MapRes": 50,
+        "MinPose": f"{min(p[0] for p in noisy_pts)} {min(p[1] for p in noisy_pts)}",
+        "MaxPose": f"{max(p[0] for p in noisy_pts)} {max(p[1] for p in noisy_pts)}",
+        "NumPoints": sum(len(c) - 1 for c in noisy_obs),
+        "ObsPoints": noisy_obs,
+    }
+    aligned_noisy, tf_noisy = align_umcl_to_first_quadrant(noisy_umcl)
+    check(
+        "含远距飞点时仍按主体墙面精准回正 12°",
+        abs(math.degrees(tf_noisy["yawRad"]) + 12.0) < 0.5
+        and aligned_noisy["MinPose"] == "1000 1000",
+        f"yawDeg={math.degrees(tf_noisy['yawRad']):.2f} min={aligned_noisy['MinPose']}",
+    )
+    # 再次对齐必须幂等（yaw=0, tx≈0, ty≈0）
+    aligned_again, tf_again = align_umcl_to_first_quadrant(aligned_noisy)
+    check(
+        "已对齐地图重复对齐保持幂等（零旋转零偏移）",
+        abs(tf_again["yawRad"]) < 1e-6
+        and abs(tf_again["txMm"]) < 1.0
+        and abs(tf_again["tyMm"]) < 1.0
+        and aligned_again["MinPose"] == "1000 1000",
+        str(tf_again),
+    )
+
 
 def main() -> int:
     test_time()

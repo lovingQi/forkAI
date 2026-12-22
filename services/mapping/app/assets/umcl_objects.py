@@ -295,14 +295,136 @@ def _estimate_long_side_yaw(points: list[tuple[float, float]]) -> float:
     return 0.0 if abs(yaw) < 1e-12 else yaw
 
 
+def _estimate_dominant_wall_yaw(points: list[tuple[float, float]], res_mm: float) -> float | None:
+    """用局部墙面邻域方向投票（mod 90°）估计主方向，抗远距离群飞点干扰。
+
+    返回将主墙面摆正且主体长边沿 X 轴的旋转角（弧度，∈ (-π/2, π/2]）；
+    若有效局部墙面投票不足或峰值不显著，返回 None 由调用方回退到凸包长边法。
+    """
+    n = len(points)
+    if n < 20:
+        return None
+    max_sample = 16_000
+    if n > max_sample:
+        stride = math.ceil(n / max_sample)
+        sample = points[::stride]
+    else:
+        sample = points
+
+    res = max(10.0, float(res_mm))
+    d_min = max(100.0, res * 2.0)
+    d_max = max(350.0, res * 7.0)
+    d_min2 = d_min * d_min
+    d_max2 = d_max * d_max
+    cell = max(250.0, min(600.0, round(res * 6.0)))
+
+    buckets: dict[tuple[int, int], list[tuple[float, float]]] = {}
+    for x, y in sample:
+        key = (math.floor(x / cell), math.floor(y / cell))
+        bucket = buckets.get(key)
+        if bucket is None:
+            buckets[key] = [(x, y)]
+        elif len(bucket) < 12:
+            bucket.append((x, y))
+
+    bins = 180  # 0.5°/bin over [0°, 90°)
+    half_pi = math.pi / 2.0
+    hist = [0] * bins
+    cos4 = [0.0] * bins
+    sin4 = [0.0] * bins
+    total_votes = 0
+
+    for (bx, by), bpts in buckets.items():
+        neighbors: list[tuple[float, float]] = []
+        for dx_c in (-1, 0, 1):
+            for dy_c in (-1, 0, 1):
+                nb = buckets.get((bx + dx_c, by + dy_c))
+                if nb:
+                    neighbors.extend(nb)
+        for x1, y1 in bpts:
+            for x2, y2 in neighbors:
+                dx = x2 - x1
+                dy = y2 - y1
+                d2 = dx * dx + dy * dy
+                if d2 < d_min2 or d2 > d_max2:
+                    continue
+                theta = math.atan2(dy, dx)
+                mod_theta = theta % half_pi
+                b = int((mod_theta / half_pi) * bins) % bins
+                hist[b] += 1
+                cos4[b] += math.cos(4.0 * theta)
+                sin4[b] += math.sin(4.0 * theta)
+                total_votes += 1
+
+    if total_votes < 40:
+        return None
+
+    # 5-bin circular triangular smoothing (±1°)
+    best_bin = 0
+    best_smooth = -1
+    for i in range(bins):
+        s = (
+            hist[(i - 2) % bins]
+            + 2 * hist[(i - 1) % bins]
+            + 3 * hist[i]
+            + 2 * hist[(i + 1) % bins]
+            + hist[(i + 2) % bins]
+        )
+        if s > best_smooth:
+            best_smooth = s
+            best_bin = i
+
+    near_votes = 0
+    sum_c4 = 0.0
+    sum_s4 = 0.0
+    for offset in range(-10, 11):  # ±5°
+        idx = (best_bin + offset) % bins
+        near_votes += hist[idx]
+        sum_c4 += cos4[idx]
+        sum_s4 += sin4[idx]
+
+    if near_votes / total_votes < 0.25 or (abs(sum_c4) < 1e-9 and abs(sum_s4) < 1e-9):
+        return None
+
+    wall_rad = (math.atan2(sum_s4, sum_c4) / 4.0) % half_pi
+    # 选最小绝对转角 ∈ (-π/4, π/4] 使主墙面水平/垂直
+    yaw = -wall_rad if wall_rad <= math.pi / 4.0 else half_pi - wall_rad
+
+    # 用去极值后的 5%-95% 主体包围盒判断长边方向，确保横屏放置（宽 >= 高）
+    cy = math.cos(yaw)
+    sy = math.sin(yaw)
+    rxs = sorted(x * cy - y * sy for x, y in sample)
+    rys = sorted(x * sy + y * cy for x, y in sample)
+    q05 = int(len(sample) * 0.05)
+    q95 = max(q05, len(sample) - 1 - q05)
+    span_x = rxs[q95] - rxs[q05]
+    span_y = rys[q95] - rys[q05]
+    if span_y > span_x * 1.02:
+        yaw = yaw + half_pi if yaw <= 0.0 else yaw - half_pi
+
+    while yaw <= -half_pi:
+        yaw += math.pi
+    while yaw > half_pi:
+        yaw -= math.pi
+    if abs(yaw) < math.radians(0.2):
+        return 0.0
+    return yaw
+
+
+def _estimate_align_yaw(points: list[tuple[float, float]], res_mm: float) -> float:
+    wall_yaw = _estimate_dominant_wall_yaw(points, res_mm)
+    if wall_yaw is not None:
+        return wall_yaw
+    return _estimate_long_side_yaw(points)
+
+
 def align_umcl_to_first_quadrant(
     umcl: dict,
     margin_mm: float = DEFAULT_FIRST_QUADRANT_MARGIN_MM,
 ) -> tuple[dict, dict]:
-    """按障碍点最小外接矩形长边摆正并平移到第一象限（留 margin_mm 边距）。
+    """按主体墙面主方向（无明显墙面时回退凸包最小外接矩形长边）摆正并平移到第一象限（留 margin_mm 边距）。
 
     返回 (变换后的 UMCL 字典, T_M←L 的 map2dFromLocalization)。
-    算法与 RoboSpace MapEditorSession.alignMapToAxesAndFirstQuadrant 保持一致。
     """
     points: list[tuple[float, float]] = []
     for column in umcl.get("ObsPoints") or []:
@@ -314,7 +436,8 @@ def align_umcl_to_first_quadrant(
     if not points:
         return normalize_umcl(umcl), {"txMm": 0.0, "tyMm": 0.0, "yawRad": 0.0}
 
-    yaw_rad = _estimate_long_side_yaw(points) if len(points) > 1 else 0.0
+    res_mm = resolution_mm(float(umcl.get("MapRes") or 50))
+    yaw_rad = _estimate_align_yaw(points, res_mm) if len(points) > 1 else 0.0
     if has_functional_zones(umcl) and not _quarter_turn(yaw_rad):
         yaw_rad = 0.0
     cos_y = math.cos(yaw_rad)

@@ -15,6 +15,7 @@ export const MAX_RADIUS_MM = 2_000
 export const MAX_STROKE_CELLS = 200_000
 const MAX_UNDO_DEPTH = 40
 const GRID_CELL_MM = 1000
+export const DEFAULT_FIRST_QUADRANT_MARGIN_MM = 1000
 
 export type Rigid = { txMm: number; tyMm: number; yawRad: number }
 
@@ -241,9 +242,16 @@ export class MapEditorSession {
     return { ok: true, message: '' }
   }
 
-  align() {
+  align(): {
+    ok: boolean
+    changed?: boolean
+    message: string
+    txMm?: number
+    tyMm?: number
+    yawDeg?: number
+  } {
     if (!this.points.length) return { ok: false, message: '没有可对齐的障碍点' }
-    const yawRad = longSideYaw(this.points)
+    const yawRad = estimateAlignYaw(this.points, this.resolution)
     if (this.hasZones() && !quarter(yawRad)) {
       return {
         ok: false,
@@ -257,8 +265,30 @@ export class MapEditorSession {
       if (r.x < minX) minX = r.x
       if (r.y < minY) minY = r.y
     }
-    const margin = Math.max(this.resolution, 1)
-    return this.transformBy(-minX + margin, -minY + margin, (yawRad * 180) / Math.PI)
+    const margin = DEFAULT_FIRST_QUADRANT_MARGIN_MM
+    const txMm = -minX + margin
+    const tyMm = -minY + margin
+    const yawDeg = (yawRad * 180) / Math.PI
+    if (Math.abs(yawDeg) < 0.05 && Math.abs(txMm) < 1 && Math.abs(tyMm) < 1) {
+      return {
+        ok: true,
+        changed: false,
+        message: '当前地图已在第一象限，无需调整',
+        txMm: 0,
+        tyMm: 0,
+        yawDeg: 0
+      }
+    }
+    const res = this.transformBy(txMm, tyMm, yawDeg)
+    if (!res.ok) return res
+    return {
+      ok: true,
+      changed: true,
+      message: '',
+      txMm,
+      tyMm,
+      yawDeg
+    }
   }
 
   generateUniqueName(group: string): string {
@@ -809,6 +839,144 @@ function nearObject(object: Sem, world: Pt, tolerance: number) {
 function area(object: Sem) {
   if (!object.min || !object.max) return Infinity
   return Math.abs(object.max.x - object.min.x) * Math.abs(object.max.y - object.min.y)
+}
+
+function estimateDominantWallYaw(points: Pt[], resMm: number): number | null {
+  const n = points.length
+  if (n < 20) return null
+  const maxSample = 16000
+  let sample: Pt[]
+  if (n > maxSample) {
+    const stride = Math.ceil(n / maxSample)
+    sample = []
+    for (let i = 0; i < n; i += stride) sample.push(points[i])
+  } else {
+    sample = points
+  }
+
+  const res = Math.max(10, Number(resMm) || 50)
+  const dMin = Math.max(100, res * 2)
+  const dMax = Math.max(350, res * 7)
+  const dMin2 = dMin * dMin
+  const dMax2 = dMax * dMax
+  const cell = Math.max(250, Math.min(600, Math.round(res * 6)))
+
+  const buckets = new Map<string, Pt[]>()
+  const bucketCoords: Array<[number, number, Pt[]]> = []
+  for (let i = 0; i < sample.length; i += 1) {
+    const p = sample[i]
+    const bx = Math.floor(p.x / cell)
+    const by = Math.floor(p.y / cell)
+    const bk = `${bx}:${by}`
+    let arr = buckets.get(bk)
+    if (!arr) {
+      arr = []
+      buckets.set(bk, arr)
+      bucketCoords.push([bx, by, arr])
+    }
+    if (arr.length < 12) arr.push(p)
+  }
+
+  const bins = 180 // 0.5°/bin over [0°, 90°)
+  const halfPi = Math.PI / 2
+  const hist = new Int32Array(bins)
+  const cos4 = new Float64Array(bins)
+  const sin4 = new Float64Array(bins)
+  let totalVotes = 0
+
+  for (let bi = 0; bi < bucketCoords.length; bi += 1) {
+    const [bx, by, bpts] = bucketCoords[bi]
+    const neighbors: Pt[] = []
+    for (let dxc = -1; dxc <= 1; dxc += 1) {
+      for (let dyc = -1; dyc <= 1; dyc += 1) {
+        const nb = buckets.get(`${bx + dxc}:${by + dyc}`)
+        if (nb) {
+          for (let k = 0; k < nb.length; k += 1) neighbors.push(nb[k])
+        }
+      }
+    }
+    for (let i = 0; i < bpts.length; i += 1) {
+      const p1 = bpts[i]
+      for (let j = 0; j < neighbors.length; j += 1) {
+        const p2 = neighbors[j]
+        const dx = p2.x - p1.x
+        const dy = p2.y - p1.y
+        const d2 = dx * dx + dy * dy
+        if (d2 < dMin2 || d2 > dMax2) continue
+        const theta = Math.atan2(dy, dx)
+        const modTheta = ((theta % halfPi) + halfPi) % halfPi
+        const bin = Math.floor((modTheta / halfPi) * bins) % bins
+        hist[bin] += 1
+        cos4[bin] += Math.cos(4 * theta)
+        sin4[bin] += Math.sin(4 * theta)
+        totalVotes += 1
+      }
+    }
+  }
+
+  if (totalVotes < 40) return null
+
+  let bestBin = 0
+  let bestSmooth = -1
+  for (let i = 0; i < bins; i += 1) {
+    const s =
+      hist[(i - 2 + bins) % bins] +
+      2 * hist[(i - 1 + bins) % bins] +
+      3 * hist[i] +
+      2 * hist[(i + 1) % bins] +
+      hist[(i + 2) % bins]
+    if (s > bestSmooth) {
+      bestSmooth = s
+      bestBin = i
+    }
+  }
+
+  let nearVotes = 0
+  let sumC4 = 0
+  let sumS4 = 0
+  for (let offset = -10; offset <= 10; offset += 1) {
+    const idx = (bestBin + offset + bins) % bins
+    nearVotes += hist[idx]
+    sumC4 += cos4[idx]
+    sumS4 += sin4[idx]
+  }
+
+  if (nearVotes / totalVotes < 0.25 || (Math.abs(sumC4) < 1e-9 && Math.abs(sumS4) < 1e-9)) {
+    return null
+  }
+
+  const wallRad = (((Math.atan2(sumS4, sumC4) / 4) % halfPi) + halfPi) % halfPi
+  let yaw = wallRad <= Math.PI / 4 ? -wallRad : halfPi - wallRad
+
+  const cy = Math.cos(yaw)
+  const sy = Math.sin(yaw)
+  const rxs = new Float64Array(sample.length)
+  const rys = new Float64Array(sample.length)
+  for (let i = 0; i < sample.length; i += 1) {
+    const p = sample[i]
+    rxs[i] = p.x * cy - p.y * sy
+    rys[i] = p.x * sy + p.y * cy
+  }
+  rxs.sort()
+  rys.sort()
+  const q05 = Math.floor(sample.length * 0.05)
+  const q95 = Math.max(q05, sample.length - 1 - q05)
+  const spanX = rxs[q95] - rxs[q05]
+  const spanY = rys[q95] - rys[q05]
+  if (spanY > spanX * 1.02) {
+    yaw = yaw <= 0 ? yaw + halfPi : yaw - halfPi
+  }
+
+  while (yaw <= -halfPi) yaw += Math.PI
+  while (yaw > halfPi) yaw -= Math.PI
+  if (Math.abs(yaw) < (0.2 * Math.PI) / 180) return 0
+  return yaw
+}
+
+function estimateAlignYaw(points: Pt[], resMm: number) {
+  const wallYaw = estimateDominantWallYaw(points, resMm)
+  if (wallYaw !== null) return wallYaw
+  return longSideYaw(points)
 }
 
 function longSideYaw(points: Pt[]) {

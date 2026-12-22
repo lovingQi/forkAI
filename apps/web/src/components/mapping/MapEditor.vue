@@ -1488,7 +1488,24 @@ function onAlign() {
     message.value = res.message
     return
   }
-  message.value = '已对齐到第一象限'
+  if (res.changed === false) {
+    message.value = res.message || '当前地图已在第一象限，无需调整'
+    fit()
+    return
+  }
+  const parts: string[] = []
+  if (res.yawDeg && Math.abs(res.yawDeg) >= 0.05) {
+    const sign = res.yawDeg > 0 ? '+' : ''
+    parts.push(`旋转 ${sign}${res.yawDeg.toFixed(1)}°`)
+  }
+  const dx = res.txMm || 0
+  const dy = res.tyMm || 0
+  if (Math.abs(dx) >= 1 || Math.abs(dy) >= 1) {
+    const fx = `${dx >= 0 ? '+' : ''}${(dx / 1000).toFixed(2)}m`
+    const fy = `${dy >= 0 ? '+' : ''}${(dy / 1000).toFixed(2)}m`
+    parts.push(`平移 ${fx}, ${fy}`)
+  }
+  message.value = parts.length ? `已对齐到第一象限（${parts.join('，')}）` : '已对齐到第一象限'
   bumpTick()
   fit()
 }
@@ -1699,10 +1716,14 @@ function fit() {
     scheduleDraw()
     return
   }
-  view.cx = (minX + maxX) / 2
-  view.cy = (minY + maxY) / 2
-  const spanX = Math.max(1000, maxX - minX)
-  const spanY = Math.max(1000, maxY - minY)
+  const rawSpan = Math.max(maxX - minX, maxY - minY, 1000)
+  // 当地图位于第一象限且紧邻原点时，将 (0,0) 纳入初始视口，便于直观确认第一象限坐标轴
+  const fitMinX = minX >= 0 && minX <= rawSpan * 0.25 ? 0 : minX
+  const fitMinY = minY >= 0 && minY <= rawSpan * 0.25 ? 0 : minY
+  view.cx = (fitMinX + maxX) / 2
+  view.cy = (fitMinY + maxY) / 2
+  const spanX = Math.max(1000, maxX - fitMinX)
+  const spanY = Math.max(1000, maxY - fitMinY)
   view.scale = Math.max(0.005, Math.min(5, Math.min((width - 80) / spanX, (height - 80) / spanY)))
   scaleText.value = view.scale.toFixed(4)
   scheduleDraw()
@@ -1956,21 +1977,79 @@ function drawGrid(ctx: CanvasRenderingContext2D, width: number, height: number, 
   }
   ctx.stroke()
 
-  // 原点 (0, 0) 坐标轴
+  // 贯穿视口的 X=0 / Y=0 坐标轴与非第一象限淡色提示
   const [ox, oy] = screenFromWorld(0, 0, width, height)
-  if (ox >= -20 && ox <= width + 20 && oy >= -20 && oy <= height + 20) {
-    ctx.lineWidth = 2
-    ctx.strokeStyle = 'rgba(239, 68, 68, 0.7)'
-    ctx.beginPath()
-    ctx.moveTo(ox, oy)
-    ctx.lineTo(ox + 28, oy)
-    ctx.stroke()
-    ctx.strokeStyle = 'rgba(34, 197, 94, 0.7)'
-    ctx.beginPath()
-    ctx.moveTo(ox, oy)
-    ctx.lineTo(ox, oy - 28)
-    ctx.stroke()
+  ctx.save()
+  const negFill = light ? 'rgba(239, 68, 68, 0.04)' : 'rgba(239, 68, 68, 0.065)'
+  ctx.fillStyle = negFill
+  if (ox > 0) {
+    ctx.fillRect(0, 0, Math.min(ox, width), height)
   }
+  if (oy < height) {
+    const startXNeg = Math.max(0, ox)
+    if (startXNeg < width) {
+      ctx.fillRect(startXNeg, Math.max(0, oy), width - startXNeg, height - Math.max(0, oy))
+    }
+  }
+
+  // Y = 0（X 轴）：正半轴实线，负半轴虚线
+  if (oy >= -2 && oy <= height + 2) {
+    ctx.lineWidth = 1.6
+    if (ox > 0) {
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.32)'
+      ctx.setLineDash([5, 5])
+      ctx.beginPath()
+      ctx.moveTo(0, oy)
+      ctx.lineTo(Math.min(ox, width), oy)
+      ctx.stroke()
+    }
+    if (ox < width) {
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.78)'
+      ctx.setLineDash([])
+      ctx.beginPath()
+      ctx.moveTo(Math.max(0, ox), oy)
+      ctx.lineTo(width, oy)
+      ctx.stroke()
+    }
+  }
+
+  // X = 0（Y 轴）：正半轴实线，负半轴虚线
+  if (ox >= -2 && ox <= width + 2) {
+    ctx.lineWidth = 1.6
+    if (oy < height) {
+      ctx.strokeStyle = 'rgba(34, 197, 94, 0.32)'
+      ctx.setLineDash([5, 5])
+      ctx.beginPath()
+      ctx.moveTo(ox, Math.max(0, oy))
+      ctx.lineTo(ox, height)
+      ctx.stroke()
+    }
+    if (oy > 0) {
+      ctx.strokeStyle = 'rgba(34, 197, 94, 0.78)'
+      ctx.setLineDash([])
+      ctx.beginPath()
+      ctx.moveTo(ox, Math.min(oy, height))
+      ctx.lineTo(ox, 0)
+      ctx.stroke()
+    }
+  }
+
+  // 原点 (0, 0) 强调标记与方向标签
+  if (ox >= -24 && ox <= width + 24 && oy >= -24 && oy <= height + 24) {
+    ctx.setLineDash([])
+    ctx.fillStyle = light ? '#0f172a' : '#f8fafc'
+    ctx.beginPath()
+    ctx.arc(ox, oy, 3.5, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.font = '700 11px sans-serif'
+    ctx.fillStyle = light ? 'rgba(15, 23, 42, 0.75)' : 'rgba(226, 232, 240, 0.85)'
+    ctx.fillText('(0,0)', ox + 6, oy + 14)
+    ctx.fillStyle = 'rgba(239, 68, 68, 0.9)'
+    ctx.fillText('+X', ox + 28, oy - 5)
+    ctx.fillStyle = 'rgba(34, 197, 94, 0.9)'
+    ctx.fillText('+Y', ox + 6, oy - 22)
+  }
+  ctx.restore()
 }
 
 function drawSafetyArea(

@@ -68,6 +68,18 @@
       <div v-if="!props.kioskMode && !session.iAmHolder" class="notice-bar warn" data-testid="remote-site-hint">
         <span>当前未获取现场锁：可查看地图与建图状态；切换定位模式、编辑、切换或发布车端地图前请先点击右上角「现场解锁」。</span>
       </div>
+      <div v-else-if="props.kioskMode && !session.iAmHolder" class="notice-bar warn" data-testid="kiosk-mapping-site-hint">
+        <span>新建地图、导入或删除建图草稿需要先获取本屏控制权{{ session.siteHolderId ? '（当前由其他终端持有）' : '' }}。</span>
+        <button
+          type="button"
+          class="hmi-btn primary sm-btn"
+          data-testid="kiosk-mapping-take-site"
+          :disabled="takingSite"
+          @click="takeLocalSite"
+        >
+          {{ takingSite ? '获取中...' : session.siteHolderId ? '收回本屏控制权' : '获取本屏控制权' }}
+        </button>
+      </div>
       <div v-if="banner.text" class="notice-bar" :class="banner.tone" data-testid="mapping-status-banner">
         <span>{{ banner.text }}</span>
         <button type="button" class="banner-close" @click="banner.text = ''">×</button>
@@ -419,6 +431,7 @@ import {
   type VehicleMapItem,
   type VehicleMapListResponse
 } from '@/hmi/api/hmi'
+import { consoleErrorMessage } from '@/api/console'
 import { useHmiStore } from '@/hmi/stores/hmi'
 import { useMappingStore } from '@/stores/mapping'
 import { useRobotStore } from '@/stores/robot'
@@ -454,6 +467,7 @@ const activeTab = ref<'vehicle' | 'mapping'>(props.initialTab)
 const listResp = ref<VehicleMapListResponse | null>(null)
 const loadingList = ref(false)
 const switchingMode = ref(false)
+const takingSite = ref(false)
 const selectedName = ref('')
 const activatingName = ref('')
 const openingEditorName = ref('')
@@ -519,6 +533,23 @@ function ensureRemoteWriteReady(actionLabel: string): boolean {
     return false
   }
   return true
+}
+
+async function takeLocalSite() {
+  if (takingSite.value) return
+  takingSite.value = true
+  try {
+    const result = await session.doUnlock({ local: true, force: true })
+    if (result === 'held') {
+      ElMessage.warning('控制权仍被占用')
+      return
+    }
+    ElMessage.success('已获取本屏控制权')
+  } catch (e: any) {
+    ElMessage.error(consoleErrorMessage(e))
+  } finally {
+    takingSite.value = false
+  }
 }
 
 function onCancelUnlock() {
