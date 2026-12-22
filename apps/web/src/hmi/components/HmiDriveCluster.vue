@@ -1,6 +1,6 @@
 <template>
   <div data-testid="hmi-drive-cluster" class="drive-cluster" :class="{ offline: !online }">
-    <!-- 左仪表：当前车速（210° 刻度弧 + 实时数字 + 挡位） -->
+    <!-- 左仪表：当前车速（中零对称双向刻度弧：左倒车负速 ← 0 → 右前进正速） -->
     <div data-testid="hmi-speed-gauge" class="dial-pane speed-pane">
       <div class="dial-head">
         <span class="dial-label">当前车速</span>
@@ -8,8 +8,8 @@
       </div>
 
       <div class="speed-body">
-        <svg class="speed-svg" viewBox="0 0 164 84" aria-hidden="true">
-          <!-- 背景弧与刻度（210°：-105° ~ +105°） -->
+        <svg class="speed-svg" viewBox="0 0 164 86" aria-hidden="true">
+          <!-- 背景弧与中零对称刻度（-105° 倒车最大 ~ 0° 静止 ~ +105° 前进最大） -->
           <path :d="SPEED_ARC_PATH" class="arc-track" />
           <g class="arc-ticks">
             <line
@@ -19,31 +19,29 @@
               :y1="tk.y1"
               :x2="tk.x2"
               :y2="tk.y2"
-              :class="{ major: tk.major }"
+              :class="{ major: tk.major, zero: tk.zero }"
             />
           </g>
-          <!-- 实时速度高亮弧 -->
+          <!-- 双向速度高亮弧（正速向右顺时针填充，负速向左逆时针填充） -->
           <path
-            :d="SPEED_ARC_PATH"
+            v-if="speedActivePath"
+            :d="speedActivePath"
             class="arc-fill"
             :class="gear.tone"
-            :style="{
-              strokeDasharray: `${SPEED_ARC_LEN}`,
-              strokeDashoffset: `${speedDashOffset}`
-            }"
           />
-          <!-- 指针端点 -->
+          <!-- 指针端点（静止停在 0 位，行驶移至当前速度弧端） -->
           <circle
-            v-if="online && speedRatio > 0.005"
+            v-if="online"
             :cx="speedTip.x"
             :cy="speedTip.y"
-            r="3.8"
+            :r="speedRatio > 0.005 ? 3.8 : 2.8"
             class="arc-tip"
             :class="gear.tone"
           />
-          <!-- 量程端标 -->
-          <text x="15" y="82" class="scale-txt">0</text>
-          <text x="151" y="82" class="scale-txt" text-anchor="end">{{ maxSpeedLabel }}</text>
+          <!-- 对称量程标：-1.5 / 0 / +1.5 -->
+          <text x="6" y="83" class="scale-txt">-{{ maxSpeedLabel }}</text>
+          <text x="82" y="10" class="scale-txt zero-txt" text-anchor="middle">0</text>
+          <text x="158" y="83" class="scale-txt" text-anchor="end">+{{ maxSpeedLabel }}</text>
         </svg>
 
         <div class="speed-readout hmi-num">
@@ -132,29 +130,30 @@ const props = withDefaults(
   }
 )
 
-// ---- 车速表几何（center 82,63 r=47, -105° ~ +105° 顺时针自 12 点） ----
+// ---- 中零双向车速表几何（center 82,66 r=45, -105° 倒车 ~ 0° 静止 ~ +105° 前进） ----
 const CX = 82
-const CY = 63
-const R = 47
-const START_DEG = -105
-const SWEEP_DEG = 210
-const SPEED_ARC_LEN = Number(((2 * Math.PI * R * SWEEP_DEG) / 360).toFixed(2))
+const CY = 66
+const R = 45
+const HALF_SWEEP_DEG = 105
 
 function polar(cx: number, cy: number, r: number, degFromTop: number) {
   const rad = ((degFromTop - 90) * Math.PI) / 180
   return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) }
 }
 
-const pStart = polar(CX, CY, R, START_DEG)
-const pEnd = polar(CX, CY, R, START_DEG + SWEEP_DEG)
+const pStart = polar(CX, CY, R, -HALF_SWEEP_DEG)
+const pEnd = polar(CX, CY, R, HALF_SWEEP_DEG)
 const SPEED_ARC_PATH = `M ${pStart.x.toFixed(1)} ${pStart.y.toFixed(1)} A ${R} ${R} 0 1 1 ${pEnd.x.toFixed(1)} ${pEnd.y.toFixed(1)}`
 
 const SPEED_TICKS = Array.from({ length: 7 }, (_, i) => {
-  const deg = START_DEG + (SWEEP_DEG * i) / 6
-  const major = i % 2 === 0
-  const a = polar(CX, CY, R - (major ? 8 : 5.5), deg)
-  const b = polar(CX, CY, R - 2.5, deg)
-  return { x1: a.x.toFixed(1), y1: a.y.toFixed(1), x2: b.x.toFixed(1), y2: b.y.toFixed(1), major }
+  const deg = -HALF_SWEEP_DEG + (HALF_SWEEP_DEG * 2 * i) / 6
+  const zero = i === 3
+  const major = i === 0 || i === 3 || i === 6
+  const inner = zero ? R - 9.5 : major ? R - 8 : R - 5.5
+  const outer = zero ? R + 3.5 : R - 2.5
+  const a = polar(CX, CY, inner, deg)
+  const b = polar(CX, CY, outer, deg)
+  return { x1: a.x.toFixed(1), y1: a.y.toFixed(1), x2: b.x.toFixed(1), y2: b.y.toFixed(1), major, zero }
 })
 
 const SPEED_DEADBAND_MMPS = 10
@@ -164,7 +163,7 @@ const cleanSpeedMmps = computed(() => {
   return Math.abs(props.speedMmps) < SPEED_DEADBAND_MMPS ? 0 : props.speedMmps
 })
 
-const absSpeedMps = computed(() => Math.abs(cleanSpeedMmps.value) / 1000)
+const signedSpeedMps = computed(() => cleanSpeedMmps.value / 1000)
 
 const maxSpeedMps = computed(() => {
   const raw = Number(props.maxSpeedMmps)
@@ -174,19 +173,32 @@ const maxSpeedMps = computed(() => {
 
 const maxSpeedLabel = computed(() => maxSpeedMps.value.toFixed(1))
 
-const speedRatio = computed(() => {
-  if (!props.online) return 0
-  return Math.max(0, Math.min(1, absSpeedMps.value / maxSpeedMps.value))
+const signedRatio = computed(() => {
+  if (!props.online || cleanSpeedMmps.value === 0) return 0
+  return Math.max(-1, Math.min(1, signedSpeedMps.value / maxSpeedMps.value))
 })
 
-const speedDashOffset = computed(() => (SPEED_ARC_LEN * (1 - speedRatio.value)).toFixed(2))
+const speedRatio = computed(() => Math.abs(signedRatio.value))
+
+const speedAngleDeg = computed(() => signedRatio.value * HALF_SWEEP_DEG)
+
+const speedActivePath = computed(() => {
+  if (!props.online || speedRatio.value <= 0.005) return ''
+  const end = polar(CX, CY, R, speedAngleDeg.value)
+  const sweepFlag = speedAngleDeg.value >= 0 ? 1 : 0
+  return `M ${CX} ${CY - R} A ${R} ${R} 0 0 ${sweepFlag} ${end.x.toFixed(1)} ${end.y.toFixed(1)}`
+})
 
 const speedTip = computed(() => {
-  const p = polar(CX, CY, R, START_DEG + speedRatio.value * SWEEP_DEG)
+  const p = polar(CX, CY, R, speedAngleDeg.value)
   return { x: p.x.toFixed(1), y: p.y.toFixed(1) }
 })
 
-const speedDisplay = computed(() => (props.online ? absSpeedMps.value.toFixed(2) : '--'))
+const speedDisplay = computed(() => {
+  if (!props.online) return '--'
+  if (cleanSpeedMmps.value === 0) return '0.00'
+  return signedSpeedMps.value.toFixed(2)
+})
 
 const gear = computed<{ label: string; tone: 'muted' | 'accent' | 'warn' }>(() => {
   if (!props.online) return { label: '离线', tone: 'muted' }
@@ -458,6 +470,7 @@ const steerSubText = computed(() => {
 }
 
 .arc-tip.warn { fill: var(--hmi-warn); }
+.arc-tip.muted { fill: var(--hmi-muted); }
 
 .arc-ticks line {
   stroke: var(--hmi-muted);
@@ -471,11 +484,22 @@ const steerSubText = computed(() => {
   opacity: 0.72;
 }
 
+.arc-ticks line.zero {
+  stroke: var(--hmi-text-2);
+  stroke-width: 2;
+  opacity: 0.82;
+}
+
 .scale-txt {
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
   fill: var(--hmi-muted);
   font-family: 'JetBrains Mono', Consolas, monospace;
+}
+
+.scale-txt.zero-txt {
+  font-size: 9px;
+  fill: var(--hmi-text-2);
 }
 
 .center-axis {

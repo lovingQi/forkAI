@@ -74,13 +74,13 @@ test('用例13：车载屏外壳与急停横幅', async ({ page, request }) => {
     await expect(page.getByTestId('hmi-steer-gauge')).toContainText('28.5')
     await expect(page.getByTestId('hmi-steer-gauge')).toContainText('左转')
 
-    // 右转（负角）与倒车（负速）及低定位分（520/1000=52%）告警
+    // 右转（负角）与倒车（负速，带负号）及低定位分（520/1000=52%）告警
     await request.post('http://127.0.0.1:8080/api/debug/state', {
       data: { score: 520, vel: [-400, 0, -0.2], steer_angle: -19.0, wheel_speed: -400, omitSteer: false }
     })
     await expect(page.getByTestId('hmi-status-bar')).toContainText('定位 52%')
     await expect(page.getByTestId('hmi-home-coaching')).toContainText('定位分偏低')
-    await expect(page.getByTestId('hmi-speed-gauge')).toContainText('0.40')
+    await expect(page.getByTestId('hmi-speed-gauge')).toContainText('-0.40')
     await expect(page.getByTestId('hmi-speed-gauge')).toContainText('倒车')
     await expect(page.getByTestId('hmi-steer-gauge')).toContainText('19.0')
     await expect(page.getByTestId('hmi-steer-gauge')).toContainText('右转')
