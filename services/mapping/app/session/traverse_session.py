@@ -1,6 +1,7 @@
 """3D 会话。在线、离线和增量都走这里。核对点 F 未关闭。"""
 import asyncio
 import json
+import math
 import shutil
 from pathlib import Path
 
@@ -10,9 +11,27 @@ from ..engine.traverse_client import TraverseClient
 from ..engine.traverse_definition import build_session_definition, calibration_snapshot, profile_bytes
 from ..errors import MappingError
 from ..feed.traverse_feed import run_online_traverse
+from ..geom import compose, identity, invert, yaw_of
 from ..ingest.livox import to_sensor_message
 from ..ingest.observe import observe_topics
 from ..recording.reader import open_recording
+
+
+def _pose_payload(map_from_base: dict, tracking_state: str = "") -> dict:
+    t = map_from_base["translation"]
+    q = map_from_base["rotation"]
+    return {
+        "type": "pose",
+        "x": float(t["x"]),
+        "y": float(t["y"]),
+        "z": float(t["z"]),
+        "qx": float(q["x"]),
+        "qy": float(q["y"]),
+        "qz": float(q["z"]),
+        "qw": float(q["w"]),
+        "yaw": yaw_of(q),
+        "trackingState": tracking_state,
+    }
 
 
 class TraverseSession:
@@ -24,9 +43,14 @@ class TraverseSession:
         self.client = None
         self.engine = None
         self.closing = False
-        self.background = []
+        self._feed_task = None
+        self._preview_tasks = []
         self.received = 0
         self.submitted = 0
+        self.tracking_from_base = identity()
+        self._pose_seen = False
+        self._graph_points: list[list[float]] = []
+        self._live_tail: list[list[float]] = []
 
     def request(self, action: str) -> None:
         self.action = action
@@ -91,10 +115,13 @@ class TraverseSession:
         await self.client.create(definition)
         self._set("running")
         if self.task.mode == "online" and (self.task.source or {}).get("kind") != "recording":
-            self.background.append(asyncio.create_task(self._feed_online()))
-            self.background.append(asyncio.create_task(self._snapshots()))
+            self._feed_task = asyncio.create_task(self._feed_online())
+            self._preview_tasks = [
+                asyncio.create_task(self._snapshots()),
+                asyncio.create_task(self._local_results()),
+            ]
         else:
-            self.background.append(asyncio.create_task(self._feed_recording()))
+            self._feed_task = asyncio.create_task(self._feed_recording())
 
     async def _real_definition(self, cfg: dict) -> dict:
         profile_path = Path(str(cfg.get("profilePath") or ""))
@@ -117,6 +144,11 @@ class TraverseSession:
             (lidar.get("sensorId") or "lidar", lidar_frame),
             (imu.get("sensorId") or "imu", imu_frame),
         ]
+        calibration = calibration_snapshot(urdf, base, mounts)
+        tracking_id = calibration["tracking_sensor_id"]
+        tracking_mount = next((m for m in calibration["mounts"] if m["sensor_id"] == tracking_id), None)
+        if tracking_mount is not None:
+            self.tracking_from_base = invert(tracking_mount["base_from_sensor"])
         return build_session_definition(
             mode=self.task.mode,
             map_id=self.task.id,
@@ -124,7 +156,7 @@ class TraverseSession:
             profile_sha=sha,
             lidar={"sensor_id": mounts[0][0], "topic": lidar["topic"], "frame_id": lidar_frame},
             imu={"sensor_id": mounts[1][0], "topic": imu["topic"], "frame_id": imu_frame},
-            calibration=calibration_snapshot(urdf, base, mounts),
+            calibration=calibration,
         )
 
     def _scale(self) -> float:
@@ -156,26 +188,97 @@ class TraverseSession:
             if not self.closing:
                 await self._fail(MappingError("MAPPING_TASK_INTERRUPTED", "3D 传感器中断", diagnostic=repr(exc)))
             return
-        if reason == "bridge_disconnected" and not self.closing and self.task.status == "running":
-            self.task.stopReason = "bridge_disconnected"
+        if reason in ("bridge_disconnected", "input_queue_limit") and not self.closing and self.task.status == "running":
+            self.task.stopReason = reason
             self._set("ready-to-save")
             self.wake.set()
 
+    async def _local_results(self) -> None:
+        while not self.closing and self.task.status == "running":
+            if self.client is None or not self.client.uses_session_definition:
+                return
+            try:
+                async for item in self.client.local_results(max_points=15000, max_rate_hz=5.0):
+                    if self.closing or self.task.status != "running":
+                        return
+                    try:
+                        map_from_base = compose(item["map_from_tracking"], self.tracking_from_base)
+                        pose = _pose_payload(map_from_base, item["tracking_state"])
+                    except ValueError:
+                        pose = None
+                    if pose is not None:
+                        self._pose_seen = True
+                        await self.ctx.live.publish_text(self.task.id, "pose", pose)
+                        pt = [pose["x"], pose["y"], pose["z"]]
+                        last_pt = (
+                            self._live_tail[-1]
+                            if self._live_tail
+                            else (self._graph_points[-1] if self._graph_points else None)
+                        )
+                        if last_pt is None or math.dist(last_pt, pt) >= 0.15:
+                            self._live_tail.append(pt)
+                            if len(self._live_tail) > 1000:
+                                self._live_tail = self._live_tail[-1000:]
+                            combined = (self._graph_points + self._live_tail)[-2000:]
+                            await self.ctx.live.publish_text(self.task.id, "trajectory", {"type": "trajectory", "points": combined})
+                    blob, count, step = item["registered"]
+                    if count and blob:
+                        await self.ctx.live.publish_map(self.task.id, {
+                            "kind": "registered_cloud", "revision": item["revision"], "count": count, "pointStep": step,
+                        }, blob, channel="registered_cloud")
+            except asyncio.CancelledError:
+                return
+            except Exception:
+                if self.closing or self.task.status != "running":
+                    return
+                await asyncio.sleep(1)
+
     async def _snapshots(self) -> None:
         revision = 0
+        graph_node_count = 0
         while not self.closing and self.task.status == "running":
             await asyncio.sleep(1)
             if self.closing or self.client is None:
                 return
             try:
-                rev, blob, count, step = await self.client.snapshot(30000, revision)
+                snap = await self.client.snapshot(100000, revision)
+            except asyncio.CancelledError:
+                return
             except Exception:
                 continue
-            if count and rev != revision:
+            rev = snap["revision"]
+            if rev != revision:
                 revision = rev
-                await self.ctx.live.publish_map(self.task.id, {
-                    "kind": "cloud", "revision": rev, "count": count, "pointStep": step,
-                }, blob)
+                acc_blob, acc_count, acc_step = snap["accumulated"]
+                if acc_count and acc_blob:
+                    await self.ctx.live.publish_map(self.task.id, {
+                        "kind": "cloud", "revision": rev, "count": acc_count, "pointStep": acc_step,
+                    }, acc_blob, channel="map")
+                loc_blob, loc_count, loc_step = snap["local"]
+                if loc_count and loc_blob:
+                    await self.ctx.live.publish_map(self.task.id, {
+                        "kind": "local_cloud", "revision": rev, "count": loc_count, "pointStep": loc_step,
+                    }, loc_blob, channel="local_cloud")
+                nodes = snap["nodes"]
+                if nodes:
+                    self._graph_points = [
+                        [
+                            float(node["map_from_base"]["translation"]["x"]),
+                            float(node["map_from_base"]["translation"]["y"]),
+                            float(node["map_from_base"]["translation"]["z"]),
+                        ]
+                        for node in nodes
+                    ]
+                    if len(nodes) > graph_node_count:
+                        graph_node_count = len(nodes)
+                        self._live_tail = []
+                    combined = (self._graph_points + self._live_tail)[-2000:]
+                    await self.ctx.live.publish_text(self.task.id, "trajectory", {"type": "trajectory", "points": combined})
+                    if not self._pose_seen:
+                        try:
+                            await self.ctx.live.publish_text(self.task.id, "pose", _pose_payload(nodes[-1]["map_from_base"]))
+                        except ValueError:
+                            pass
             await self.ctx.live.publish_text(self.task.id, "state", {"type": "state", "task": self.task.to_dict()})
 
     async def _feed_recording(self) -> None:
@@ -244,8 +347,13 @@ class TraverseSession:
 
     async def _finish(self) -> None:
         self.closing = True
-        for task in self.background:
+        for task in self._preview_tasks:
             task.cancel()
+        if self._feed_task is not None and not self._feed_task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(self._feed_task), timeout=5.0)
+            except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                self._feed_task.cancel()
         self._set("finishing")
         await self.client.finish()
         self._set("exporting")
@@ -332,8 +440,10 @@ class TraverseSession:
 
     async def _teardown(self) -> None:
         self.closing = True
-        for task in self.background:
+        for task in self._preview_tasks:
             task.cancel()
+        if self._feed_task is not None and not self._feed_task.done():
+            self._feed_task.cancel()
         if self.client:
             await self.client.close()
         if self.engine:

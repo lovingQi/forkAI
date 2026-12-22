@@ -12,12 +12,22 @@ MAX_MESSAGE_BYTES = 2 * 1024 * 1024
 
 
 class FoxgloveClient:
-    def __init__(self, url: str, max_message_bytes: int = MAX_MESSAGE_BYTES):
+    def __init__(
+        self,
+        url: str,
+        max_message_bytes: int = MAX_MESSAGE_BYTES,
+        max_queue_messages: int = 0,
+        max_queue_bytes: int = 0,
+    ):
         self.url = url
         self.max_message_bytes = max_message_bytes
+        self.max_queue_messages = max_queue_messages
+        self.max_queue_bytes = max_queue_bytes
         self.channels: dict[int, dict] = {}
         self._ws = None
         self._queue: asyncio.Queue = asyncio.Queue()
+        self._queued_data_messages = 0
+        self._queued_data_bytes = 0
         self._reader = None
         self._sub_ids: dict[int, int] = {}
         self._next_sub = 1
@@ -50,11 +60,16 @@ class FoxgloveClient:
 
     async def next_message(self, timeout: float | None = None):
         if timeout is None:
-            return await self._queue.get()
-        try:
-            return await asyncio.wait_for(self._queue.get(), timeout)
-        except asyncio.TimeoutError:
-            return None
+            item = await self._queue.get()
+        else:
+            try:
+                item = await asyncio.wait_for(self._queue.get(), timeout)
+            except asyncio.TimeoutError:
+                return None
+        if isinstance(item, dict) and item.get("kind") == "data":
+            self._queued_data_messages = max(0, self._queued_data_messages - 1)
+            self._queued_data_bytes = max(0, self._queued_data_bytes - len(item.get("payload") or b""))
+        return item
 
     async def close(self) -> None:
         reader = self._reader
@@ -129,9 +144,28 @@ class FoxgloveClient:
         topic = channel.get("topic") if channel else None
         if topic and self.on_input is not None:
             self.on_input(topic)
+        payload = message[13:]
+        payload_len = len(payload)
+        if (
+            (self.max_queue_messages > 0 and self._queued_data_messages >= self.max_queue_messages)
+            or (self.max_queue_bytes > 0 and self._queued_data_bytes + payload_len > self.max_queue_bytes)
+        ):
+            self.closed_reason = "input_queue_limit"
+            self._queue.put_nowait({"kind": "closed", "reason": "input_queue_limit"})
+            socket = self._ws
+            if socket is not None:
+                transport = getattr(socket, "transport", None)
+                if transport is not None:
+                    try:
+                        transport.abort()
+                    except Exception:
+                        pass
+            return
+        self._queued_data_messages += 1
+        self._queued_data_bytes += payload_len
         self._queue.put_nowait({
             "kind": "data",
             "channelId": channel_id,
             "timestamp": timestamp,
-            "payload": message[13:],
+            "payload": payload,
         })

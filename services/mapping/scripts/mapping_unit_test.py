@@ -78,6 +78,7 @@ def test_umcl() -> None:
 
 
 def test_rosbags() -> None:
+    from app.ingest.ros1_codec import decode, decode_pointcloud2, encode_imu, encode_pointcloud2
     scan = encode_laser_scan({
         "sec": 3, "nsec": 250, "frame_id": "front_laser_link",
         "angle_min": -1.0, "angle_max": 1.0, "angle_increment": 0.5, "time_increment": 0.0,
@@ -92,6 +93,29 @@ def test_rosbags() -> None:
     })
     parsed = decode_with_rosbags("nav_msgs/Odometry", odom)
     check("rosbags 能解里程计", parsed["child_frame_id"] == "base_link" and abs(parsed["pose"]["pose"]["position"]["x"] - 1.25) < 1e-6)
+    pc_raw = encode_pointcloud2({
+        "seq": 7, "sec": 12, "nsec": 3456, "frame_id": "front_up_lidar_link",
+        "height": 1, "width": 2,
+        "fields": [
+            {"name": "x", "offset": 0, "datatype": 7, "count": 1},
+            {"name": "y", "offset": 4, "datatype": 7, "count": 1},
+            {"name": "z", "offset": 8, "datatype": 7, "count": 1},
+            {"name": "offset_time_ns", "offset": 16, "datatype": 6, "count": 1},
+        ],
+        "is_bigendian": False, "point_step": 24, "row_step": 48,
+        "data": bytes(range(48)), "is_dense": True,
+    })
+    pc_fast = decode_pointcloud2(pc_raw)
+    pc_ref = decode_with_rosbags("sensor_msgs/PointCloud2", pc_raw)
+    check("手写 PointCloud2 解码与 rosbags 完全一致", pc_fast == pc_ref, f"fast={pc_fast['width']} ref={pc_ref['width']}")
+    imu_raw = encode_imu({
+        "sec": 9, "nsec": 100, "frame_id": "front_lidar_imu_link",
+        "angular_velocity": {"x": 0.1, "y": -0.2, "z": 0.3},
+        "linear_acceleration": {"x": 0.0, "y": 0.0, "z": 9.80665},
+    })
+    imu_fast = decode("sensor_msgs/Imu", imu_raw)
+    imu_ref = decode_with_rosbags("sensor_msgs/Imu", imu_raw)
+    check("手写 Imu 解码与 rosbags 完全一致", imu_fast == imu_ref)
 
 
 def test_queue() -> None:
@@ -437,7 +461,11 @@ def test_commit_3d_reads_state_identity() -> None:
 
 
 def test_traverse_time_order() -> None:
+    import asyncio
     from app.feed.traverse_feed import take_ready
+    from app.geom import compose, invert
+    from app.preview.live_hub import LiveHub
+    from app.session.traverse_session import _pose_payload
     pending = [
         {"stamp_ns": 180_000_000, "imu": {"x": 1}},
         {"stamp_ns": 100_000_000, "imu": {"x": 1}},
@@ -449,6 +477,17 @@ def test_traverse_time_order() -> None:
     check("未过保留窗的数据继续等待", [item["stamp_ns"] for item in pending] == [180_000_000, 250_000_000])
     rest = take_ready(pending, 250_000_000, flush_all=True)
     check("结束时按时间送出剩余数据", [item["stamp_ns"] for item in rest] == [180_000_000, 250_000_000])
+    # 验证 tracking -> base 外参换算：若 base 在 (3, 1, 0)，imu 在 base 前 1.5m 高 2.0m，则反推回 base 仍为 (3, 1, 0)
+    base_from_imu = {"translation": {"x": 1.5, "y": 0.0, "z": 2.0}, "rotation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0}}
+    map_from_imu = {"translation": {"x": 4.5, "y": 1.0, "z": 2.0}, "rotation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0}}
+    pose = _pose_payload(compose(map_from_imu, invert(base_from_imu)), "tracking")
+    check("3D tracking 位姿正确换算到 base_link", abs(pose["x"] - 3.0) < 1e-6 and abs(pose["y"] - 1.0) < 1e-6 and abs(pose["z"]) < 1e-6 and pose["trackingState"] == "tracking", str(pose))
+    # 验证 LiveHub 多点云通道互不覆盖
+    hub = LiveHub()
+    asyncio.run(hub.publish_map("t1", {"kind": "cloud"}, b"aaa", channel="map"))
+    asyncio.run(hub.publish_map("t1", {"kind": "local_cloud"}, b"bbb", channel="local_cloud"))
+    asyncio.run(hub.publish_map("t1", {"kind": "registered_cloud"}, b"ccc", channel="registered_cloud"))
+    check("LiveHub 多点云通道独立缓存", set(hub._latest["t1"].keys()) == {"map", "local_cloud", "registered_cloud"}, str(hub._latest["t1"].keys()))
 
 
 def test_edit_revision() -> None:

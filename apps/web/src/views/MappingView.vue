@@ -23,7 +23,14 @@
       @start="onStart"
     />
     <template v-else-if="step === 'running' && store.task">
-      <LiveMap3D v-if="store.task?.dimension === '3d'" :points="cloudPoints" />
+      <LiveMap3D
+        v-if="store.task?.dimension === '3d'"
+        :points="cloudPoints"
+        :local-points="localCloudPoints"
+        :registered-points="registeredCloudPoints"
+        :pose="pose"
+        :trajectory="trajectory"
+      />
       <LiveMap2D v-else ref="live" :touch-ui="touchUi" :png="bitmap" :meta="meta" :trajectory="trajectory" :pose="pose" :scan="scan" />
       <MappingRunPanel :task="store.task" @finish="onFinish" @cancel="onCancel" />
     </template>
@@ -84,6 +91,8 @@ const trajectory = ref<number[][]>([])
 const pose = ref<any>(null)
 const scan = ref<number[][]>([])
 const cloudPoints = ref<Float32Array>(new Float32Array())
+const localCloudPoints = ref<Float32Array>(new Float32Array())
+const registeredCloudPoints = ref<Float32Array>(new Float32Array())
 const result = ref<any>(null)
 const live = ref<{ fit: () => void } | null>(null)
 let closeLive: (() => void) | null = null
@@ -100,6 +109,8 @@ function onEnter(payload: { id: string; dimension: '2d' | '3d' }) {
 async function onStart(draft: Record<string, unknown>) {
   try {
     cloudPoints.value = new Float32Array()
+    localCloudPoints.value = new Float32Array()
+    registeredCloudPoints.value = new Float32Array()
     bitmap.value = null
     meta.value = null
     trajectory.value = []
@@ -127,11 +138,14 @@ function bindLive() {
       const view = new DataView(buffer)
       const headLen = view.getUint32(0, true)
       const head = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, headLen)))
-      if (head.kind === 'cloud') {
+      if (head.kind === 'cloud' || head.kind === 'local_cloud' || head.kind === 'registered_cloud') {
         const bytes = new Uint8Array(buffer, 4 + headLen)
         const copy = new Uint8Array(bytes.byteLength)
         copy.set(bytes)
-        cloudPoints.value = new Float32Array(copy.buffer)
+        const floats = new Float32Array(copy.buffer)
+        if (head.kind === 'cloud') cloudPoints.value = floats
+        else if (head.kind === 'local_cloud') localCloudPoints.value = floats
+        else registeredCloudPoints.value = floats
         return
       }
       const png = buffer.slice(4 + headLen)

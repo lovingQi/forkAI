@@ -33,11 +33,11 @@ class LiveHub:
         self._latest[task_id][channel] = payload
         await self._fanout(task_id, payload)
 
-    async def publish_map(self, task_id: str, header: dict, png: bytes) -> None:
+    async def publish_map(self, task_id: str, header: dict, png: bytes, channel: str = "map") -> None:
         self.open(task_id)
         head = json.dumps(header, ensure_ascii=False).encode("utf-8")
         payload = struct.pack("<I", len(head)) + head + png
-        self._latest[task_id]["map"] = payload
+        self._latest[task_id][channel] = payload
         await self._fanout(task_id, payload)
 
     async def _fanout(self, task_id: str, payload) -> None:

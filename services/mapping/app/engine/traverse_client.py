@@ -31,6 +31,22 @@ def _rigid(message, value: dict) -> None:
     _quat(message.rotation, value["rotation"])
 
 
+def _read_rigid(message) -> dict:
+    return {
+        "translation": {
+            "x": float(message.translation.x),
+            "y": float(message.translation.y),
+            "z": float(message.translation.z),
+        },
+        "rotation": {
+            "x": float(message.rotation.x),
+            "y": float(message.rotation.y),
+            "z": float(message.rotation.z),
+            "w": float(message.rotation.w),
+        },
+    }
+
+
 class TraverseClient:
     def __init__(self, endpoint: str, proto_root: Path, cache_root: Path):
         self.pb2, self.grpc_mod = load_proto(proto_root, cache_root, "traverse/engine/v1/traverse_engine.proto", "traverse.engine.v1.traverse_engine_pb2")
@@ -228,17 +244,57 @@ class TraverseClient:
             resp = await self.stub.CheckIncrementalAlignment(self.pb2.AlignRequest(session_id=self.session_id, confirm=confirm), timeout=30)
         return resp.state
 
-    async def snapshot(self, max_points: int = 30000, after_revision: int = 0) -> tuple[int, bytes, int, int]:
+    async def snapshot(self, max_points: int = 100000, after_revision: int = 0) -> dict:
         if self.uses_session_definition:
             resp = await self.stub.GetMapSnapshot(self.pb2.GetMapSnapshotRequest(
                 session_id=self.session_id, max_points=max_points, after_revision=after_revision,
             ), timeout=30)
-            cloud = resp.accumulated_map
-            return int(resp.revision), bytes(cloud.data), int(cloud.point_count), int(cloud.point_step or 16)
+            acc = resp.accumulated_map
+            loc = resp.local_accumulated_map
+            nodes = [{
+                "trajectory_id": int(node.trajectory_id),
+                "node_index": int(node.node_index),
+                "timestamp_ns": int(node.timestamp_ns),
+                "map_from_base": _read_rigid(node.map_from_base),
+            } for node in resp.nodes]
+            return {
+                "revision": int(resp.revision),
+                "accumulated": (bytes(acc.data), int(acc.point_count), int(acc.point_step or 16)),
+                "local": (bytes(loc.data), int(loc.point_count), int(loc.point_step or 16)),
+                "nodes": nodes,
+            }
         resp = await self.stub.GetMapSnapshot(self.pb2.SnapshotRequest(
             session_id=self.session_id, max_points=max_points, after_revision=after_revision,
         ), timeout=30)
-        return int(resp.revision), bytes(resp.points), int(resp.point_count), 16
+        return {
+            "revision": int(resp.revision),
+            "accumulated": (bytes(resp.points), int(resp.point_count), 16),
+            "local": (b"", 0, 16),
+            "nodes": [],
+        }
+
+    async def local_results(self, max_points: int = 15000, max_rate_hz: float = 5.0):
+        if not self.uses_session_definition:
+            return
+        req = self.pb2.LocalMappingSubscriptionRequest(
+            session_id=self.session_id,
+            max_points=max_points,
+            max_rate_hz=max_rate_hz,
+        )
+        stream = self.stub.ReceiveLocalMappingResults(req)
+        try:
+            async for item in stream:
+                cloud = item.registered_points
+                yield {
+                    "revision": int(item.revision),
+                    "timestamp_ns": int(item.timestamp_ns),
+                    "map_from_tracking": _read_rigid(item.map_from_tracking),
+                    "registered": (bytes(cloud.data), int(cloud.point_count), int(cloud.point_step or 16)),
+                    "tracking_state": str(item.tracking_state or ""),
+                    "diagnostic_id": str(item.diagnostic_id or ""),
+                }
+        finally:
+            stream.cancel()
 
     async def delete(self) -> None:
         try:

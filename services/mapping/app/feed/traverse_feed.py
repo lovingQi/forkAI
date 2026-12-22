@@ -1,4 +1,6 @@
 """在线 3D：订阅雷达和 IMU，按批发给 Traverse。"""
+import time
+
 from ..errors import MappingError
 from ..ingest.foxglove_client import FoxgloveClient
 from ..ingest.livox import to_sensor_message
@@ -9,6 +11,10 @@ _MAX_BATCH = 128
 _MAX_BATCH_BYTES = 8 * 1024 * 1024
 # 点云头时间是扫描起点，会比同时到达的 IMU 早约一个扫描周期。引擎要求全局时间不回退。
 _HOLD_NS = 200_000_000
+_FLUSH_INTERVAL_SEC = 0.1
+_STATS_INTERVAL_SEC = 0.5
+_MAX_QUEUE_MESSAGES = 1000
+_MAX_QUEUE_BYTES = 32 * 1024 * 1024
 
 
 def _stamp_ns(decoded: dict) -> int:
@@ -53,7 +59,12 @@ async def run_online_traverse(url: str, inputs: dict, client, scale: float, on_s
     imu_topic = inputs["imu"]["topic"]
     specs = ({"topic": lidar_topic, "kind": "lidar", "sensorId": inputs["lidar"].get("sensorId") or "lidar"},
              {"topic": imu_topic, "kind": "imu", "sensorId": inputs["imu"].get("sensorId") or "imu"})
-    fox = FoxgloveClient(url, max_message_bytes=16 * 1024 * 1024)
+    fox = FoxgloveClient(
+        url,
+        max_message_bytes=16 * 1024 * 1024,
+        max_queue_messages=_MAX_QUEUE_MESSAGES,
+        max_queue_bytes=_MAX_QUEUE_BYTES,
+    )
     await fox.connect(timeout=10)
     try:
         deadline_spins = 0
@@ -66,29 +77,57 @@ async def run_online_traverse(url: str, inputs: dict, client, scale: float, on_s
         if missing:
             raise MappingError("MAPPING_INPUT_INVALID", "缺少话题：" + "、".join(missing))
         await fox.subscribe([int(_channel_for(fox, spec)["id"]) for spec in specs])
-        pending = []
+        pending: list[dict] = []
         sequence = 0
         received = submitted = rejected = 0
         newest = 0
+        last_log_ns = 0
         last: dict[str, int] = {}
+        last_flush_at = time.monotonic()
+        last_stats_at = 0.0
+
+        def report_stats(force: bool = False) -> None:
+            nonlocal last_stats_at
+            now = time.monotonic()
+            if force or now - last_stats_at >= _STATS_INTERVAL_SEC:
+                last_stats_at = now
+                on_stats(received, submitted, rejected)
 
         async def submit(flush_all: bool) -> None:
-            nonlocal sequence, submitted
-            for chunk in _chunks(take_ready(pending, newest, flush_all=flush_all)):
+            nonlocal sequence, submitted, last_flush_at, last_log_ns
+            ready = take_ready(pending, newest, flush_all=flush_all)
+            if not ready:
+                if flush_all:
+                    last_flush_at = time.monotonic()
+                return
+            for item in ready:
+                # 引擎要求会话级 log_time_ns 单调不回退；publish_time_ns 仍保留原始传感器时间。
+                if item["log_time_ns"] < last_log_ns:
+                    item["log_time_ns"] = last_log_ns
+                else:
+                    last_log_ns = item["log_time_ns"]
+            for chunk in _chunks(ready):
                 sequence += 1
                 await client.add_batch(sequence, chunk)
                 submitted += len(chunk)
+            last_flush_at = time.monotonic()
 
         while not stopped():
             event = await fox.next_message(0.3)
             if stopped():
                 await submit(True)
+                report_stats(True)
                 return "stopped"
             if event is None:
+                if pending and time.monotonic() - last_flush_at >= _FLUSH_INTERVAL_SEC:
+                    await submit(False)
+                    report_stats()
                 continue
             if event.get("kind") == "closed":
                 await submit(True)
-                return "bridge_disconnected"
+                report_stats(True)
+                reason = event.get("reason")
+                return "input_queue_limit" if reason == "input_queue_limit" else "bridge_disconnected"
             if event.get("kind") != "data":
                 continue
             channel = fox.channels.get(event["channelId"])
@@ -102,7 +141,7 @@ async def run_online_traverse(url: str, inputs: dict, client, scale: float, on_s
             topic = spec["topic"]
             if stamp <= 0:
                 rejected += 1
-                on_stats(received, submitted, rejected)
+                report_stats()
                 continue
             if topic in last and stamp < last[topic]:
                 raise MappingError("MAPPING_INPUT_INVALID", f"{topic} 时间回退")
@@ -110,14 +149,21 @@ async def run_online_traverse(url: str, inputs: dict, client, scale: float, on_s
             message = to_sensor_message(decoded, stamp, spec["sensorId"], scale, spec["topic"])
             if message is None:
                 rejected += 1
-                on_stats(received, submitted, rejected)
+                report_stats()
                 continue
             received += 1
             newest = max(newest, stamp)
             pending.append(message)
-            await submit(False)
-            on_stats(received, submitted, rejected)
+            # 对齐 RoboSpace：按点云帧（10 Hz）、批大小上限或 100 ms 节拍批量提交，不逐条 IMU 发 RPC。
+            if (
+                spec["kind"] == "lidar"
+                or len(pending) >= _MAX_BATCH
+                or time.monotonic() - last_flush_at >= _FLUSH_INTERVAL_SEC
+            ):
+                await submit(False)
+            report_stats()
         await submit(True)
+        report_stats(True)
         return "stopped"
     finally:
         await fox.close()

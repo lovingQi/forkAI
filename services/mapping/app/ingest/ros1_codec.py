@@ -1,11 +1,21 @@
-"""标准 sensor_msgs/LaserScan 与 nav_msgs/Odometry 的 ROS1 编解码。
+"""标准 sensor_msgs/LaserScan、nav_msgs/Odometry、Imu、PointCloud2 的 ROS1 编解码。
 
-优先用 rosbags 的 ROS1 类型库反序列化；假 Bridge 用同一布局手写序列化，
-单元测试会拿 rosbags 反解核对。
+高频在线路径直接使用 struct 解码（零拷贝切片 PointCloud2 字节），避免逐条重建
+rosbags typestore；decode_with_rosbags 保留缓存后的 typestore 供单测核对和兜底。
 """
 import struct
 
 from ..errors import MappingError
+
+_ROS1_TYPESTORE = None
+
+
+def _get_ros1_typestore():
+    global _ROS1_TYPESTORE
+    if _ROS1_TYPESTORE is None:
+        from rosbags.typesys import Stores, get_typestore
+        _ROS1_TYPESTORE = get_typestore(Stores.ROS1_NOETIC)
+    return _ROS1_TYPESTORE
 
 
 def _need(buf: bytes, offset: int, size: int) -> None:
@@ -180,27 +190,68 @@ def decode_imu(payload: bytes) -> dict:
     }
 
 
+def decode_pointcloud2(payload: bytes) -> dict:
+    offset = 0
+    (seq, sec, nsec), offset = _unpack("<III", payload, offset)
+    frame, offset = _str(payload, offset)
+    (height, width, field_count), offset = _unpack("<III", payload, offset)
+    fields = []
+    for _ in range(field_count):
+        name, offset = _str(payload, offset)
+        (field_offset, datatype, count), offset = _unpack("<IBI", payload, offset)
+        fields.append({"name": name, "offset": field_offset, "datatype": datatype, "count": count})
+    (is_bigendian, point_step, row_step, data_len), offset = _unpack("<BIII", payload, offset)
+    _need(payload, offset, data_len)
+    raw = payload[offset:offset + data_len]
+    offset += data_len
+    (is_dense,), offset = _unpack("<B", payload, offset)
+    return {
+        "header": {"seq": seq, "stamp": {"sec": sec, "nsec": nsec}, "frame_id": frame},
+        "height": height,
+        "width": width,
+        "fields": fields,
+        "is_bigendian": bool(is_bigendian),
+        "point_step": point_step,
+        "row_step": row_step,
+        "data": raw,
+        "is_dense": bool(is_dense),
+    }
+
+
+def encode_pointcloud2(msg: dict) -> bytes:
+    parts = [struct.pack("<III", int(msg.get("seq") or 0), int(msg["sec"]), int(msg["nsec"]))]
+    _put_str(parts, msg["frame_id"])
+    fields = msg["fields"]
+    parts.append(struct.pack("<III", int(msg["height"]), int(msg["width"]), len(fields)))
+    for field in fields:
+        _put_str(parts, field["name"])
+        parts.append(struct.pack("<IBI", int(field["offset"]), int(field["datatype"]), int(field["count"])))
+    data = bytes(msg["data"])
+    parts.append(struct.pack(
+        "<BIII",
+        1 if msg.get("is_bigendian") else 0,
+        int(msg["point_step"]),
+        int(msg["row_step"]),
+        len(data),
+    ))
+    parts.append(data)
+    parts.append(struct.pack("<B", 1 if msg.get("is_dense", True) else 0))
+    return b"".join(parts)
+
+
 def decode(schema_name: str, payload: bytes) -> dict:
     name = schema_name.strip()
     if name in ("livox_ros_driver2/CustomMsg", "livox_ros_driver/CustomMsg"):
         return decode_livox_custom(payload)
     if name in ("sensor_msgs/Imu", "sensor_msgs/msg/Imu"):
-        try:
-            return decode_with_rosbags(name, payload)
-        except Exception:
-            return decode_imu(payload)
-    try:
-        return decode_with_rosbags(name, payload)
-    except MappingError as exc:
-        if "不支持" not in exc.message:
-            raise
-    except Exception:
-        pass
+        return decode_imu(payload)
+    if name in ("sensor_msgs/PointCloud2", "sensor_msgs/msg/PointCloud2"):
+        return decode_pointcloud2(payload)
     if name in ("sensor_msgs/LaserScan", "sensor_msgs/msg/LaserScan"):
         return decode_laser_scan(payload)
     if name in ("nav_msgs/Odometry", "nav_msgs/msg/Odometry"):
         return decode_odometry(payload)
-    raise MappingError("MAPPING_INPUT_INVALID", f"不支持的消息类型 {schema_name}")
+    return decode_with_rosbags(name, payload)
 
 
 def _nsec(stamp) -> int:
@@ -211,9 +262,7 @@ def _nsec(stamp) -> int:
 
 def decode_with_rosbags(schema_name: str, payload: bytes) -> dict:
     """用 rosbags 反序列化标准消息，再收成与手写解码相同的字典。"""
-    from rosbags.typesys import Stores, get_typestore
-
-    store = get_typestore(Stores.ROS1_NOETIC)
+    store = _get_ros1_typestore()
     typename = {
         "sensor_msgs/LaserScan": "sensor_msgs/msg/LaserScan",
         "sensor_msgs/msg/LaserScan": "sensor_msgs/msg/LaserScan",
