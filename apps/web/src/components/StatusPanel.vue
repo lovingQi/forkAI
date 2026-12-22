@@ -38,7 +38,9 @@
       <div class="kv-grid">
         <span>叉高 (mm)</span><b>{{ store.forkInfo.fork_height ?? '-' }}</b>
         <span>最高 (mm)</span><b>{{ store.forkInfo.fork_up ?? '-' }}</b>
-        <span>挡板</span><b>{{ store.forkInfo.flap ? '启用' : '关闭' }}</b>
+        <span>载货状态</span><b data-testid="status-fork-load" :class="{ accent: forkLoaded === true }">{{ forkLoadLabel }}</b>
+        <span>托盘挡板</span><b data-testid="status-fork-baffle" :class="{ accent: baffleTriggered }">{{ baffleLabel }}</b>
+        <span>挡板使能</span><b>{{ store.forkInfo.flap ? '启用' : '关闭' }}</b>
         <span>控制权</span><b>{{ store.forkInfo.ctrl_flag ? '有' : '无' }}</b>
       </div>
     </section>
@@ -64,6 +66,28 @@ import { stuckAlarmLabel } from '@/utils/truckState'
 
 const store = useRobotStore()
 const hasFork = computed(() => store.forkInfo && Object.keys(store.forkInfo).length > 0)
+const forkLoaded = computed<boolean | null>(() =>
+  typeof store.forkInfo?.loaded === 'boolean' ? store.forkInfo.loaded : null
+)
+const forkLoadLabel = computed(() => {
+  if (forkLoaded.value === true) return '满载'
+  if (forkLoaded.value === false) return '空载'
+  return '-'
+})
+const palletLeft = computed<boolean | null>(() =>
+  typeof store.forkInfo?.pallet_left === 'boolean' ? store.forkInfo.pallet_left : null
+)
+const palletRight = computed<boolean | null>(() =>
+  typeof store.forkInfo?.pallet_right === 'boolean' ? store.forkInfo.pallet_right : null
+)
+const baffleTriggered = computed(() => palletLeft.value === true || palletRight.value === true)
+const baffleLabel = computed(() => {
+  if (palletLeft.value === null && palletRight.value === null) return '-'
+  if (palletLeft.value && palletRight.value) return '左右触发'
+  if (palletLeft.value) return '仅左触发'
+  if (palletRight.value) return '仅右触发'
+  return '未触发'
+})
 const driverErr = computed(() => (store.driverStatus?.systemErrorCode ?? 0) !== 0)
 const driverErrorHex = computed(() =>
   store.driverStatus ? formatDriverErrorHex(store.driverStatus.systemErrorCode) : '0x0000'
@@ -107,6 +131,7 @@ const alarmText = computed(() => {
 }
 .kv-grid span { color: var(--hud-muted); }
 .kv-grid b { font-family: var(--hud-mono); font-weight: 600; color: var(--hud-text); }
+.kv-grid b.accent { color: var(--hud-accent); }
 .kv-grid b.bad { color: var(--hud-danger); }
 .kv-grid b.span-3 { grid-column: 2 / -1; word-break: break-word; }
 .io-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }

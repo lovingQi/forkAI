@@ -236,6 +236,11 @@ function forkInfo() {
     info.fork_cur_dis = state.fork_cur_dis
     info.fork_max_dis = state.fork_max_dis
   }
+  if (!state.omitLoadState) {
+    info.loaded = !!state.loaded
+    info.pallet_left = !!state.pallet_left
+    info.pallet_right = !!state.pallet_right
+  }
   return info
 }
 
@@ -335,6 +340,10 @@ const state = {
   fork_cur_dis: 0,
   fork_max_dis: 640,
   omitForkDis: false,
+  loaded: false,
+  pallet_left: false,
+  pallet_right: false,
+  omitLoadState: false,
   speed: 20 // 内部用；真车 /api/state 无 speed 字段（不下发）
 }
 
@@ -1363,6 +1372,10 @@ const server = http.createServer((req, res) => {
       if (p.omitForkDis !== undefined) state.omitForkDis = !!p.omitForkDis
       if (p.fork_cur_dis !== undefined) state.fork_cur_dis = Number(p.fork_cur_dis)
       if (p.fork_height !== undefined) state.fork_height = Number(p.fork_height)
+      if (p.loaded !== undefined) state.loaded = !!p.loaded
+      if (p.pallet_left !== undefined) state.pallet_left = !!p.pallet_left
+      if (p.pallet_right !== undefined) state.pallet_right = !!p.pallet_right
+      if (p.omitLoadState !== undefined) state.omitLoadState = !!p.omitLoadState
       if (p.clearFaults) {
         state.activeFaults = []
         state.taskError = null
@@ -1415,6 +1428,9 @@ const server = http.createServer((req, res) => {
         alarm: alarmOf(),
         truck_state: state.truck_state,
         charing: state.charing,
+        loaded: state.omitLoadState ? undefined : !!state.loaded,
+        pallet_left: state.omitLoadState ? undefined : !!state.pallet_left,
+        pallet_right: state.omitLoadState ? undefined : !!state.pallet_right,
         driver_status: state.omitDriverStatus ? undefined : { ...state.driverStatus },
         faults: state.omitFaults
           ? undefined

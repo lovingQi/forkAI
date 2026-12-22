@@ -12,6 +12,7 @@
  (h) auto_drive / wait 路线体与车端源码读取的键一致
  (i) truck_state 透传（HTTP /api/state 与 WS /ws/low）、estop 优先级与老车端缺省降级
  (j) faults 透传、get_pallet 失败归因（修复假成功 + 历史落盘 + 不自动播报 TTS）、故障字典与语音问询
+ (k) fork_info 载货状态（loaded / pallet_left / pallet_right）HTTP/WS 透传与老车端缺省降级
 
 用法（services/core 目录下）：.venv/bin/python scripts/protocol_conformance.py
 """
@@ -519,6 +520,51 @@ async def main() -> int:
         finally:
             await c.post(f"{BASE}/api/flow-engine/ack-failure", headers=h)
             await c.post(f"{MOCK}/api/debug/state", json={"clearFaults": True, "alarm": "normal", "truck_state": "none"})
+
+        # ---- (k) fork_info 载货与托盘挡板状态（HTTP /api/state + WS /ws/low）与老车端缺省 ----
+        try:
+            await c.post(
+                f"{MOCK}/api/debug/state",
+                json={"loaded": True, "pallet_left": True, "pallet_right": True, "omitLoadState": False},
+            )
+            st_loaded = (await c.get(f"{BASE}/api/state", headers=h)).json()
+            fi_loaded = st_loaded.get("fork_info") or {}
+            http_loaded_ok = (
+                fi_loaded.get("loaded") is True
+                and fi_loaded.get("pallet_left") is True
+                and fi_loaded.get("pallet_right") is True
+            )
+            ws_loaded_ok = False
+            async with websockets.connect("ws://127.0.0.1:19000/ws/low") as ws:
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    frame = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+                    ffi = frame.get("fork_info") or {}
+                    if (
+                        ffi.get("loaded") is True
+                        and ffi.get("pallet_left") is True
+                        and ffi.get("pallet_right") is True
+                    ):
+                        ws_loaded_ok = True
+                        break
+            await c.post(f"{MOCK}/api/debug/state", json={"omitLoadState": True})
+            st_legacy_load = (await c.get(f"{BASE}/api/state", headers=h)).json()
+            fi_legacy = st_legacy_load.get("fork_info") or {}
+            legacy_load_ok = (
+                "loaded" not in fi_legacy
+                and "pallet_left" not in fi_legacy
+                and "pallet_right" not in fi_legacy
+            )
+            check(
+                "k. fork_info 载货/挡板状态 HTTP+WS 透传与老车端缺省",
+                http_loaded_ok and ws_loaded_ok and legacy_load_ok,
+                f"http={fi_loaded} ws={ws_loaded_ok} legacy_omit={legacy_load_ok}",
+            )
+        finally:
+            await c.post(
+                f"{MOCK}/api/debug/state",
+                json={"loaded": False, "pallet_left": False, "pallet_right": False, "omitLoadState": False},
+            )
 
     fails = [n for n, ok in RESULTS if not ok]
     print(f"[PROTO] ===== 汇总: {len(RESULTS) - len(fails)}/{len(RESULTS)} PASS"

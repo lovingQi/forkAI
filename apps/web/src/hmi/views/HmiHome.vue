@@ -9,6 +9,15 @@
           </span>
           <div class="head-tags">
             <span v-if="isOnline && !avoidEnabled" class="sensor-chip warn">避障关</span>
+            <span
+              v-if="isOnline && forkLoaded !== null"
+              data-testid="hmi-home-load"
+              class="sensor-chip"
+              :class="forkLoaded ? 'loaded' : 'empty'"
+            >
+              <HmiIcon name="pallet" :size="14" />
+              <span>{{ forkLoaded ? '满载' : '空载' }}</span>
+            </span>
             <span class="model-tag hmi-num">{{ modelLabel }}</span>
           </div>
         </div>
@@ -76,7 +85,10 @@
               <strong>{{ forkHeightNum }}</strong>
               <span class="unit">mm</span>
             </div>
-            <span class="range-hint hmi-num">{{ forkMin }}–{{ forkMax }} mm</span>
+            <span v-if="isOnline && forkBaffleTag" data-testid="hmi-home-baffle" class="range-hint tone-accent">
+              {{ forkBaffleTag }}
+            </span>
+            <span v-else class="range-hint hmi-num">{{ forkMin }}–{{ forkMax }} mm</span>
           </div>
           <HmiForkGauge :height="forkHeightRaw" :min="forkMin" :max="forkMax" mode="compact" />
         </div>
@@ -361,6 +373,17 @@ const forkHeightRaw = computed(() => {
   return h == null ? null : Math.round(Number(h))
 })
 const forkHeightNum = computed(() => (forkHeightRaw.value == null ? '-' : String(forkHeightRaw.value)))
+const forkLoaded = computed<boolean | null>(() =>
+  typeof robot.forkInfo?.loaded === 'boolean' ? robot.forkInfo.loaded : null
+)
+const forkBaffleTag = computed(() => {
+  const left = robot.forkInfo?.pallet_left === true
+  const right = robot.forkInfo?.pallet_right === true
+  if (left && right) return '双挡板触发'
+  if (left) return '左挡板触发'
+  if (right) return '右挡板触发'
+  return ''
+})
 
 function go(path: string) {
   router.push(path)
@@ -483,11 +506,24 @@ async function goStandby() {
   font-weight: 700;
   display: inline-flex;
   align-items: center;
+  gap: 5px;
 }
 
 .sensor-chip.warn {
   background: var(--hmi-warn-soft);
   color: var(--hmi-warn);
+}
+
+.sensor-chip.loaded {
+  background: var(--hmi-accent-soft);
+  border: 1px solid var(--hmi-accent-border);
+  color: var(--hmi-accent);
+}
+
+.sensor-chip.empty {
+  background: var(--hmi-surface-1);
+  border: 1px solid var(--hmi-line);
+  color: var(--hmi-muted);
 }
 
 .state-chip {
@@ -617,6 +653,12 @@ async function goStandby() {
   font-size: 12px;
   font-weight: 600;
   color: var(--hmi-muted);
+  white-space: nowrap;
+}
+
+.range-hint.tone-accent {
+  color: var(--hmi-accent);
+  font-weight: 700;
 }
 
 .metric.alerted {
@@ -675,6 +717,11 @@ async function goStandby() {
 .mini-badge.ok {
   background: var(--hmi-ok-soft);
   color: var(--hmi-ok);
+}
+
+.mini-badge.accent {
+  background: var(--hmi-accent-soft);
+  color: var(--hmi-accent);
 }
 
 .metric-val {

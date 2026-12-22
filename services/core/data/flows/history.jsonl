@@ -97,3 +97,9 @@
 {"flowId": "6318d9bbd926", "flowName": "屏上演示29411", "source": "hmi", "startedTs": 1797836029661, "endedTs": 1797836032650, "status": "cancelled", "failedNodeId": null}
 {"flowId": "hmi-adhoc", "flowName": "前往p1", "source": "hmi", "startedTs": 1797836035394, "endedTs": 1797836037040, "status": "cancelled", "failedNodeId": null}
 {"flowId": "eb9454ce75e7", "flowName": "trace在线检查", "source": "backend", "startedTs": 1797836376685, "endedTs": 1797836378244, "status": "succeeded", "failedNodeId": null}
+{"flowId": "b74d49a5fed7", "flowName": "proto_c", "source": "backend", "startedTs": 1797917950510, "endedTs": 1797917950014, "status": "succeeded", "failedNodeId": null}
+{"flowId": "b3843fad1277", "flowName": "proto_d", "source": "backend", "startedTs": 1797917950045, "endedTs": 1797917953070, "status": "succeeded", "failedNodeId": null}
+{"flowId": "route:d97fdc04", "flowName": "前往 p1", "source": "backend", "startedTs": 1797917953143, "endedTs": 1797917954221, "status": "cancelled", "failedNodeId": null}
+{"flowId": "eb079d8d888f", "flowName": "proto_j_pallet_fail", "source": "backend", "startedTs": 1797917955696, "endedTs": 1797917957713, "status": "failed", "failedNodeId": "n1", "failure": {"code": "ERROR1016", "title": "相机无法识别到栈板", "category": "栈板取放", "severity": "error", "detail": "相机无法识别到栈板", "suggestion": "确认栈板在相机视野内、偏角小于 20°、无杂物遮挡，且栈板宽度配置正确后重试", "source": "task", "ts": "2026-12-22 13:39:17", "flowId": "eb079d8d888f", "flowName": "proto_j_pallet_fail", "nodeId": "n1", "nodeLabel": "栈板识别取货", "occurredAt": 1797917957713}}
+{"flowId": "route:b2b95260", "flowName": "原地旋转 90°", "source": "backend", "startedTs": 1797918043699, "endedTs": 1797918043901, "status": "succeeded", "failedNodeId": null}
+{"flowId": "voice_get_pallet_1797918045821", "flowName": "栈板识别取货（观察高度100毫米，取货高度100毫米），完成后抬升货叉到180毫米并缩回货叉", "source": "voice", "startedTs": 1797918045821, "endedTs": 1797918048342, "status": "cancelled", "failedNodeId": null}
