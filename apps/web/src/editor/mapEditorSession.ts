@@ -844,52 +844,75 @@ function area(object: Sem) {
 function estimateDominantWallYaw(points: Pt[], resMm: number): number | null {
   const n = points.length
   if (n < 20) return null
-  const maxSample = 16000
-  let sample: Pt[]
-  if (n > maxSample) {
-    const stride = Math.ceil(n / maxSample)
-    sample = []
-    for (let i = 0; i < n; i += stride) sample.push(points[i])
-  } else {
-    sample = points
-  }
 
   const res = Math.max(10, Number(resMm) || 50)
-  const dMin = Math.max(100, res * 2)
-  const dMax = Math.max(350, res * 7)
+  // 150mm 空间体素去重（保留原始精确坐标），统一稠密 2D 图与稀疏 3D 图的墙面点密度
+  const voxSize = Math.max(150, res * 3)
+  const vox = new Map<string, Pt>()
+  for (let i = 0; i < n; i += 1) {
+    const p = points[i]
+    const vk = `${Math.floor(p.x / voxSize)}:${Math.floor(p.y / voxSize)}`
+    if (!vox.has(vk)) vox.set(vk, p)
+  }
+  let sample = Array.from(vox.values())
+  const maxSample = 8000
+  if (sample.length > maxSample) {
+    const stride = Math.ceil(sample.length / maxSample)
+    const strided: Pt[] = []
+    for (let i = 0; i < sample.length; i += stride) strided.push(sample[i])
+    sample = strided
+  }
+
+  // 墙面尺度基线 [400mm, 1500mm]：跨越 50mm 格点阶梯量化与稀疏 3D 墙体断档
+  const dMin = Math.max(400, res * 8)
+  const dMax = Math.max(1500, dMin * 3.5)
   const dMin2 = dMin * dMin
   const dMax2 = dMax * dMax
-  const cell = Math.max(250, Math.min(600, Math.round(res * 6)))
+  const cell = dMax
 
-  const buckets = new Map<string, Pt[]>()
-  const bucketCoords: Array<[number, number, Pt[]]> = []
+  const rawBuckets = new Map<string, Pt[]>()
+  const rawCoords: Array<[number, number, string]> = []
   for (let i = 0; i < sample.length; i += 1) {
     const p = sample[i]
     const bx = Math.floor(p.x / cell)
     const by = Math.floor(p.y / cell)
     const bk = `${bx}:${by}`
-    let arr = buckets.get(bk)
+    let arr = rawBuckets.get(bk)
     if (!arr) {
       arr = []
-      buckets.set(bk, arr)
-      bucketCoords.push([bx, by, arr])
+      rawBuckets.set(bk, arr)
+      rawCoords.push([bx, by, bk])
     }
-    if (arr.length < 12) arr.push(p)
+    arr.push(p)
+  }
+
+  const capped = new Map<string, Pt[]>()
+  for (const [bk, arr] of rawBuckets.entries()) {
+    if (arr.length <= 24) {
+      capped.set(bk, arr)
+    } else {
+      const step = Math.ceil(arr.length / 24)
+      const sub: Pt[] = []
+      for (let i = 0; i < arr.length; i += step) sub.push(arr[i])
+      capped.set(bk, sub)
+    }
   }
 
   const bins = 180 // 0.5°/bin over [0°, 90°)
   const halfPi = Math.PI / 2
-  const hist = new Int32Array(bins)
+  const hist = new Float64Array(bins)
   const cos4 = new Float64Array(bins)
   const sin4 = new Float64Array(bins)
+  let totalWeight = 0
   let totalVotes = 0
 
-  for (let bi = 0; bi < bucketCoords.length; bi += 1) {
-    const [bx, by, bpts] = bucketCoords[bi]
+  for (let bi = 0; bi < rawCoords.length; bi += 1) {
+    const [bx, by, bk] = rawCoords[bi]
+    const bpts = capped.get(bk)!
     const neighbors: Pt[] = []
     for (let dxc = -1; dxc <= 1; dxc += 1) {
       for (let dyc = -1; dyc <= 1; dyc += 1) {
-        const nb = buckets.get(`${bx + dxc}:${by + dyc}`)
+        const nb = capped.get(`${bx + dxc}:${by + dyc}`)
         if (nb) {
           for (let k = 0; k < nb.length; k += 1) neighbors.push(nb[k])
         }
@@ -903,18 +926,20 @@ function estimateDominantWallYaw(points: Pt[], resMm: number): number | null {
         const dy = p2.y - p1.y
         const d2 = dx * dx + dy * dy
         if (d2 < dMin2 || d2 > dMax2) continue
+        const w = Math.sqrt(d2)
         const theta = Math.atan2(dy, dx)
         const modTheta = ((theta % halfPi) + halfPi) % halfPi
         const bin = Math.floor((modTheta / halfPi) * bins) % bins
-        hist[bin] += 1
-        cos4[bin] += Math.cos(4 * theta)
-        sin4[bin] += Math.sin(4 * theta)
+        hist[bin] += w
+        cos4[bin] += w * Math.cos(4 * theta)
+        sin4[bin] += w * Math.sin(4 * theta)
+        totalWeight += w
         totalVotes += 1
       }
     }
   }
 
-  if (totalVotes < 40) return null
+  if (totalVotes < 40 || totalWeight <= 0) return null
 
   let bestBin = 0
   let bestSmooth = -1
@@ -931,17 +956,19 @@ function estimateDominantWallYaw(points: Pt[], resMm: number): number | null {
     }
   }
 
-  let nearVotes = 0
+  let nearWeight = 0
+  for (let offset = -10; offset <= 10; offset += 1) {
+    nearWeight += hist[(bestBin + offset + bins) % bins]
+  }
   let sumC4 = 0
   let sumS4 = 0
-  for (let offset = -10; offset <= 10; offset += 1) {
+  for (let offset = -6; offset <= 6; offset += 1) {
     const idx = (bestBin + offset + bins) % bins
-    nearVotes += hist[idx]
     sumC4 += cos4[idx]
     sumS4 += sin4[idx]
   }
 
-  if (nearVotes / totalVotes < 0.25 || (Math.abs(sumC4) < 1e-9 && Math.abs(sumS4) < 1e-9)) {
+  if (nearWeight / totalWeight < 0.20 || (Math.abs(sumC4) < 1e-9 && Math.abs(sumS4) < 1e-9)) {
     return null
   }
 
@@ -969,7 +996,7 @@ function estimateDominantWallYaw(points: Pt[], resMm: number): number | null {
 
   while (yaw <= -halfPi) yaw += Math.PI
   while (yaw > halfPi) yaw -= Math.PI
-  if (Math.abs(yaw) < (0.2 * Math.PI) / 180) return 0
+  if (Math.abs(yaw) < (0.6 * Math.PI) / 180) return 0
   return yaw
 }
 

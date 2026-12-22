@@ -815,6 +815,38 @@ def test_first_quadrant_auto_align() -> None:
         str(tf_again),
     )
 
+    # 校验 50mm 格点量化后的稀疏 11° 倾斜墙体 + 远距孤立飞点（复现真实 1146 点 3D 图场景）
+    a11 = math.radians(11.0)
+    c11, s11 = math.cos(a11), math.sin(a11)
+    qpts: list[tuple[int, int]] = []
+    for t in range(0, 20001, 200):
+        for lx, ly in ((t, 0), (t, 14000)):
+            qpts.append((round((lx * c11 - ly * s11) / 50) * 50, round((lx * s11 + ly * c11) / 50) * 50))
+    for t in range(0, 14001, 200):
+        for lx, ly in ((0, t), (20000, t)):
+            qpts.append((round((lx * c11 - ly * s11) / 50) * 50, round((lx * s11 + ly * c11) / 50) * 50))
+    qpts.append((-20000, 12000))  # 远距孤立飞点
+    qcols: dict[int, list[int]] = {}
+    for x, y in qpts:
+        qcols.setdefault(x, []).append(y)
+    qobs = [[x, *sorted(set(ys))] for x, ys in sorted(qcols.items())]
+    qumcl = {
+        "Header": "umcl-map3", "MapRes": 50,
+        "MinPose": f"{min(p[0] for p in qpts)} {min(p[1] for p in qpts)}",
+        "MaxPose": f"{max(p[0] for p in qpts)} {max(p[1] for p in qpts)}",
+        "NumPoints": sum(len(c) - 1 for c in qobs),
+        "ObsPoints": qobs,
+    }
+    aligned_q, tf_q = align_umcl_to_first_quadrant(qumcl)
+    aligned_q2, tf_q2 = align_umcl_to_first_quadrant(aligned_q)
+    check(
+        "50mm 格点量化稀疏 11° 墙体加孤立飞点精准回正且幂等",
+        abs(math.degrees(tf_q["yawRad"]) + 11.0) < 0.6
+        and aligned_q["MinPose"] == "1000 1000"
+        and abs(tf_q2["yawRad"]) < 1e-6,
+        f"yaw1={math.degrees(tf_q['yawRad']):.2f} yaw2={math.degrees(tf_q2['yawRad']):.2f}",
+    )
+
 
 def main() -> int:
     test_time()

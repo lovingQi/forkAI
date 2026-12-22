@@ -296,7 +296,7 @@ def _estimate_long_side_yaw(points: list[tuple[float, float]]) -> float:
 
 
 def _estimate_dominant_wall_yaw(points: list[tuple[float, float]], res_mm: float) -> float | None:
-    """用局部墙面邻域方向投票（mod 90°）估计主方向，抗远距离群飞点干扰。
+    """用墙面尺度（0.4m~1.5m）邻域方向加权投票（mod 90°）估计主方向，抗远距飞点与 50mm 格点阶梯量化干扰。
 
     返回将主墙面摆正且主体长边沿 X 轴的旋转角（弧度，∈ (-π/2, π/2]）；
     若有效局部墙面投票不足或峰值不显著，返回 None 由调用方回退到凸包长边法。
@@ -304,41 +304,52 @@ def _estimate_dominant_wall_yaw(points: list[tuple[float, float]], res_mm: float
     n = len(points)
     if n < 20:
         return None
-    max_sample = 16_000
-    if n > max_sample:
-        stride = math.ceil(n / max_sample)
-        sample = points[::stride]
-    else:
-        sample = points
 
     res = max(10.0, float(res_mm))
-    d_min = max(100.0, res * 2.0)
-    d_max = max(350.0, res * 7.0)
+    # 150mm 空间体素去重（保留原始精确坐标，不引入二次量化），统一稠密 2D 图与稀疏 3D 图的墙面点密度
+    vox_size = max(150.0, res * 3.0)
+    vox: dict[tuple[int, int], tuple[float, float]] = {}
+    for x, y in points:
+        vk = (math.floor(x / vox_size), math.floor(y / vox_size))
+        if vk not in vox:
+            vox[vk] = (x, y)
+    sample = list(vox.values())
+    max_sample = 8_000
+    if len(sample) > max_sample:
+        stride = math.ceil(len(sample) / max_sample)
+        sample = sample[::stride]
+
+    # 墙面尺度基线 [400mm, 1500mm]：足够跨越 50mm 栅格阶梯量化与稀疏 3D 墙体断档
+    d_min = max(400.0, res * 8.0)
+    d_max = max(1500.0, d_min * 3.5)
     d_min2 = d_min * d_min
     d_max2 = d_max * d_max
-    cell = max(250.0, min(600.0, round(res * 6.0)))
+    cell = d_max
 
     buckets: dict[tuple[int, int], list[tuple[float, float]]] = {}
-    for x, y in sample:
-        key = (math.floor(x / cell), math.floor(y / cell))
-        bucket = buckets.get(key)
-        if bucket is None:
-            buckets[key] = [(x, y)]
-        elif len(bucket) < 12:
-            bucket.append((x, y))
+    for pt in sample:
+        key = (math.floor(pt[0] / cell), math.floor(pt[1] / cell))
+        buckets.setdefault(key, []).append(pt)
+
+    # 每个 1.5m 格内均匀限流至 24 点，兼顾全覆盖与 O(N) 性能
+    capped: dict[tuple[int, int], list[tuple[float, float]]] = {
+        k: (arr if len(arr) <= 24 else arr[::math.ceil(len(arr) / 24)])
+        for k, arr in buckets.items()
+    }
 
     bins = 180  # 0.5°/bin over [0°, 90°)
     half_pi = math.pi / 2.0
-    hist = [0] * bins
+    hist = [0.0] * bins
     cos4 = [0.0] * bins
     sin4 = [0.0] * bins
+    total_weight = 0.0
     total_votes = 0
 
-    for (bx, by), bpts in buckets.items():
+    for (bx, by), bpts in capped.items():
         neighbors: list[tuple[float, float]] = []
         for dx_c in (-1, 0, 1):
             for dy_c in (-1, 0, 1):
-                nb = buckets.get((bx + dx_c, by + dy_c))
+                nb = capped.get((bx + dx_c, by + dy_c))
                 if nb:
                     neighbors.extend(nb)
         for x1, y1 in bpts:
@@ -348,42 +359,39 @@ def _estimate_dominant_wall_yaw(points: list[tuple[float, float]], res_mm: float
                 d2 = dx * dx + dy * dy
                 if d2 < d_min2 or d2 > d_max2:
                     continue
+                w = math.sqrt(d2)
                 theta = math.atan2(dy, dx)
                 mod_theta = theta % half_pi
                 b = int((mod_theta / half_pi) * bins) % bins
-                hist[b] += 1
-                cos4[b] += math.cos(4.0 * theta)
-                sin4[b] += math.sin(4.0 * theta)
+                hist[b] += w
+                cos4[b] += w * math.cos(4.0 * theta)
+                sin4[b] += w * math.sin(4.0 * theta)
+                total_weight += w
                 total_votes += 1
 
-    if total_votes < 40:
+    if total_votes < 40 or total_weight <= 0.0:
         return None
 
     # 5-bin circular triangular smoothing (±1°)
     best_bin = 0
-    best_smooth = -1
+    best_smooth = -1.0
     for i in range(bins):
         s = (
             hist[(i - 2) % bins]
-            + 2 * hist[(i - 1) % bins]
-            + 3 * hist[i]
-            + 2 * hist[(i + 1) % bins]
+            + 2.0 * hist[(i - 1) % bins]
+            + 3.0 * hist[i]
+            + 2.0 * hist[(i + 1) % bins]
             + hist[(i + 2) % bins]
         )
         if s > best_smooth:
             best_smooth = s
             best_bin = i
 
-    near_votes = 0
-    sum_c4 = 0.0
-    sum_s4 = 0.0
-    for offset in range(-10, 11):  # ±5°
-        idx = (best_bin + offset) % bins
-        near_votes += hist[idx]
-        sum_c4 += cos4[idx]
-        sum_s4 += sin4[idx]
+    near_weight = sum(hist[(best_bin + offset) % bins] for offset in range(-10, 11))  # ±5° 显著性检查
+    sum_c4 = sum(cos4[(best_bin + offset) % bins] for offset in range(-6, 7))  # ±3° 核心精估计
+    sum_s4 = sum(sin4[(best_bin + offset) % bins] for offset in range(-6, 7))
 
-    if near_votes / total_votes < 0.25 or (abs(sum_c4) < 1e-9 and abs(sum_s4) < 1e-9):
+    if near_weight / total_weight < 0.20 or (abs(sum_c4) < 1e-9 and abs(sum_s4) < 1e-9):
         return None
 
     wall_rad = (math.atan2(sum_s4, sum_c4) / 4.0) % half_pi
@@ -406,7 +414,7 @@ def _estimate_dominant_wall_yaw(points: list[tuple[float, float]], res_mm: float
         yaw += math.pi
     while yaw > half_pi:
         yaw -= math.pi
-    if abs(yaw) < math.radians(0.2):
+    if abs(yaw) < math.radians(0.6):
         return 0.0
     return yaw
 
