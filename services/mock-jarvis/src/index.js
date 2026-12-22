@@ -336,6 +336,9 @@ const state = {
   // pose[2] 为度（对齐真车 /api/state pose.th）
   pose: [-11696, -624, 90],
   vel: [0, 0, 0],
+  steer_angle: 0, // 舵轮实时转向角（度，左正右负，对齐真车 jodom_flt.wheel_angle）
+  wheel_speed: 0, // 舵轮线速度（mm/s，对齐真车 jodom_flt.wheel_speed * 1000）
+  omitSteer: false,
   fork_height: 120,
   fork_cur_dis: 0,
   fork_max_dis: 640,
@@ -412,12 +415,14 @@ function clearMoveTimer() {
   }
   pathPointsForHigh = []
   state.vel = [0, 0, 0]
+  state.wheel_speed = 0
 }
 
 /** 停掉点动积分（不改 pose；新 route / stop 时用） */
 function stopDriveMotion() {
   clearDriveTimer()
   state.vel = [0, 0, 0]
+  state.wheel_speed = 0
 }
 
 function startDriveLoopIfNeeded() {
@@ -1057,7 +1062,7 @@ function laserData() {
 }
 
 function highPayload() {
-  return {
+  const payload = {
     type: 'high',
     vel: state.vel.join(','),
     pose: state.pose.join(','),
@@ -1067,16 +1072,26 @@ function highPayload() {
     // 与 CanvasView 一致：毫米口径（非米）
     robot_size: { width: 900, length: 2200, length_front: 1200, length_rear: 1000 }
   }
+  if (!state.omitSteer) {
+    payload.steer_angle = Number(state.steer_angle.toFixed(2))
+    payload.wheel_speed = Number(state.wheel_speed.toFixed(1))
+  }
+  return payload
 }
 
 // GET /api/state 返回合并视图（executor 查询与前端 loadInitial 都用它）
 function statePayload() {
-  return {
+  const payload = {
     ...lowPayload(),
     pose: state.pose.join(','),
     vel: state.vel.join(','),
     laser_data: laserData()
   }
+  if (!state.omitSteer) {
+    payload.steer_angle = Number(state.steer_angle.toFixed(2))
+    payload.wheel_speed = Number(state.wheel_speed.toFixed(1))
+  }
+  return payload
 }
 
 // ---- control 指令处理（真车控制端点统一响应 {"succeed":true}）----
@@ -1094,6 +1109,8 @@ function handleControl(action, payload) {
       const vx = trans // mm/s
       const omega = (rot / 50) * DRIVE_ANG_AT_ROT50 // rad/s
       state.vel = [vx, 0, omega]
+      state.wheel_speed = vx
+      state.steer_angle = Math.max(-90, Math.min(90, (rot / 50) * 45))
       if (Math.abs(vx) < 1e-6 && Math.abs(omega) < 1e-6) {
         clearDriveTimer()
       } else {
@@ -1350,11 +1367,15 @@ const server = http.createServer((req, res) => {
         /* ignore */
       }
       if (p.battery !== undefined) state.battery = Number(p.battery)
+      if (p.score !== undefined) state.score = Number(p.score)
       if (p.mode !== undefined) state.mode = String(p.mode)
       if (p.substatus !== undefined) state.substatus = String(p.substatus)
       if (Array.isArray(p.vel) && p.vel.length >= 3) {
         state.vel = [Number(p.vel[0]) || 0, Number(p.vel[1]) || 0, Number(p.vel[2]) || 0]
       }
+      if (p.steer_angle !== undefined) state.steer_angle = Number(p.steer_angle) || 0
+      if (p.wheel_speed !== undefined) state.wheel_speed = Number(p.wheel_speed) || 0
+      if (p.omitSteer !== undefined) state.omitSteer = !!p.omitSteer
       if (p.alarm !== undefined) {
         state.alarm = String(p.alarm)
         if (state.alarm === 'normal' && p.truck_state === undefined) {
@@ -1425,6 +1446,9 @@ const server = http.createServer((req, res) => {
       sendJson(res, 200, {
         succeed: true,
         battery: state.battery,
+        score: state.score,
+        steer_angle: state.omitSteer ? undefined : Number(state.steer_angle.toFixed(2)),
+        wheel_speed: state.omitSteer ? undefined : Number(state.wheel_speed.toFixed(1)),
         alarm: alarmOf(),
         truck_state: state.truck_state,
         charing: state.charing,

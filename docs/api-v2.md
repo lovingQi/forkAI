@@ -67,7 +67,7 @@
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| POST | /api/debug/state | `{battery?,alarm?,truck_state?,omitTruckState?,charing?,active_faults?,task_error?,omitFaults?,clearFaults?}` 直改内存状态（低电量/四向避障/故障码/急停等联调用，非生产端点） |
+| POST | /api/debug/state | `{battery?,score?,vel?,steer_angle?,wheel_speed?,omitSteer?,alarm?,truck_state?,omitTruckState?,charing?,active_faults?,task_error?,omitFaults?,clearFaults?}` 直改内存状态（低电量/定位分/车速舵轮/四向避障/故障码/急停等联调用，非生产端点） |
 
 ## 2. WebSocket
 
@@ -105,7 +105,7 @@
 
 ### 2.3 /ws/high、/ws/low
 
-透传代理 jarvis `ws://{jarvis}/ws/high|low`：仅把下行数据转发给客户端；任一侧关闭则两侧关闭。
+透传代理 jarvis `ws://{jarvis}/ws/high|low`：仅把下行数据转发给客户端；任一侧关闭则两侧关闭。对于叉车车型（`robot_type` 含 `flt`），`/ws/high` 与 `GET /api/state` 额外透出只读舵轮遥测 `steer_angle`（单位 `°`，左正右负，源自 `jodom_flt.wheel_angle`）与 `wheel_speed`（单位 `mm/s`，源自 `jodom_flt.wheel_speed * 1000`）；未收到 `jodom_flt` 或老车端缺省时省略两字段。
 
 ## 3. FlowJSON Schema
 

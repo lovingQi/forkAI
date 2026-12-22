@@ -13,6 +13,7 @@
  (i) truck_state 透传（HTTP /api/state 与 WS /ws/low）、estop 优先级与老车端缺省降级
  (j) faults 透传、get_pallet 失败归因（修复假成功 + 历史落盘 + 不自动播报 TTS）、故障字典与语音问询
  (k) fork_info 载货状态（loaded / pallet_left / pallet_right）HTTP/WS 透传与老车端缺省降级
+ (l) steer_angle / wheel_speed（舵轮实时转向角与轮速）HTTP /api/state + WS /ws/high 透传与老车端缺省降级
 
 用法（services/core 目录下）：.venv/bin/python scripts/protocol_conformance.py
 """
@@ -564,6 +565,46 @@ async def main() -> int:
             await c.post(
                 f"{MOCK}/api/debug/state",
                 json={"loaded": False, "pallet_left": False, "pallet_right": False, "omitLoadState": False},
+            )
+
+        # ---- (l) steer_angle / wheel_speed（舵轮转向角与轮速，左正右负）HTTP+WS 透传与老车端缺省 ----
+        try:
+            await c.post(
+                f"{MOCK}/api/debug/state",
+                json={"vel": [650, 0, 0.25], "steer_angle": 24.5, "wheel_speed": 650.0, "omitSteer": False},
+            )
+            st_steer = (await c.get(f"{BASE}/api/state", headers=h)).json()
+            http_steer_ok = (
+                abs(float(st_steer.get("steer_angle", -999)) - 24.5) < 0.05
+                and abs(float(st_steer.get("wheel_speed", -999)) - 650.0) < 0.5
+            )
+            ws_steer_ok = False
+            async with websockets.connect("ws://127.0.0.1:19000/ws/high?laser=0") as ws:
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    frame = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+                    if (
+                        isinstance(frame.get("steer_angle"), (int, float))
+                        and abs(float(frame["steer_angle"]) - 24.5) < 0.05
+                        and isinstance(frame.get("wheel_speed"), (int, float))
+                        and abs(float(frame["wheel_speed"]) - 650.0) < 0.5
+                    ):
+                        ws_steer_ok = True
+                        break
+            await c.post(f"{MOCK}/api/debug/state", json={"omitSteer": True})
+            st_legacy_steer = (await c.get(f"{BASE}/api/state", headers=h)).json()
+            legacy_steer_ok = (
+                "steer_angle" not in st_legacy_steer and "wheel_speed" not in st_legacy_steer
+            )
+            check(
+                "l. steer_angle/wheel_speed HTTP+WS 透传与老车端缺省",
+                http_steer_ok and ws_steer_ok and legacy_steer_ok,
+                f"http=({st_steer.get('steer_angle')},{st_steer.get('wheel_speed')}) ws={ws_steer_ok} legacy_omit={legacy_steer_ok}",
+            )
+        finally:
+            await c.post(
+                f"{MOCK}/api/debug/state",
+                json={"vel": [0, 0, 0], "steer_angle": 0, "wheel_speed": 0, "omitSteer": False},
             )
 
     fails = [n for n, ok in RESULTS if not ok]

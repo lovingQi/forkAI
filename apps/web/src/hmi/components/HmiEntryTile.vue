@@ -21,6 +21,7 @@
     </span>
 
     <div class="tile-body">
+      <span v-if="meta" class="tile-meta hmi-num">{{ meta }}</span>
       <span class="body-rule" aria-hidden="true"></span>
       <span class="tile-label">{{ label }}</span>
       <span v-if="subtitle" class="tile-sub" aria-hidden="true">{{ subtitle }}</span>
@@ -35,6 +36,7 @@ import HmiIcon, { type HmiIconName } from '@/hmi/components/HmiIcon.vue'
 const props = defineProps<{
   label: string
   subtitle?: string
+  meta?: string
   icon?: HmiIconName
   mark?: string
   to?: string
@@ -152,6 +154,28 @@ function go() {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.tile-meta {
+  align-self: flex-start;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--hmi-surface-1);
+  border: 1px solid var(--hmi-line);
+  color: var(--hmi-text-2);
+  font-size: 14px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.tile.featured .tile-meta {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.26);
+  color: #f8fafc;
 }
 
 .body-rule {

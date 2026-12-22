@@ -60,6 +60,7 @@ export const useRobotStore = defineStore('robot', {
     mode: '',
     status: '',
     mapName: '',
+    localizationMode: '' as '' | '2d' | '3d',
     mapVersion: 0,
     mapListVersion: 0,
     score: 0,
@@ -78,6 +79,8 @@ export const useRobotStore = defineStore('robot', {
     forkInfo: {} as Record<string, any>,
     io: { input: [] as number[], output: [] as number[], virtual: [] as number[] },
     vel: [0, 0, 0] as [number, number, number],
+    steerAngle: null as number | null,
+    wheelSpeed: null as number | null,
     pose: [0, 0, 0] as [number, number, number],
     laserGroups: [] as LaserGroup[],
     pathPoints: [] as Point[],
@@ -95,6 +98,16 @@ export const useRobotStore = defineStore('robot', {
       if (msg.vel) {
         const nextVel = parseTriple(msg.vel)
         if (tripleChanged(this.vel, nextVel)) this.vel = nextVel
+      }
+      if (typeof msg.steer_angle === 'number' && Number.isFinite(msg.steer_angle)) {
+        if (this.steerAngle !== msg.steer_angle) this.steerAngle = msg.steer_angle
+      } else if (msg.type === 'high') {
+        if (this.steerAngle !== null) this.steerAngle = null
+      }
+      if (typeof msg.wheel_speed === 'number' && Number.isFinite(msg.wheel_speed)) {
+        if (this.wheelSpeed !== msg.wheel_speed) this.wheelSpeed = msg.wheel_speed
+      } else if (msg.type === 'high') {
+        if (this.wheelSpeed !== null) this.wheelSpeed = null
       }
       if (msg.pose) {
         const nextPose = parseTriple(msg.pose)
@@ -167,6 +180,9 @@ export const useRobotStore = defineStore('robot', {
         if (nextMapName && ((prevMapName && prevMapName !== nextMapName) || (this.map.name && this.map.name !== nextMapName))) {
           void this.refreshMap(nextMapName)
         }
+      }
+      if (msg.localization_mode === '2d' || msg.localization_mode === '3d') {
+        this.localizationMode = msg.localization_mode
       }
       if (msg.score !== undefined) this.score = msg.score
       if (msg.battery !== undefined) this.battery = msg.battery
@@ -264,6 +280,8 @@ export const useRobotStore = defineStore('robot', {
         wsClient = null
       }
       this.connected = false
+      this.steerAngle = null
+      this.wheelSpeed = null
       this.truckState = ''
       this.faults = emptyVehicleFaults()
       this.driverStatus = null

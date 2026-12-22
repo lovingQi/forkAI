@@ -53,9 +53,63 @@ test('用例13：车载屏外壳与急停横幅', async ({ page, request }) => {
     })
     await expect(page.getByTestId('hmi-home-alarm')).toContainText('正常')
     await expect(page.getByTestId('hmi-home-coaching')).toHaveCount(0)
+
+    // 首页宽幅车速/舵轮仪表盘、Stop,Stopped 汉化、千分制定位分格式化与可点击当前地图条
+    await expect(page.getByTestId('hmi-drive-cluster')).toBeVisible()
+    await request.post('http://127.0.0.1:8080/api/debug/state', {
+      data: {
+        mode: 'Stop',
+        substatus: 'Stopped',
+        score: 940,
+        vel: [650, 0, 0.25],
+        steer_angle: 28.5,
+        wheel_speed: 650,
+        omitSteer: false
+      }
+    })
+    await expect(page.getByTestId('hmi-home-state')).toContainText('待命就绪')
+    await expect(page.getByTestId('hmi-status-bar')).toContainText('定位 94%')
+    await expect(page.getByTestId('hmi-speed-gauge')).toContainText('0.65')
+    await expect(page.getByTestId('hmi-speed-gauge')).toContainText('前进')
+    await expect(page.getByTestId('hmi-steer-gauge')).toContainText('28.5')
+    await expect(page.getByTestId('hmi-steer-gauge')).toContainText('左转')
+
+    // 右转（负角）与倒车（负速）及低定位分（520/1000=52%）告警
+    await request.post('http://127.0.0.1:8080/api/debug/state', {
+      data: { score: 520, vel: [-400, 0, -0.2], steer_angle: -19.0, wheel_speed: -400, omitSteer: false }
+    })
+    await expect(page.getByTestId('hmi-status-bar')).toContainText('定位 52%')
+    await expect(page.getByTestId('hmi-home-coaching')).toContainText('定位分偏低')
+    await expect(page.getByTestId('hmi-speed-gauge')).toContainText('0.40')
+    await expect(page.getByTestId('hmi-speed-gauge')).toContainText('倒车')
+    await expect(page.getByTestId('hmi-steer-gauge')).toContainText('19.0')
+    await expect(page.getByTestId('hmi-steer-gauge')).toContainText('右转')
+
+    // 老车端缺省 steer_angle 时降级显示 -- / 未上报
+    await request.post('http://127.0.0.1:8080/api/debug/state', {
+      data: { score: 0.98, vel: [0, 0, 0], omitSteer: true }
+    })
+    await expect(page.getByTestId('hmi-status-bar')).toContainText('定位 98%')
+    await expect(page.getByTestId('hmi-steer-gauge')).toContainText('--')
+    await expect(page.getByTestId('hmi-steer-gauge')).toContainText('未上报')
+
+    // 点击首页「当前地图」通栏入口可进入地图管理（或密码门控）
+    await page.getByTestId('hmi-home-map').click()
+    await expect(page.getByTestId('hmi-maps')).toBeVisible({ timeout: 10_000 })
   } finally {
     await request.post('http://127.0.0.1:8080/api/debug/state', {
-      data: { alarm: 'normal', truck_state: 'none', omitTruckState: false }
+      data: {
+        mode: 'Idle',
+        substatus: 'Idle',
+        score: 0.98,
+        vel: [0, 0, 0],
+        steer_angle: 0,
+        wheel_speed: 0,
+        omitSteer: false,
+        alarm: 'normal',
+        truck_state: 'none',
+        omitTruckState: false
+      }
     })
   }
 })

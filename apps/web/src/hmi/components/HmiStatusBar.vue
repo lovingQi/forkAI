@@ -75,6 +75,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useRobotStore } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
 import { useHmiStore } from '@/hmi/stores/hmi'
+import { formatLocScoreText, isLocScoreLow } from '@/utils/telemetry'
 import HmiIcon from '@/hmi/components/HmiIcon.vue'
 
 const route = useRoute()
@@ -103,14 +104,10 @@ const hasSevereFault = computed(() => {
   return Boolean(robot.faults.taskError)
 })
 
-const locText = computed(() => {
-  if (robot.alarm === 'lost') return '定位丢失'
-  if (robot.score == null) return '定位 -'
-  return `定位 ${Number(robot.score).toFixed(2)}`
-})
+const locText = computed(() => formatLocScoreText(robot.score, robot.alarm))
 const locTone = computed(() => {
   if (robot.alarm === 'lost') return 'danger'
-  if (robot.connected && robot.score > 0 && robot.score < 0.6) return 'warn'
+  if (robot.connected && isLocScoreLow(robot.score)) return 'warn'
   return 'neutral'
 })
 

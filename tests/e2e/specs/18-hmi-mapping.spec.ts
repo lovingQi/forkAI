@@ -119,12 +119,14 @@ test('用例18：车载屏车端地图管理、切换联动与触屏编辑', asy
     await expect(page.getByTestId('loaded-map-name')).toHaveText('zone-b.json', { timeout: 10_000 })
     await expect(page.getByTestId('map-status-banner')).toContainText('定位')
 
-    // 验证首页「当前地图」指标卡同步刷新为 zone-b.json
+    // 验证首页「当前地图」通栏卡片同步刷新为 zone-b（去除 .json 后缀，title 保留原文件名）
     await page.evaluate(() => {
       window.location.hash = '#/hmi'
     })
     await expect(page.getByTestId('hmi-home')).toBeVisible({ timeout: 10_000 })
-    await expect(page.getByTestId('hmi-home')).toContainText('zone-b.json', { timeout: 10_000 })
+    const homeMap = page.getByTestId('hmi-home-map')
+    await expect(homeMap).toContainText('zone-b', { timeout: 10_000 })
+    await expect(homeMap).toHaveAttribute('title', 'zone-b.json')
 
     // 验证快捷任务页 HmiMiniMap 与点位选择器同步更新为 zone-b.json 及其路径点 b1
     await page.evaluate(() => {

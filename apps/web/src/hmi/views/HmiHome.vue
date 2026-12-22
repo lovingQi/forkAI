@@ -18,7 +18,6 @@
               <HmiIcon name="pallet" :size="14" />
               <span>{{ forkLoaded ? '满载' : '空载' }}</span>
             </span>
-            <span class="model-tag hmi-num">{{ modelLabel }}</span>
           </div>
         </div>
 
@@ -63,21 +62,16 @@
         </div>
       </div>
 
-      <div class="metrics">
-        <div class="metric">
-          <div class="metric-head">
-            <span class="metric-label">电量</span>
-            <span v-if="isOnline && robot.charging" class="mini-badge ok">充电中</span>
-          </div>
-          <div class="metric-val hmi-num" :class="batteryTone">
-            <strong>{{ batteryDisplay }}</strong>
-            <span class="unit">%</span>
-          </div>
-          <div class="bar-track" aria-hidden="true">
-            <div class="bar-fill" :class="batteryTone" :style="{ width: `${batteryPct}%` }"></div>
-          </div>
-        </div>
+      <!-- 方案 A：宽幅联体车速 + 舵轮转向角仪表带 -->
+      <HmiDriveCluster
+        :speed-mmps="robot.vel[0]"
+        :steer-angle="robot.steerAngle"
+        :max-speed-mmps="maxDriveSpeed"
+        :online="isOnline"
+      />
 
+      <!-- 底部精简遥测：叉高 + 系统告警 + 通栏可点击当前地图条 -->
+      <div class="metrics">
         <div class="metric fork-metric">
           <div class="fork-text">
             <span class="metric-label">叉高</span>
@@ -91,14 +85,6 @@
             <span v-else class="range-hint hmi-num">{{ forkMin }}–{{ forkMax }} mm</span>
           </div>
           <HmiForkGauge :height="forkHeightRaw" :min="forkMin" :max="forkMax" mode="compact" />
-        </div>
-
-        <div class="metric">
-          <div class="metric-head">
-            <span class="metric-label">当前地图</span>
-            <HmiIcon name="map" :size="16" class="metric-icon" />
-          </div>
-          <div class="metric-text" :title="robot.mapName || '-'">{{ robot.mapName || '-' }}</div>
         </div>
 
         <button
@@ -123,6 +109,26 @@
           <div class="metric-text" :class="alarmTextClass">{{ alarm }}</div>
           <span v-if="alarmSubText" class="range-hint hmi-mono">{{ alarmSubText }}</span>
         </button>
+
+        <button
+          type="button"
+          data-testid="hmi-home-map"
+          class="map-bar"
+          :title="robot.mapName || '-'"
+          @click="go('/hmi/maps')"
+        >
+          <span class="map-ico" aria-hidden="true">
+            <HmiIcon name="map" :size="18" />
+          </span>
+          <div class="map-info">
+            <span class="map-kicker">当前地图</span>
+            <span class="map-name">{{ mapDisplay.name }}</span>
+          </div>
+          <span v-if="mapDisplay.dim" class="dim-badge hmi-num" :class="mapDisplay.dim === '3D' ? 'is-3d' : 'is-2d'">
+            {{ mapDisplay.dim }}
+          </span>
+          <HmiIcon name="chevron-right" :size="18" class="map-arrow" />
+        </button>
       </div>
     </section>
 
@@ -132,28 +138,31 @@
         icon="bolt"
         label="快速下发"
         subtitle="点位前往、取栈板、货叉升降一键执行"
+        :meta="quickMeta"
         to="/hmi/quick"
       />
       <HmiEntryTile
         icon="list"
         label="任务清单"
         subtitle="启动、编辑或管理已保存搬运流程"
+        :meta="taskListMeta"
         to="/hmi/tasks"
       />
       <HmiEntryTile
         icon="flow"
         label="自定义任务"
         subtitle="按点位序列编排多步动作与循环"
+        :meta="customTaskMeta"
         to="/hmi/tasks/new"
       />
     </section>
 
     <nav class="dock">
-      <button class="dock-btn return-charge" type="button" @click="goCharge">
+      <button class="dock-btn action-btn return-charge" type="button" @click="goCharge">
         <span class="dock-ico ok"><HmiIcon name="charge" :size="22" /></span>
         <span>返回充电桩</span>
       </button>
-      <button class="dock-btn return-standby" type="button" @click="goStandby">
+      <button class="dock-btn action-btn return-standby" type="button" @click="goStandby">
         <span class="dock-ico accent"><HmiIcon name="standby" :size="22" /></span>
         <span>返回待机点</span>
       </button>
@@ -175,16 +184,19 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { listFlows, type FlowSummary } from '@/api/flows'
 import { runAdhoc } from '@/hmi/api/hmi'
 import { useHmiStore } from '@/hmi/stores/hmi'
 import { buildQuick } from '@/hmi/quickTemplates'
 import { useConsoleStore } from '@/stores/console'
 import { useRobotStore } from '@/stores/robot'
 import { resolveTaskError, resolveVehicleFault, sortResolvedFaults } from '@/utils/faults'
+import { formatMapDisplay, isLocScoreLow } from '@/utils/telemetry'
 import { OBSTACLE_META, resolveObstacleDir, type ObstacleDir } from '@/utils/truckState'
+import HmiDriveCluster from '@/hmi/components/HmiDriveCluster.vue'
 import HmiEntryTile from '@/hmi/components/HmiEntryTile.vue'
 import HmiForkGauge from '@/hmi/components/HmiForkGauge.vue'
 import HmiIcon, { type HmiIconName } from '@/hmi/components/HmiIcon.vue'
@@ -196,7 +208,7 @@ const robot = useRobotStore()
 const router = useRouter()
 const box = { confirmButtonText: '确定', cancelButtonText: '取消' }
 
-const modelLabel = computed(() => (robot.robotType ? robot.robotType.toUpperCase() : 'R1500'))
+const savedFlows = ref<FlowSummary[] | null>(null)
 
 // 单一严格告警优先级：离线 > 急停 > 定位丢失 > 避障受阻 > 其它告警 > 避障关 > 低电量 > 定位分低
 const isOnline = computed(() => robot.connected)
@@ -271,7 +283,7 @@ const alarmTextClass = computed(() => {
 const locRingTone = computed<'ok' | 'warn' | 'danger'>(() => {
   if (!isOnline.value) return 'ok'
   if (isLost.value) return 'danger'
-  if (robot.score > 0 && robot.score < 0.6) return 'warn'
+  if (isLocScoreLow(robot.score)) return 'warn'
   return 'ok'
 })
 
@@ -293,23 +305,16 @@ const stateLabel = computed(() => {
   if (unresetTaskError.value) return `待复位 · ${unresetTaskError.value.code}`
   if (robot.charging) return '充电中'
   const raw = (robot.status || '').trim()
-  if (!raw || /^(idle)(,\s*idle)*$/i.test(raw)) return '待命就绪'
-  if (/running/i.test(raw)) return '运行中'
+  if (!raw || /^(idle|stop|stopped)(\s*,\s*(idle|stop|stopped))*$/i.test(raw)) return '待命就绪'
   if (/pause/i.test(raw)) return '已暂停'
   if (/charg/i.test(raw)) return '充电中'
+  if (/running|moving|drive|focklift|follow|pallet|head|goto|route/i.test(raw)) return '运行中'
   return raw
 })
 
 const batteryPct = computed(() => {
   if (robot.battery == null) return 0
   return Math.max(0, Math.min(100, Math.round(Number(robot.battery))))
-})
-const batteryDisplay = computed(() => (robot.battery == null ? '-' : String(batteryPct.value)))
-const batteryTone = computed(() => {
-  if (robot.charging) return 'ok'
-  if (robot.battery != null && batteryPct.value < 20) return 'danger'
-  if (robot.battery != null && batteryPct.value < 35) return 'warn'
-  return 'ok'
 })
 
 const coaching = computed<{ tone: 'danger' | 'warn'; icon: HmiIconName; text: string; action?: 'charge' | 'faults' } | null>(() => {
@@ -356,6 +361,11 @@ const coaching = computed<{ tone: 'danger' | 'warn'; icon: HmiIconName; text: st
   return null
 })
 
+const maxDriveSpeed = computed(() => {
+  const raw = Number(consoleStore.status?.limits?.trans?.max)
+  return Number.isFinite(raw) && raw > 0 ? raw : 1500
+})
+
 const forkMin = computed(() => {
   const down = Number(robot.forkInfo?.fork_down)
   const up = Number(robot.forkInfo?.fork_up)
@@ -383,6 +393,42 @@ const forkBaffleTag = computed(() => {
   if (left) return '左挡板触发'
   if (right) return '右挡板触发'
   return ''
+})
+
+const mapDisplay = computed(() => formatMapDisplay(robot.mapName, robot.localizationMode))
+
+const mapPointCount = computed(() => {
+  const list = robot.map?.data?.Objs?.PathPoint
+  if (!Array.isArray(list)) return 0
+  const names = new Set<string>()
+  for (const pp of list) {
+    const n = String(pp?.name || '').trim()
+    if (n) names.add(n)
+  }
+  return names.size
+})
+
+const quickMeta = computed(() =>
+  mapPointCount.value > 0 ? `当前地图 ${mapPointCount.value} 个点位` : '5 种常用搬运动作'
+)
+
+const taskListMeta = computed(() => {
+  if (savedFlows.value === null) return '已保存搬运流程'
+  return savedFlows.value.length > 0 ? `共 ${savedFlows.value.length} 条任务` : '暂无已保存任务'
+})
+
+const customTaskMeta = computed(() => {
+  if (savedFlows.value === null) return '多点位 · 可循环'
+  const hmiCount = savedFlows.value.filter((f) => f.meta?.source === 'hmi').length
+  return hmiCount > 0 ? `车载自建 ${hmiCount} 条` : '多点位 · 可循环'
+})
+
+onMounted(async () => {
+  try {
+    savedFlows.value = await listFlows()
+  } catch {
+    savedFlows.value = null
+  }
 })
 
 function go(path: string) {
@@ -434,8 +480,8 @@ async function goStandby() {
   display: grid;
   grid-template-columns: 432px 1fr;
   grid-template-rows: 1fr auto;
-  gap: 18px;
-  padding: 18px;
+  gap: 16px;
+  padding: 16px 18px;
   box-sizing: border-box;
 }
 
@@ -444,8 +490,8 @@ async function goStandby() {
   grid-row: 1 / 3;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 18px;
+  gap: 10px;
+  padding: 14px;
   border-radius: 26px;
   background: var(--hmi-surface-1);
   border: 1px solid var(--hmi-line);
@@ -456,11 +502,11 @@ async function goStandby() {
 .stage-visual {
   position: relative;
   flex: 1;
-  min-height: 0;
+  min-height: 220px;
   border-radius: 20px;
   background: var(--hmi-surface-2);
   border: 1px solid var(--hmi-line);
-  padding: 14px 16px 12px;
+  padding: 12px 14px 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -471,16 +517,16 @@ async function goStandby() {
   content: '';
   position: absolute;
   inset: 0;
-  background: radial-gradient(280px 220px at 50% 44%, var(--hmi-accent-soft), transparent 72%);
+  background: radial-gradient(280px 200px at 50% 44%, var(--hmi-accent-soft), transparent 72%);
   pointer-events: none;
 }
 
 .stage.tone-danger .stage-visual::before {
-  background: radial-gradient(280px 220px at 50% 44%, var(--hmi-danger-soft), transparent 72%);
+  background: radial-gradient(280px 200px at 50% 44%, var(--hmi-danger-soft), transparent 72%);
 }
 
 .stage.tone-warn .stage-visual::before {
-  background: radial-gradient(280px 220px at 50% 44%, var(--hmi-warn-soft), transparent 72%);
+  background: radial-gradient(280px 200px at 50% 44%, var(--hmi-warn-soft), transparent 72%);
 }
 
 .stage-head {
@@ -555,22 +601,11 @@ async function goStandby() {
   background: currentColor;
 }
 
-.model-tag {
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  color: var(--hmi-muted);
-  padding: 4px 10px;
-  border-radius: 8px;
-  background: var(--hmi-surface-1);
-  border: 1px solid var(--hmi-line);
-}
-
 /* Dynamic Coaching 动态引导胶囊 */
 .coaching-bar {
   position: relative;
   z-index: 2;
-  padding: 9px 12px;
+  padding: 8px 12px;
   border-radius: 13px;
   font-size: 14px;
   font-weight: 700;
@@ -615,23 +650,27 @@ async function goStandby() {
   color: #ffffff;
 }
 
-/* 2x2 精密遥测数据格 */
+/* 底部 2+1 精密遥测格：叉高 + 系统告警 / 通栏可点击当前地图 */
 .metrics {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+  flex-shrink: 0;
 }
 
 .metric {
-  padding: 13px 15px;
+  padding: 11px 14px;
   border-radius: 16px;
   background: var(--hmi-surface-2);
   border: 1px solid var(--hmi-line);
   box-shadow: var(--hmi-chamfer);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  justify-content: center;
+  gap: 5px;
   min-width: 0;
+  min-height: 92px;
+  box-sizing: border-box;
 }
 
 .metric.fork-metric {
@@ -639,7 +678,7 @@ async function goStandby() {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 10px 10px 10px 15px;
+  padding: 10px 10px 10px 14px;
 }
 
 .fork-text {
@@ -683,6 +722,13 @@ async function goStandby() {
   transform: scale(0.97);
 }
 
+.mini-badge {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
 .mini-badge.danger {
   background: var(--hmi-danger);
   color: #ffffff;
@@ -707,23 +753,6 @@ async function goStandby() {
   color: var(--hmi-muted);
 }
 
-.mini-badge {
-  font-size: 12px;
-  font-weight: 700;
-  padding: 2px 7px;
-  border-radius: 999px;
-}
-
-.mini-badge.ok {
-  background: var(--hmi-ok-soft);
-  color: var(--hmi-ok);
-}
-
-.mini-badge.accent {
-  background: var(--hmi-accent-soft);
-  color: var(--hmi-accent);
-}
-
 .metric-val {
   display: flex;
   align-items: baseline;
@@ -732,38 +761,16 @@ async function goStandby() {
 }
 
 .metric-val strong {
-  font-size: 28px;
+  font-size: 26px;
   font-weight: 800;
   color: var(--hmi-text);
 }
 
-.metric-val.danger strong { color: var(--hmi-danger); }
-.metric-val.warn strong { color: var(--hmi-warn); }
-
 .unit {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--hmi-muted);
 }
-
-.bar-track {
-  height: 6px;
-  border-radius: 999px;
-  background: var(--hmi-surface-inset);
-  overflow: hidden;
-  margin-top: 2px;
-}
-
-.bar-fill {
-  height: 100%;
-  border-radius: 999px;
-  transition: width 240ms ease;
-}
-
-.bar-fill.ok { background: var(--hmi-ok); }
-.bar-fill.warn { background: var(--hmi-warn); }
-.bar-fill.danger { background: var(--hmi-danger); }
-.bar-fill.accent { background: var(--hmi-accent); }
 
 .metric-text {
   font-size: 20px;
@@ -779,6 +786,96 @@ async function goStandby() {
 .tone-danger { color: var(--hmi-danger); }
 .tone-muted { color: var(--hmi-muted); }
 
+/* 通栏可点击当前地图条（≥64px 触控目标） */
+.map-bar {
+  grid-column: 1 / -1;
+  min-height: 64px;
+  padding: 0 14px;
+  border-radius: 16px;
+  background: var(--hmi-surface-2);
+  border: 1px solid var(--hmi-line);
+  box-shadow: var(--hmi-chamfer);
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: transform 90ms ease, border-color 140ms ease, background-color 140ms ease;
+}
+
+.map-bar:active {
+  transform: scale(0.985);
+  border-color: var(--hmi-accent-border);
+  background: var(--hmi-surface-hover);
+}
+
+.map-ico {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: var(--hmi-accent-soft);
+  border: 1px solid var(--hmi-accent-border);
+  color: var(--hmi-accent);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.map-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.map-kicker {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--hmi-muted);
+  line-height: 1.15;
+}
+
+.map-name {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--hmi-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.25;
+}
+
+.dim-badge {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.dim-badge.is-3d {
+  background: var(--hmi-accent-soft);
+  border: 1px solid var(--hmi-accent-border);
+  color: var(--hmi-accent);
+}
+
+.dim-badge.is-2d {
+  background: var(--hmi-surface-1);
+  border: 1px solid var(--hmi-line);
+  color: var(--hmi-text-2);
+}
+
+.map-arrow {
+  color: var(--hmi-muted);
+  flex-shrink: 0;
+}
+
 /* 右侧主入口大卡 */
 .entries {
   display: grid;
@@ -787,7 +884,7 @@ async function goStandby() {
   min-height: 0;
 }
 
-/* 右下分组式 Dock */
+/* 右下分组式 Dock：左侧发车动作组 vs 右侧工具页面组 */
 .dock {
   grid-column: 2;
   display: flex;
@@ -796,8 +893,9 @@ async function goStandby() {
 }
 
 .dock-sep {
-  width: 1px;
-  margin: 10px 2px;
+  width: 2px;
+  margin: 12px 4px;
+  border-radius: 999px;
   background: var(--hmi-line-strong);
   flex-shrink: 0;
 }
@@ -829,6 +927,17 @@ async function goStandby() {
 
 .dock-btn:active {
   transform: scale(0.96);
+  border-color: var(--hmi-accent-border);
+}
+
+/* 发车类快捷动作组：语义浅色底座与边框，与纯页面跳转按钮明确拉开层次 */
+.dock-btn.return-charge {
+  background: linear-gradient(180deg, var(--hmi-surface-2) 0%, var(--hmi-ok-soft) 100%);
+  border-color: color-mix(in srgb, var(--hmi-ok) 36%, var(--hmi-line));
+}
+
+.dock-btn.return-standby {
+  background: linear-gradient(180deg, var(--hmi-surface-2) 0%, var(--hmi-accent-soft) 100%);
   border-color: var(--hmi-accent-border);
 }
 
