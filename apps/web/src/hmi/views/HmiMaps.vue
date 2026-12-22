@@ -19,6 +19,7 @@
       :name="editingDoc.displayName"
       :is-active-map="editingDoc.isConfigured || editingDoc.isLoaded"
       :map="editingDoc.data"
+      :transform="editingDoc.map2dFromLocalization"
       :touch-ui="props.touchUi"
       @saved="onVehicleMapSaved"
       @back="closeVehicleEditor"

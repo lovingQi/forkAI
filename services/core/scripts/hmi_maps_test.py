@@ -427,6 +427,39 @@ def run_unit_tests() -> None:
             f"3d={cfg_3d_raw} 2d={cfg_2d_raw} mirror_exists={compat_mirror.exists()}",
         )
 
+        # U26: 车端 3D 地图包读取返回 map2dFromLocalization，原地保存同步更新 project.json，非法变换拒绝且不破坏原图
+        doc3d_before = u_vsvc.read_map_document("yard-unified-3d")
+        new_tf = {"txMm": 12345.5, "tyMm": 6789.25, "yawRad": -0.25}
+        saved3d_tf = u_vsvc.save_map(
+            "yard-unified-3d",
+            edited3d_v2,
+            create=False,
+            overwrite=True,
+            map2d_from_localization=new_tf,
+        )
+        proj_after = json.loads((u_root / "yard-unified-3d" / "project.json").read_text(encoding="utf-8"))
+        doc3d_after = u_vsvc.read_map_document("yard-unified-3d")
+        bad_tf_rejected = False
+        try:
+            u_vsvc.save_map(
+                "yard-unified-3d",
+                edited3d_v2,
+                create=False,
+                overwrite=True,
+                map2d_from_localization={"txMm": "bad", "tyMm": 0, "yawRad": 0},
+            )
+        except VehicleMapError as exc:
+            bad_tf_rejected = exc.code == "invalid_map_transform"
+        check(
+            "U26.车端3D地图编辑同步读写project.json.map2dFromLocalization并拦截非法变换",
+            doc3d_before.get("map2dFromLocalization") == {"txMm": 0.0, "tyMm": 0.0, "yawRad": 0.0}
+            and saved3d_tf.get("map2dFromLocalization") == new_tf
+            and proj_after["map2dFromLocalization"] == new_tf
+            and doc3d_after.get("map2dFromLocalization") == new_tf
+            and bad_tf_rejected,
+            f"before={doc3d_before.get('map2dFromLocalization')} after={proj_after.get('map2dFromLocalization')} bad={bad_tf_rejected}",
+        )
+
 
 async def run_live_tests() -> None:
     async with httpx.AsyncClient(timeout=20) as c:

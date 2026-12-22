@@ -575,6 +575,11 @@ class VehicleMapService:
             "map2dPath": nav_path,
             "pointcloudPath": cloud_path,
             "localization": proj["localization"],
+            "map2dFromLocalization": {
+                "txMm": float(proj["map2dFromLocalization"]["txMm"]),
+                "tyMm": float(proj["map2dFromLocalization"]["tyMm"]),
+                "yawRad": float(proj["map2dFromLocalization"]["yawRad"]),
+            },
             "pointcloudSizeBytes": cloud_path.stat().st_size,
         }
 
@@ -610,6 +615,7 @@ class VehicleMapService:
             "map2dPath": target,
             "pointcloudPath": None,
             "localization": None,
+            "map2dFromLocalization": None,
             "pointcloudSizeBytes": 0,
         }
 
@@ -896,7 +902,7 @@ class VehicleMapService:
         validate_umcl_data(raw)
         st = path.stat()
         configured_name, _ = self.read_configured_map()
-        return {
+        out: dict[str, Any] = {
             "id": entry["id"],
             "name": entry["name"],
             "mapEntry": map_entry,
@@ -909,6 +915,9 @@ class VehicleMapService:
             "isLoaded": bool(loaded_name) and map_entry == loaded_name,
             "data": raw,
         }
+        if entry["dimension"] == "3d" and entry.get("map2dFromLocalization") is not None:
+            out["map2dFromLocalization"] = dict(entry["map2dFromLocalization"])
+        return out
 
     def render_thumbnail(self, name: str, theme: str = "dark") -> bytes:
         entry = self.resolve_map_entry(name)
@@ -993,6 +1002,7 @@ class VehicleMapService:
         create: bool = False,
         overwrite: bool = True,
         loaded_name: str = "",
+        map2d_from_localization: Any = None,
     ) -> dict[str, Any]:
         with self._write_lock:
             if create:
@@ -1007,6 +1017,8 @@ class VehicleMapService:
                     "format": "legacy-2d",
                     "displayName": path.stem,
                     "map2dPath": path,
+                    "projectPath": None,
+                    "map2dFromLocalization": None,
                 }
             else:
                 entry = self.resolve_map_entry(name, auto_suffix=False)
@@ -1021,10 +1033,30 @@ class VehicleMapService:
             if create and existed and not overwrite:
                 raise VehicleMapError("map_exists", f"地图 {entry['id']} 已存在，请换一个名称或确认覆盖", 409)
 
+            updated_proj: dict[str, Any] | None = None
+            saved_transform = entry.get("map2dFromLocalization")
+            if entry["dimension"] == "3d" and map2d_from_localization is not None:
+                next_transform = _validate_map2d_transform(map2d_from_localization)
+                proj_path = entry.get("projectPath")
+                if proj_path is None or not proj_path.is_file():
+                    raise VehicleMapError("invalid_3d_runtime", f"3D 地图包缺少 project.json：{entry['id']}", 422)
+                try:
+                    proj_doc = json.loads(proj_path.read_text(encoding="utf-8"))
+                except Exception as exc:
+                    raise VehicleMapError("invalid_3d_runtime", f"project.json 解析失败：{exc}", 422) from exc
+                proj_doc["map2dFromLocalization"] = next_transform
+                _validate_runtime_3d_project(proj_doc)
+                updated_proj = proj_doc
+                saved_transform = next_transform
+
             backup_label = f"{entry['id']}_{path.name}" if entry["dimension"] == "3d" else entry["id"]
             backup_subdir = entry["id"] if entry["dimension"] == "3d" else path.stem
             backup_path = self._backup_existing(backup_label, path, subdir_name=backup_subdir) if existed else ""
+            if updated_proj is not None and entry.get("projectPath") is not None:
+                self._backup_existing(f"{entry['id']}_project.json", entry["projectPath"], subdir_name=backup_subdir)
             _atomic_write_json(path, validated, max_bytes=_MAX_MAP_JSON_BYTES)
+            if updated_proj is not None and entry.get("projectPath") is not None:
+                _atomic_write_json(entry["projectPath"], updated_proj, max_bytes=_MAX_3D_PROJECT_JSON_BYTES)
             if entry["dimension"] == "3d":
                 _refresh_compat_3d_mirror(self._dir, entry["id"], path)
             self._meta_cache.pop(str(path), None)
@@ -1032,7 +1064,7 @@ class VehicleMapService:
             configured_name, _ = self.read_configured_map()
             map_entry = entry["mapEntry"]
             is_active = (map_entry == configured_name) or (bool(loaded_name) and map_entry == loaded_name)
-            return {
+            result: dict[str, Any] = {
                 "succeed": True,
                 "id": entry["id"],
                 "name": entry["name"],
@@ -1047,6 +1079,9 @@ class VehicleMapService:
                 "isConfigured": map_entry == configured_name,
                 "isLoaded": bool(loaded_name) and map_entry == loaded_name,
             }
+            if entry["dimension"] == "3d" and saved_transform is not None:
+                result["map2dFromLocalization"] = dict(saved_transform)
+            return result
 
 
 def _parse_map_index_entry(raw: dict[str, Any]) -> str:
@@ -1196,6 +1231,18 @@ def _georeference_valid(value: Any) -> bool:
         isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
         for v in (*origin, *matrix)
     )
+
+
+def _validate_map2d_transform(raw: Any) -> dict[str, float]:
+    if not isinstance(raw, dict) or set(raw.keys()) != {"txMm", "tyMm", "yawRad"}:
+        raise VehicleMapError("invalid_map_transform", "map2dFromLocalization 字段无效", 400)
+    out: dict[str, float] = {}
+    for key in ("txMm", "tyMm", "yawRad"):
+        val = raw.get(key)
+        if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(float(val)):
+            raise VehicleMapError("invalid_map_transform", f"map2dFromLocalization.{key} 必须是有限数字", 400)
+        out[key] = float(val)
+    return out
 
 
 def _validate_runtime_3d_project(project: Any) -> dict[str, Any]:

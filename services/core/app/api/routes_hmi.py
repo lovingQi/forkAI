@@ -1048,6 +1048,7 @@ async def hmi_save_map(name: str, request: Request, client_id: str = Depends(aut
     body = await read_body(request)
     data = body.get("data")
     reload_after = bool(body.get("reload", False))
+    map2d_from_localization = body.get("map2dFromLocalization")
     state, online = await _fetch_jarvis_state(request)
     blocked = _check_active_map_write_gate(request, name, auto_suffix=False, state=state, online=online)
     if blocked:
@@ -1061,6 +1062,7 @@ async def hmi_save_map(name: str, request: Request, client_id: str = Depends(aut
             create=False,
             overwrite=True,
             loaded_name=loaded_name,
+            map2d_from_localization=map2d_from_localization,
         )
     except VehicleMapError as exc:
         return _map_err_response(exc)

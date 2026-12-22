@@ -1583,7 +1583,12 @@ async function save(reloadImmediately = false) {
     const payload = session.value.toMap()
     if (props.mode === 'vehicle') {
       const targetName = currentVehicleMapName.value || props.vehicleMapName || props.name
-      const res = await saveVehicleMap(targetName, payload.map, { reload: reloadImmediately })
+      const res = await saveVehicleMap(targetName, payload.map, {
+        reload: reloadImmediately,
+        ...(props.vehicleMapDimension === '3d'
+          ? { map2dFromLocalization: payload.map2dFromLocalization }
+          : {})
+      })
       session.value.markSaved()
       saveState.value = 'saved'
       currentIsActive.value = !!(res.isActive || res.isConfigured || res.isLoaded)
