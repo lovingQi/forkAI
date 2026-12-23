@@ -372,7 +372,9 @@ cmd 与 JMode 处理者对应（源码 AddTask 注册）：`drive/safedrive`→J
 | `scripts/week3_engine_test.py` | 引擎状态机/超时/暂停继续/取消/低电/分级锁定 | mock+core+llama | E2 |
 | `scripts/week4_voice_flow_test.py` | 语音触发/模糊匹配/断网续跑/急停/快照/配对码 | mock+core+llama | E2（会重启 mock 与 core） |
 | `scripts/soak_test.py` | 随机指令长跑 + 故障注入 | mock+core | E2 |
-| `tests/e2e`（6 spec，Playwright，Node≥20） | 配对/现场锁/文本语音/PTT 链路/流程编辑器/急停 UI | 前端已 build + mock+core | E3（04 不验识别文本；05 标注未完整验证） |
+| `scripts/auto_localize_test.py` | 纯 NumPy 主激光 `laser` 轮廓匹配（含 120m 大图/对称/走廊）+ 3D fail-closed 安全门控 + TOCTOU + 闭环防假成功（27 项） | 无 | E1+E2 |
+| `apps/web/scripts/localization_unit_test.mjs` | Traverse 3D 7 阶段、`available=false`（含首次无成功记录）、降级与评分归一化（9 项） | Node≥20 | E1 |
+| `tests/e2e`（Playwright，Node≥20） | 配对/现场锁/文本语音/PTT 链路/流程编辑器/急停 UI/车载屏 HMI/2D-3D 地图模式/定位状态与一键自动定位闭环 | 前端已 build + mock+core | E3（04 不验识别文本；05 标注未完整验证） |
 | 前端 typecheck + build | `npm run typecheck/build -w @forkai/web`（**不用根 build**，含冻结 V1） | — | E0 |
 
 变更验证矩阵遵循仓库根 AGENTS.md；跳过项必须说明理由；失败测试必须记录，未执行标 `未验证`。

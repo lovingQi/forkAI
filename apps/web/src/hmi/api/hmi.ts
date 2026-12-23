@@ -305,6 +305,58 @@ export interface LocalizationStateResponse {
   state: LocalizationStateSnapshot
 }
 
+export interface AutoLocalizeCandidate {
+  rank: number
+  poseX: number
+  poseY: number
+  poseTh: number
+  score: number
+  inlierRatio: number
+  meanErrorMm: number
+  coverage: number
+  eigRatio: number
+  clearanceMm: number
+  lineAmbiguous: boolean
+  /** 对齐后主激光轮廓点 [x0, y0, x1, y1, ...]（地图全局 mm） */
+  previewPoints: number[]
+}
+
+export interface AutoLocalizeVerification {
+  converged: boolean
+  reason: string
+  message: string
+  appliedPose: { target: 'pose'; poseX: number; poseY: number; poseTh: number }
+  localizationState?: LocalizationStateSnapshot | null
+  score?: number | null
+  scorePct?: number | null
+  alarm?: string
+  elapsedMs: number
+  ts: number
+}
+
+export interface AutoLocalizeResponse {
+  succeed: boolean
+  status: 'succeeded' | 'needs_confirm' | 'no_match' | 'verify_failed'
+  verifyFailed?: boolean
+  sessionId?: string
+  mapName?: string
+  localizationMode?: LocalizationMode
+  matched?: boolean
+  decision?: 'auto_apply' | 'needs_confirm' | 'no_match'
+  decisionReason?: string
+  margin?: number
+  laserPointCount?: number
+  usedPointCount?: number
+  mapObsCount?: number
+  elapsedMs?: number
+  candidates?: AutoLocalizeCandidate[]
+  appliedCandidateIndex?: number
+  appliedPose?: { target: 'pose'; poseX: number; poseY: number; poseTh: number }
+  verification?: AutoLocalizeVerification
+  error?: string
+  message: string
+}
+
 export interface VehicleMapModeResponse {
   succeed?: boolean
   mode: LocalizationMode
@@ -428,6 +480,16 @@ export async function getLocalizationState(refresh = false): Promise<Localizatio
     params: refresh ? { refresh: 1 } : undefined,
     timeout: 10000
   })
+  return data
+}
+
+export async function runAutoLocalize(mode: 'auto' | 'preview' = 'auto'): Promise<AutoLocalizeResponse> {
+  const { data } = await http.post('/hmi/localize/auto', { mode }, { timeout: 25000 })
+  return data
+}
+
+export async function confirmAutoLocalize(sessionId: string, candidateIndex: number): Promise<AutoLocalizeResponse> {
+  const { data } = await http.post('/hmi/localize/auto/confirm', { sessionId, candidateIndex }, { timeout: 25000 })
   return data
 }
 

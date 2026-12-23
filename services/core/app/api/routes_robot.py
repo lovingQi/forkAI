@@ -121,6 +121,9 @@ async def _control_autodrive(request: Request, body: dict):
     return result
 
 
+_AUTO_LOC_BLOCKED_ACTIONS = frozenset({"drive", "autodrive", "route_nav", "goto", "scheduler", "routes", "localize"})
+
+
 @router.post("/api/control/{action}")
 async def control(action: str, request: Request, client_id: str = Depends(auth)):
     if action in ("motor", "safe"):
@@ -129,6 +132,10 @@ async def control(action: str, request: Request, client_id: str = Depends(auth))
         return JSONResponse(status_code=403, content={"succeed": False, "error": "use_hmi_maps"})
     if action == "dock":
         return JSONResponse(status_code=410, content={"succeed": False, "error": "deprecated_use_charge"})
+    if action in _AUTO_LOC_BLOCKED_ACTIONS:
+        aloc = getattr(request.app.state, "auto_localize", None)
+        if aloc is not None and aloc.is_busy:
+            return _reject(409, "auto_localize_busy", "自动定位校准进行中，禁止并发控制指令")
     # drive requires site
     if action == "drive":
         if not request.app.state.sessions.has_site(client_id):

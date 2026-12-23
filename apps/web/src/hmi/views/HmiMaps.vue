@@ -133,6 +133,16 @@
             </button>
           </div>
           <button
+            v-if="listResp?.vehicleOnline"
+            type="button"
+            class="hmi-btn ghost head-btn"
+            data-testid="hmi-maps-auto-localize"
+            :disabled="loc3dSwitchBusy || !!locSummary.blockAutoLocalizeReason"
+            @click="hmi.openAutoLocalize(true)"
+          >
+            一键自动定位
+          </button>
+          <button
             type="button"
             class="hmi-btn ghost head-btn"
             data-testid="tab-mapping-drafts"
@@ -176,9 +186,9 @@
         </span>
       </div>
 
-      <!-- 3D 定位状态条：地图安装状态与定位跟踪状态分开显示 -->
+      <!-- 3D 定位状态条：正常简显「定位成功」/加载中简显「定位中」，异常展开具体阶段、说明与一键自动定位 -->
       <div
-        v-if="localizationMode === '3d' && listResp?.vehicleOnline && loc3dState"
+        v-if="localizationMode === '3d' && listResp?.vehicleOnline"
         class="loc3d-bar"
         data-testid="loc3d-status-bar"
       >
@@ -191,21 +201,31 @@
           </span>
           <span class="loc3d-item">
             <span class="loc3d-label">定位状态</span>
-            <span class="sync-badge" :class="loc3dTrackingBadge.tone" data-testid="loc3d-tracking-badge">
-              {{ loc3dTrackingBadge.text }}
+            <span class="sync-badge" :class="locSummary.tone" data-testid="loc3d-tracking-badge">
+              {{ locSummary.shortLabel }}
             </span>
           </span>
-          <span v-if="loc3dState.activeMapName" class="loc3d-meta">
+          <span v-if="loc3dState?.activeMapName" class="loc3d-meta">
             活动工程：<strong class="hmi-mono">{{ loc3dState.activeMapName }}</strong>
             <template v-if="loc3dState.mapEpoch > 0"> · epoch {{ loc3dState.mapEpoch }}</template>
           </span>
+          <button
+            v-if="locSummary.showDetail && locSummary.canAutoLocalize"
+            type="button"
+            class="hmi-btn primary sm-btn"
+            data-testid="loc3d-auto-localize-btn"
+            :disabled="loc3dSwitchBusy || !!locSummary.blockAutoLocalizeReason"
+            @click="hmi.openAutoLocalize(true)"
+          >
+            一键自动定位
+          </button>
         </div>
-        <div v-if="loc3dState.lastMapError || loc3dState.detail" class="loc3d-detail">
-          <span v-if="loc3dState.lastMapError" class="loc3d-err" data-testid="loc3d-last-error">
-            {{ loc3dState.lastMapError }}
+        <div v-if="locSummary.showDetail" class="loc3d-detail" data-testid="loc3d-anomaly-detail">
+          <span class="loc3d-err" :class="locSummary.tone" data-testid="loc3d-last-error">
+            {{ locSummary.stageLabel }}：{{ locSummary.reason }}
           </span>
-          <span v-if="loc3dState.detail && loc3dState.detail !== loc3dState.lastMapError" class="loc3d-desc">
-            {{ loc3dState.detail }}
+          <span v-if="locSummary.suggestion" class="loc3d-desc">
+            {{ locSummary.suggestion }}
           </span>
         </div>
       </div>
@@ -460,6 +480,9 @@
         <button type="button" class="hmi-btn primary guide-btn" @click="dismiss">我知道了</button>
       </div>
     </div>
+
+    <!-- 非车载屏布局（如 PC/手机 /mapping 页）独立挂载一键自动定位弹窗（避开顶部软件急停栏） -->
+    <HmiAutoLocalizeModal v-if="!props.kioskMode" below-header />
   </div>
 </template>
 
@@ -470,7 +493,9 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import MappingView from '@/views/MappingView.vue'
 import MapEditor from '@/components/mapping/MapEditor.vue'
 import HmiPasswordPad from '@/hmi/components/HmiPasswordPad.vue'
+import HmiAutoLocalizeModal from '@/hmi/components/HmiAutoLocalizeModal.vue'
 import HmiIcon from '@/hmi/components/HmiIcon.vue'
+import { evaluateLocalizationStatus } from '@/utils/localization'
 import {
   activateVehicleMap,
   fetchVehicleMapThumbnailBlob,
@@ -618,9 +643,22 @@ const unsavedIndexTarget = computed(() => {
   return st?.targetMapEntry || listResp.value?.loadedName || robot.mapName || ''
 })
 
+const locSummary = computed(() =>
+  evaluateLocalizationStatus({
+    connected: Boolean(listResp.value?.vehicleOnline ?? robot.connected),
+    localizationMode: localizationMode.value,
+    localizationState: loc3dState.value,
+    lastSuccessAtMs: robot.lastLocStateSuccessAtMs,
+    score: robot.score,
+    alarm: robot.alarm
+  })
+)
+
 const loc3dInstallBadge = computed<{ text: string; tone: 'ok' | 'warn' | 'danger' | 'muted' }>(() => {
   const st = loc3dState.value
-  if (!st || !st.available) return { text: '未连接', tone: 'muted' }
+  if (!st || !st.available) {
+    return listResp.value?.vehicleOnline ? { text: '状态未知', tone: 'warn' } : { text: '未连接', tone: 'muted' }
+  }
   if (st.mapLoading || st.switchState === 'loading' || pendingSwitchId.value) {
     return { text: '3D 地图加载中...', tone: 'warn' }
   }
@@ -641,30 +679,6 @@ const loc3dInstallBadge = computed<{ text: string; tone: 'ok' | 'warn' | 'danger
     return { text: '地图已生效', tone: 'ok' }
   }
   return { text: '等待地图', tone: 'muted' }
-})
-
-const loc3dTrackingBadge = computed<{ text: string; tone: 'ok' | 'warn' | 'danger' | 'muted' }>(() => {
-  const st = loc3dState.value
-  if (!st || !st.available) return { text: '定位服务不可达', tone: 'muted' }
-  if (st.phase === 100 || st.phaseName === 'ERROR') {
-    return { text: '定位异常 (ERROR)', tone: 'danger' }
-  }
-  switch (st.phaseName) {
-    case 'TRACKING':
-      return { text: '定位跟踪中', tone: 'ok' }
-    case 'WAITING_INITIAL_POSE':
-      return { text: '待设置初始位姿', tone: 'warn' }
-    case 'INITIALIZING':
-      return { text: '定位初始化中', tone: 'warn' }
-    case 'LOADING_MAP':
-      return { text: '加载地图中', tone: 'warn' }
-    case 'WAITING_SENSORS':
-      return { text: '等待传感器', tone: 'muted' }
-    case 'WAITING_MAP':
-      return { text: '等待地图', tone: 'muted' }
-    default:
-      return { text: st.phaseName || '未知状态', tone: 'muted' }
-  }
 })
 
 function stopLoc3dPolling() {
@@ -694,6 +708,7 @@ async function pollLoc3dOnce(refresh = true) {
     if (resp?.state) {
       polledLocState.value = resp.state
       polledLocReceivedAt.value = Date.now()
+      robot.recordLocalizationState(resp.state)
     }
     const st = resp?.state
     const trackedId = pendingSwitchId.value
@@ -1468,6 +1483,10 @@ onBeforeUnmount(() => {
 .loc3d-err {
   color: var(--hmi-danger);
   font-weight: 600;
+}
+
+.loc3d-err.warn {
+  color: var(--hmi-warn);
 }
 
 .loc3d-desc {

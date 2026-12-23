@@ -5,17 +5,21 @@
  */
 
 export function normalizeLocScorePct(raw: unknown): number | null {
-  if (raw == null || raw === '') return null
+  if (raw == null || raw === '' || typeof raw === 'boolean') return null
   const n = Number(raw)
   if (!Number.isFinite(n) || n < 0) return null
-  // 0–1 口径（mock-jarvis 默认 0.98）→ 乘 100；>1 口径（真车 0–1000，如 940）→ 除 10
-  const pct = n <= 1 ? n * 100 : n / 10
+  // 真车千分制为整数 0..1000（含 0/1/5 等极低分，严禁把整数 1 误判为 100%）；
+  // Mock 小数制为非整数 (0, 1)（如 0.98 → 98%）
+  const pct = !Number.isInteger(n) && n > 0 && n < 1 ? n * 100 : n / 10
   return Math.max(0, Math.min(100, Math.round(pct)))
 }
 
 export function isLocScoreLow(raw: unknown): boolean {
+  if (raw == null || raw === '' || typeof raw === 'boolean') return false
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n <= 0) return false
   const pct = normalizeLocScorePct(raw)
-  return pct !== null && pct > 0 && pct < 60
+  return pct !== null && pct < 60
 }
 
 export function formatLocScoreText(raw: unknown, alarm?: string): string {

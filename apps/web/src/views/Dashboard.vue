@@ -46,7 +46,7 @@
   </div>
 
   <!-- 平板端（768px ~ 1199px）：全幅地图 + 顶部面板抽屉切换 + 底部紧凑语音条 -->
-  <div v-else-if="isTablet" class="dashboard-tablet">
+  <div v-else-if="isTablet" class="dashboard-tablet" :class="{ 'drawer-open': !!tabletDrawer }">
     <div class="dash-map">
       <CanvasView :show-map="true" enable-relocate enable-route-nav />
     </div>
@@ -176,10 +176,10 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   position: absolute;
   inset: 0;
 }
-.dash-map.hud-on :deep(.canvas-toolbar) {
+.dash-map.hud-on :deep(.canvas-top-stack) {
   top: 16px;
+  left: 452px;
   right: 492px;
-  left: auto;
 }
 .dash-map.hud-on :deep(.canvas-legend) {
   left: 452px;
@@ -226,7 +226,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 @media (max-width: 1599px) {
   .hud-left { width: 360px; }
   .hud-right { width: 400px; }
-  .dash-map.hud-on :deep(.canvas-toolbar) { right: 432px; }
+  .dash-map.hud-on :deep(.canvas-top-stack) { left: 392px; right: 432px; }
   .dash-map.hud-on :deep(.canvas-legend) { left: 392px; }
   .hud-caption { left: 392px; right: 432px; }
   .hud-bottom { grid-template-columns: 1fr 600px; }
@@ -238,6 +238,14 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   height: 100%;
   min-height: 0;
   overflow: hidden;
+}
+.dashboard-tablet :deep(.canvas-top-stack) {
+  top: 56px;
+  left: 12px;
+  right: 12px;
+}
+.dashboard-tablet.drawer-open :deep(.canvas-top-stack) {
+  left: calc(min(380px, 48vw) + 20px);
 }
 .t-pills {
   position: absolute;

@@ -73,14 +73,16 @@ test('用例19：手机/PC 端统一车端地图管理、2D/3D 定位模式切�
     await expect(page.getByTestId('configured-map-name')).toHaveText(`${asset3d}/project.json`, { timeout: 10_000 })
     await expect(page.getByTestId('loc3d-status-bar')).toBeVisible({ timeout: 10_000 })
     await expect(page.getByTestId('loc3d-install-badge')).toContainText('地图已生效', { timeout: 10_000 })
-    await expect(page.getByTestId('loc3d-tracking-badge')).toContainText('待设置初始位姿', { timeout: 10_000 })
+    await expect(page.getByTestId('loc3d-tracking-badge')).toContainText('等待初始位姿', { timeout: 10_000 })
+    await expect(page.getByTestId('loc3d-anomaly-detail')).toContainText('WAITING_INITIAL_POSE')
 
-    // 5b. 模拟重定位后定位状态进入 TRACKING（定位跟踪中）
+    // 5b. 模拟重定位后定位状态进入 TRACKING（正常态仅简显「定位成功」且不展开异常详情）
     await request.post('/api/control/localize', {
       headers: authHeaders,
       data: { target: 'pose', poseX: 0, poseY: 0, poseTh: 0 }
     })
-    await expect(page.getByTestId('loc3d-tracking-badge')).toContainText('定位跟踪中', { timeout: 10_000 })
+    await expect(page.getByTestId('loc3d-tracking-badge')).toContainText('定位成功', { timeout: 10_000 })
+    await expect(page.getByTestId('loc3d-anomaly-detail')).toHaveCount(0)
 
     // 5c. 异常态前端验收：发布第二张 3D 图并注入加载失败/ERROR/索引未保存重试闭环
     await page.getByTestId('tab-mapping-drafts').click()
@@ -112,11 +114,13 @@ test('用例19：手机/PC 端统一车端地图管理、2D/3D 定位模式切�
     await expect(page.getByTestId('map-index-unsaved-banner')).toHaveCount(0, { timeout: 10_000 })
     await expect(page.getByTestId('configured-map-name')).toHaveText(`${asset3d2}/project.json`, { timeout: 10_000 })
 
-    // 5c-3. 注入 ERROR 态 -> 地图安装显示红色「定位异常」、定位状态显示红色「定位异常 (ERROR)」
+    // 5c-3. 注入 ERROR 态 -> 地图安装显示红色「定位异常」、定位状态显示「定位异常」并展开 ERROR 详情
     await request.post('http://127.0.0.1:8080/api/debug/loc3d', { data: { phase_name: 'ERROR', last_map_error: 'ndt fatal', detail: 'ndt fatal' } })
     await expect(page.getByTestId('loc3d-install-badge')).toContainText('定位异常', { timeout: 10_000 })
     await expect(page.getByTestId('loc3d-install-badge')).toHaveClass(/danger/)
-    await expect(page.getByTestId('loc3d-tracking-badge')).toContainText('定位异常 (ERROR)', { timeout: 10_000 })
+    await expect(page.getByTestId('loc3d-tracking-badge')).toContainText('定位异常', { timeout: 10_000 })
+    await expect(page.getByTestId('loc3d-anomaly-detail')).toContainText('定位异常 (ERROR)', { timeout: 10_000 })
+    await expect(page.getByTestId('loc3d-anomaly-detail')).toContainText('ndt fatal', { timeout: 10_000 })
     await request.post('http://127.0.0.1:8080/api/debug/loc3d', { data: { reset: true } })
 
     // 6. 打开 3D 地图编辑器：隐藏「另存为」、确认深色 HUD 下主按钮文字为深色（非绿底白字）

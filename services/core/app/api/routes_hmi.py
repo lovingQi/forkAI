@@ -1,6 +1,7 @@
 """车载屏接口。全部需要已配对。设了密码后，写设置、改话术、切换或保存正式地图需要解锁凭证。"""
 import asyncio
 import json
+import math
 import re
 from urllib.parse import quote
 from fastapi import APIRouter, Depends, Request
@@ -9,6 +10,12 @@ from fastapi.responses import JSONResponse, Response
 from ..config import now_ms
 from ..faults import get_catalog
 from ..hmi.info import collect_info
+from ..hmi.auto_localize import (
+    AutoLocalizeCoordinator,
+    AutoLocalizeError,
+    match_main_laser_to_map,
+    verify_live_candidate_consistency,
+)
 from ..hmi.maps import (
     TraverseMapDeployService,
     VehicleMapError,
@@ -210,6 +217,11 @@ async def hmi_fault_catalog(_client_id: str = Depends(auth)):
 
 @router.post("/api/hmi/run-adhoc")
 async def run_adhoc(request: Request, _client_id: str = Depends(auth)):
+    if _auto_loc(request).is_busy:
+        return JSONResponse(
+            status_code=409,
+            content={"succeed": False, "error": "auto_localize_busy", "message": "自动定位校准进行中，禁止启动任务"},
+        )
     flow = await read_body(request)
     meta = flow.get("meta") if isinstance(flow.get("meta"), dict) else {}
     flow["meta"] = {**meta, "hidden": True, "source": "hmi"}
@@ -369,6 +381,453 @@ def _tmaps(request: Request) -> TraverseMapDeployService:
         svc = TraverseMapDeployService(request.app.state.cfg)
         request.app.state.traverse_maps = svc
     return svc
+
+
+def _auto_loc(request: Request) -> AutoLocalizeCoordinator:
+    coord = getattr(request.app.state, "auto_localize", None)
+    if coord is None:
+        coord = AutoLocalizeCoordinator()
+        request.app.state.auto_localize = coord
+    return coord
+
+
+def _need_auto_localize_write_access(request: Request, client_id: str) -> JSONResponse | None:
+    """远程客户端修改车端位姿需持有现场锁；本地车载屏直接放行（sessions 缺失时 fail-closed）。"""
+    sessions = getattr(request.app.state, "sessions", None)
+    if sessions is not None and (sessions.is_local(client_id) or sessions.has_site(client_id)):
+        return None
+    return JSONResponse(
+        status_code=403,
+        content={"succeed": False, "error": "no_site", "message": "远程客户端执行自动定位校准需先获取现场锁"},
+    )
+
+
+def _auto_localize_motion_block(state: dict | None) -> tuple[str, str] | None:
+    """自动定位专用静止门控（对缺失/非法遥测 fail-closed，且返回精准提示）。"""
+    if not isinstance(state, dict):
+        return "motion_state_unknown", "无法读取车端运动状态，禁止自动重定位"
+    mode_raw = str(state.get("mode") or "").strip()
+    if not mode_raw:
+        return "motion_state_unknown", "车端运行模式缺失，无法确认车辆静止"
+    if mode_raw.lower() not in ("idle", "stop", "stopped"):
+        return "robot_moving", f"车辆当前处于 {mode_raw} 状态，禁止自动重定位"
+
+    raw_vel = state.get("vel")
+    if raw_vel is None or (isinstance(raw_vel, str) and not raw_vel.strip()):
+        return "motion_state_unknown", "车端速度遥测缺失，无法确认车辆静止"
+    vals: list[float] = []
+    if isinstance(raw_vel, (list, tuple)):
+        if len(raw_vel) < 3:
+            return "motion_state_unknown", "车端速度字段不完整，无法确认车辆静止"
+        for item in raw_vel[:3]:
+            try:
+                v = float(item)
+            except (TypeError, ValueError):
+                return "motion_state_unknown", "车端速度字段无效，无法确认车辆静止"
+            if not math.isfinite(v):
+                return "motion_state_unknown", "车端速度字段包含非法数值，无法确认车辆静止"
+            vals.append(v)
+        vel_busy = abs(vals[0]) > 10.0 or abs(vals[1]) > 10.0 or abs(vals[2]) > 0.05
+    elif isinstance(raw_vel, str):
+        parts = [p.strip() for p in raw_vel.split(",") if p.strip()]
+        if len(parts) < 3:
+            return "motion_state_unknown", "车端速度字段不完整，无法确认车辆静止"
+        for item in parts[:3]:
+            try:
+                v = float(item)
+            except ValueError:
+                return "motion_state_unknown", "车端速度字段无效，无法确认车辆静止"
+            if not math.isfinite(v):
+                return "motion_state_unknown", "车端速度字段包含非法数值，无法确认车辆静止"
+            vals.append(v)
+        # 真车 "v,w,vy"（mm/s, deg/s, mm/s）
+        vel_busy = abs(vals[0]) > 10.0 or abs(vals[1]) > 1.0 or abs(vals[2]) > 10.0
+    else:
+        return "motion_state_unknown", "车端速度字段格式不支持，无法确认车辆静止"
+    if vel_busy:
+        return "robot_moving", "车辆正在运动或旋转，禁止自动重定位"
+
+    ws = state.get("wheel_speed")
+    if isinstance(ws, (int, float)) and not isinstance(ws, bool) and math.isfinite(float(ws)):
+        if abs(float(ws)) > 10.0:
+            return "robot_moving", "车轮速度非零，禁止自动重定位"
+
+    cognition = state.get("cognition")
+    if isinstance(cognition, dict):
+        mission = cognition.get("mission")
+        mstatus = str(mission.get("status") or "").strip().lower() if isinstance(mission, dict) else ""
+        if mstatus in ("running", "held") or bool(cognition.get("pending_consult")):
+            return "mission_busy", "车端认知任务执行中，禁止自动重定位"
+
+    cur_routes = state.get("current_routes")
+    if not isinstance(cur_routes, dict) or not isinstance(cur_routes.get("routes"), str):
+        return "route_unknown", "无法确认车端路线状态，禁止自动重定位"
+    rname = str(cur_routes.get("routes") or "").strip()
+    if rname == "ActiveMode" and mode_raw.lower() in ("idle", "stop", "stopped"):
+        pass
+    elif rname and rname != "TEMP_DEFAULT":
+        return "route_busy", f"车端正在执行路线（{rname}），禁止自动重定位"
+    return None
+
+
+async def _check_auto_localize_safety(
+    request: Request,
+    *,
+    expected_map_name: str = "",
+    expected_loc_mode: str = "",
+    expected_map_epoch: int | None = None,
+) -> tuple[dict | None, str, dict | None, tuple[str, str, int] | None]:
+    """一键自动定位前置/下发前安全门控（3D 服务不可达与遥测缺失均严格 fail-closed）。"""
+    flow_status = str(request.app.state.flow_engine.status().get("flowStatus") or "idle")
+    if flow_status == "running":
+        return None, "2d", None, ("flow_running", "任务流执行中，禁止自动重定位", 409)
+    if flow_status == "paused":
+        return None, "2d", None, ("flow_paused", "任务流暂停中，禁止自动重定位", 409)
+
+    state, online = await _fetch_jarvis_state(request)
+    if not online or not isinstance(state, dict):
+        return None, "2d", None, ("vehicle_offline", "车端离线，无法执行自动定位校准", 502)
+
+    busy = _auto_localize_motion_block(state)
+    if busy:
+        return None, "2d", None, (busy[0], busy[1], 409)
+
+    cur_map = str(state.get("map_name") or "").strip()
+    if expected_map_name and cur_map != expected_map_name:
+        return None, "2d", None, ("map_changed", "当前运行地图已变更，请重新扫描主激光轮廓", 409)
+
+    loc_mode = _effective_localization_mode(request, state, online)
+    if expected_loc_mode and loc_mode != expected_loc_mode:
+        return None, loc_mode, None, ("mode_changed", "定位模式已变更，请重新扫描主激光轮廓", 409)
+
+    loc_raw: dict | None = None
+    if loc_mode == "3d":
+        try:
+            resp = await asyncio.wait_for(request.app.state.jarvis.get_localization_state(refresh=True), timeout=3.0)
+            if isinstance(resp, dict):
+                loc_raw = resp
+        except Exception:
+            loc_raw = None
+
+        if not isinstance(loc_raw, dict):
+            return None, loc_mode, None, ("loc3d_unavailable", "3D 定位状态服务不可达，暂不允许执行自动定位", 503)
+
+        switch_state = str(loc_raw.get("switch_state") or "idle")
+        if switch_state == "loading":
+            return None, loc_mode, loc_raw, ("loc3d_loading", "3D 地图正在切换加载中，请等待完成后再执行自动定位", 409)
+
+        if not bool(loc_raw.get("available")):
+            return None, loc_mode, loc_raw, ("loc3d_unavailable", "3D 定位状态服务不可用，暂不允许执行自动定位", 503)
+
+        phase_val = loc_raw.get("phase")
+        phase = int(phase_val) if isinstance(phase_val, (int, float)) and not isinstance(phase_val, bool) else -1
+        phase_name = str(loc_raw.get("phase_name") or "")
+        if bool(loc_raw.get("map_loading")) or phase == 1 or phase_name == "LOADING_MAP":
+            return None, loc_mode, loc_raw, ("loc3d_loading", "3D 地图正在加载中，请等待加载完成后再执行自动定位", 409)
+        if phase == 100 or phase_name == "ERROR":
+            detail = str(loc_raw.get("detail") or loc_raw.get("last_map_error") or "")
+            return None, loc_mode, loc_raw, ("loc3d_node_error", f"3D 定位节点处于异常状态（ERROR）{'：' + detail if detail else ''}，请先排查定位节点", 409)
+        if phase == 0 or phase_name == "WAITING_SENSORS" or not bool(loc_raw.get("scan_seen")) or not bool(loc_raw.get("odom_available")):
+            return None, loc_mode, loc_raw, ("loc3d_waiting_sensors", "3D 定位传感器输入未就绪（点云或里程计缺失），禁止自动定位", 409)
+        if phase == 2 or phase_name == "WAITING_MAP" or not bool(loc_raw.get("map_ready")):
+            return None, loc_mode, loc_raw, ("loc3d_map_not_ready", "3D 定位地图尚未就绪，请等待地图就绪后再执行自动定位", 409)
+        if phase not in (3, 4, 5) and phase_name not in ("WAITING_INITIAL_POSE", "INITIALIZING", "TRACKING"):
+            return None, loc_mode, loc_raw, ("loc3d_invalid_phase", f"3D 定位处于未知阶段（phase={phase}），禁止自动定位", 409)
+
+        cur_epoch = int(loc_raw.get("map_epoch") or 0)
+        if expected_map_epoch is not None and cur_epoch != expected_map_epoch:
+            return None, loc_mode, loc_raw, ("map_changed", "3D 定位地图已重载或变更（map_epoch 变化），请重新扫描轮廓", 409)
+
+    return state, loc_mode, loc_raw, None
+
+
+@router.post("/api/hmi/localize/auto")
+async def hmi_auto_localize(request: Request, client_id: str = Depends(auth)):
+    """一键自动定位校准：仅用主激光 `laser` 轮廓比对当前地图底图 ObsPoints，高置信无歧义自动下发并闭环验证，否则返回预览候选。"""
+    body = await read_body(request)
+    mode = str((body or {}).get("mode") or "auto").strip().lower()
+    if mode not in ("auto", "preview"):
+        return JSONResponse(status_code=400, content={"succeed": False, "error": "invalid_params", "message": "mode 仅支持 auto 或 preview"})
+
+    if mode == "auto":
+        denied = _need_auto_localize_write_access(request, client_id)
+        if denied:
+            return denied
+
+    coord = _auto_loc(request)
+    if coord.is_busy:
+        return JSONResponse(
+            status_code=409,
+            content={"succeed": False, "error": "auto_localize_busy", "message": "自动定位校准正在进行中，请稍候"},
+        )
+
+    async with coord.operation():
+        state, loc_mode, pre_loc, err = await _check_auto_localize_safety(request)
+        if err is not None:
+            return JSONResponse(status_code=err[2], content={"succeed": False, "error": err[0], "message": err[1]})
+        assert state is not None
+
+        try:
+            map_resp = await asyncio.wait_for(request.app.state.jarvis.get_map(), timeout=10.0)
+        except Exception:
+            return JSONResponse(
+                status_code=502,
+                content={"succeed": False, "error": "map_unavailable", "message": "无法获取车端当前地图底图数据"},
+            )
+        state_map_name = str(state.get("map_name") or "").strip()
+        resp_map_name = str((map_resp or {}).get("name") or "").strip() if isinstance(map_resp, dict) else ""
+        if state_map_name and resp_map_name and state_map_name != resp_map_name:
+            return JSONResponse(
+                status_code=409,
+                content={"succeed": False, "error": "map_changed", "message": "读取地图期间车端地图已切换，请重试"},
+            )
+        map_name = resp_map_name or state_map_name
+        map_data = (map_resp or {}).get("data") if isinstance(map_resp, dict) else None
+        if not isinstance(map_data, dict):
+            return JSONResponse(
+                status_code=422,
+                content={"succeed": False, "error": "map_unavailable", "message": "当前车端地图缺少有效底图结构（data）"},
+            )
+
+        try:
+            match = await asyncio.to_thread(match_main_laser_to_map, state, map_name, map_data)
+        except AutoLocalizeError as exc:
+            return JSONResponse(
+                status_code=exc.status,
+                content={"succeed": False, "error": exc.code, "message": exc.message},
+            )
+
+        if not match.get("matched"):
+            return {
+                "succeed": False,
+                "status": "no_match",
+                "mapName": map_name,
+                "localizationMode": loc_mode,
+                "message": match.get("decisionReason") or "未找到匹配的主激光轮廓位姿",
+                **match,
+            }
+
+        pre_epoch = int((pre_loc or {}).get("map_epoch") or 0) if loc_mode == "3d" else 0
+        session_id = coord.create_session(map_name, match, localization_mode=loc_mode, map_epoch=pre_epoch)
+        if mode == "preview" or match.get("decision") != "auto_apply":
+            return {
+                "succeed": True,
+                "status": "needs_confirm",
+                "sessionId": session_id,
+                "mapName": map_name,
+                "localizationMode": loc_mode,
+                "message": match.get("decisionReason") or "请在地图上核对主激光轮廓预览后确认",
+                **match,
+            }
+
+        top1 = match["candidates"][0]
+
+        async def _recheck():
+            _, _, _, g_err = await _check_auto_localize_safety(
+                request,
+                expected_map_name=map_name,
+                expected_loc_mode=loc_mode,
+                expected_map_epoch=pre_epoch if loc_mode == "3d" else None,
+            )
+            return g_err
+
+        try:
+            verify = await coord.apply_and_verify(
+                jarvis=request.app.state.jarvis,
+                pose=top1,
+                localization_mode=loc_mode,
+                safety_check=_recheck,
+                motion_check=_auto_localize_motion_block,
+                pre_loc_state=pre_loc,
+            )
+        except AutoLocalizeError as exc:
+            return JSONResponse(
+                status_code=exc.status,
+                content={"succeed": False, "error": exc.code, "message": exc.message, "sessionId": session_id},
+            )
+        except JarvisError as exc:
+            return JSONResponse(
+                status_code=502,
+                content={"succeed": False, "error": "jarvis_unreachable", "message": f"下发重定位通信失败：{exc}", "sessionId": session_id},
+            )
+
+        ver_out = dict(verify)
+        if isinstance(ver_out.get("localizationState"), dict):
+            ver_out["localizationState"] = _normalize_loc3d_state(ver_out["localizationState"])
+
+        if verify.get("converged"):
+            coord.drop_session(session_id)
+            return {
+                "succeed": True,
+                "status": "succeeded",
+                "sessionId": "",
+                "mapName": map_name,
+                "localizationMode": loc_mode,
+                "appliedCandidateIndex": 0,
+                "appliedPose": ver_out.get("appliedPose"),
+                "verification": ver_out,
+                "message": ver_out.get("message") or "自动定位成功",
+                **match,
+            }
+
+        return {
+            "succeed": False,
+            "status": "needs_confirm",
+            "verifyFailed": True,
+            "sessionId": session_id,
+            "mapName": map_name,
+            "localizationMode": loc_mode,
+            "appliedCandidateIndex": 0,
+            "appliedPose": ver_out.get("appliedPose"),
+            "verification": ver_out,
+            "message": ver_out.get("message") or "自动重定位未在预期时间内收敛，请在地图上切换候选或手动微调",
+            **match,
+        }
+
+
+@router.post("/api/hmi/localize/auto/confirm")
+async def hmi_auto_localize_confirm(request: Request, client_id: str = Depends(auth)):
+    """人工确认预览候选后即时复验主激光一致性、下发 `/api/control/localize` 并闭环验证定位状态。"""
+    denied = _need_auto_localize_write_access(request, client_id)
+    if denied:
+        return denied
+
+    body = await read_body(request)
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400, content={"succeed": False, "error": "invalid_params", "message": "无效请求体"})
+
+    session_id = str(body.get("sessionId") or "").strip()
+    try:
+        cand_idx = int(body.get("candidateIndex", 0))
+    except (TypeError, ValueError):
+        return JSONResponse(status_code=400, content={"succeed": False, "error": "invalid_params", "message": "candidateIndex 必须为整数"})
+
+    coord = _auto_loc(request)
+    if coord.is_busy:
+        return JSONResponse(
+            status_code=409,
+            content={"succeed": False, "error": "auto_localize_busy", "message": "自动定位校准正在进行中，请稍候"},
+        )
+
+    async with coord.operation():
+        if not session_id:
+            return JSONResponse(status_code=400, content={"succeed": False, "error": "session_required", "message": "缺少预览会话编号（sessionId）"})
+        sess = coord.get_session(session_id)
+        if sess is None:
+            return JSONResponse(
+                status_code=410,
+                content={"succeed": False, "error": "session_expired", "message": "自动定位预览会话已过期，请重新扫描主激光轮廓"},
+            )
+        candidates = sess.get("candidates") or []
+        if cand_idx < 0 or cand_idx >= len(candidates):
+            return JSONResponse(status_code=400, content={"succeed": False, "error": "invalid_candidate", "message": "候选位姿索引越界"})
+
+        expected_map = str(sess.get("map_name") or "")
+        expected_mode = str(sess.get("localization_mode") or "")
+        expected_epoch = int(sess.get("map_epoch") or 0) if expected_mode == "3d" else None
+        state_now, loc_mode, pre_loc, err = await _check_auto_localize_safety(
+            request,
+            expected_map_name=expected_map,
+            expected_loc_mode=expected_mode,
+            expected_map_epoch=expected_epoch,
+        )
+        if err is not None:
+            if err[0] in ("map_changed", "mode_changed"):
+                coord.drop_session(session_id)
+            return JSONResponse(status_code=err[2], content={"succeed": False, "error": err[0], "message": err[1]})
+        assert state_now is not None
+
+        chosen = candidates[cand_idx]
+
+        # 防预览窗口内车体位移 TOCTOU：用当前实时主激光复核候选轮廓一致性
+        try:
+            map_resp = await asyncio.wait_for(request.app.state.jarvis.get_map(), timeout=10.0)
+            map_data = (map_resp or {}).get("data") if isinstance(map_resp, dict) else None
+            if not isinstance(map_data, dict):
+                raise AutoLocalizeError("map_unavailable", "无法获取当前地图底图以复验轮廓", 502)
+            consistent, live_metrics = await asyncio.to_thread(
+                verify_live_candidate_consistency,
+                state_now,
+                expected_map,
+                map_data,
+                chosen,
+            )
+        except AutoLocalizeError as exc:
+            return JSONResponse(status_code=exc.status, content={"succeed": False, "error": exc.code, "message": exc.message})
+        except Exception:
+            return JSONResponse(status_code=502, content={"succeed": False, "error": "map_unavailable", "message": "复验实时主激光轮廓失败"})
+
+        if not consistent:
+            coord.drop_session(session_id)
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "succeed": False,
+                    "error": "pose_stale_rescan_required",
+                    "message": (
+                        f"主激光实时轮廓与预览候选偏差过大（实时重合率 {round(live_metrics['inlierRatio'] * 100)}%），"
+                        "车体可能已移动或环境变化，请重新点击「一键自动定位」扫描"
+                    ),
+                },
+            )
+
+        async def _recheck():
+            _, _, _, g_err = await _check_auto_localize_safety(
+                request,
+                expected_map_name=expected_map,
+                expected_loc_mode=expected_mode,
+                expected_map_epoch=expected_epoch,
+            )
+            return g_err
+
+        try:
+            verify = await coord.apply_and_verify(
+                jarvis=request.app.state.jarvis,
+                pose=chosen,
+                localization_mode=loc_mode,
+                safety_check=_recheck,
+                motion_check=_auto_localize_motion_block,
+                pre_loc_state=pre_loc,
+            )
+        except AutoLocalizeError as exc:
+            return JSONResponse(
+                status_code=exc.status,
+                content={"succeed": False, "error": exc.code, "message": exc.message},
+            )
+        except JarvisError as exc:
+            return JSONResponse(
+                status_code=502,
+                content={"succeed": False, "error": "jarvis_unreachable", "message": f"下发重定位通信失败：{exc}"},
+            )
+
+        ver_out = dict(verify)
+        if isinstance(ver_out.get("localizationState"), dict):
+            ver_out["localizationState"] = _normalize_loc3d_state(ver_out["localizationState"])
+
+        if verify.get("converged"):
+            coord.drop_session(session_id)
+            return {
+                "succeed": True,
+                "status": "succeeded",
+                "mapName": expected_map,
+                "localizationMode": loc_mode,
+                "appliedCandidateIndex": cand_idx,
+                "appliedPose": ver_out.get("appliedPose"),
+                "verification": ver_out,
+                "message": ver_out.get("message") or "自动定位成功",
+            }
+
+        return {
+            "succeed": False,
+            "status": "verify_failed",
+            "sessionId": session_id,
+            "mapName": expected_map,
+            "localizationMode": loc_mode,
+            "appliedCandidateIndex": cand_idx,
+            "appliedPose": ver_out.get("appliedPose"),
+            "verification": ver_out,
+            "message": ver_out.get("message") or "重定位后未能确认收敛，请尝试其他候选或手动重定位",
+        }
 
 
 def _map_err_response(exc: VehicleMapError) -> JSONResponse:
@@ -563,6 +1022,11 @@ def _normalize_loc3d_state(raw: dict | None) -> dict:
 
 
 async def _activate_vehicle_map(request: Request, raw_name: str, *, reload_3d: bool = False) -> JSONResponse | dict:
+    if _auto_loc(request).is_busy:
+        return JSONResponse(
+            status_code=409,
+            content={"succeed": False, "error": "auto_localize_busy", "message": "自动定位校准进行中，禁止切换或重载地图"},
+        )
     vmaps = _vmaps(request)
     try:
         # 确保目标地图（2D 单文件或 3D 地图包）存在且 UMCL 有效
@@ -817,6 +1281,11 @@ async def hmi_set_map_mode(request: Request, client_id: str = Depends(auth)):
     denied = _need_map_write_access(request, client_id)
     if denied:
         return denied
+    if _auto_loc(request).is_busy:
+        return JSONResponse(
+            status_code=409,
+            content={"succeed": False, "error": "auto_localize_busy", "message": "自动定位校准进行中，禁止切换定位模式"},
+        )
     body = await read_body(request)
     try:
         clean_mode = normalize_localization_mode(body.get("mode"))

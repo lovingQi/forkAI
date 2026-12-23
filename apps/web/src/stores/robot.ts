@@ -64,9 +64,14 @@ export interface LocalizationStateSnapshot {
 
 function parseLocalizationState(raw: any): LocalizationStateSnapshot | null {
   if (!raw || typeof raw !== 'object') return null
+  const rawPhase = raw.phase
+  const parsedPhase =
+    rawPhase !== undefined && rawPhase !== null && rawPhase !== '' && Number.isFinite(Number(rawPhase))
+      ? Number(rawPhase)
+      : -1
   return {
     available: Boolean(raw.available),
-    phase: Number(raw.phase) || 0,
+    phase: parsedPhase,
     phaseName: String(raw.phase_name ?? raw.phaseName ?? ''),
     scanSeen: Boolean(raw.scan_seen ?? raw.scanSeen),
     odomAvailable: Boolean(raw.odom_available ?? raw.odomAvailable),
@@ -233,6 +238,8 @@ const MAP_RETRY_COOLDOWN_MS = 10_000
 let loadInitialInFlight: Promise<void> | null = null
 let laserConsumers = 0
 let lastLaserParseAt = 0
+/** 非响应式记录最近一次 available=true 的时间戳，仅跌落不可用时同步到 store 避免 1Hz 无效重绘 */
+let lastLocSuccessAtRaw = 0
 
 export const useRobotStore = defineStore('robot', {
   state: () => ({
@@ -246,6 +253,7 @@ export const useRobotStore = defineStore('robot', {
     localizationMode: '' as '' | '2d' | '3d',
     localizationState: null as LocalizationStateSnapshot | null,
     localizationStateReceivedAt: 0,
+    lastLocStateSuccessAtMs: 0,
     mapVersion: 0,
     mapListVersion: 0,
     score: 0,
@@ -462,11 +470,19 @@ export const useRobotStore = defineStore('robot', {
       }
       if (msg.localization_state !== undefined) {
         const parsedLoc = parseLocalizationState(msg.localization_state)
+        if (parsedLoc?.available) {
+          lastLocSuccessAtRaw = parsedLoc.updatedAtMs > 0 ? parsedLoc.updatedAtMs : Date.now()
+        } else if (lastLocSuccessAtRaw > 0 && this.lastLocStateSuccessAtMs !== lastLocSuccessAtRaw) {
+          this.lastLocStateSuccessAtMs = lastLocSuccessAtRaw
+        }
         if (!localizationStateEqual(this.localizationState, parsedLoc)) {
           this.localizationState = parsedLoc
           this.localizationStateReceivedAt = Date.now()
         }
       } else if (msg.type === 'low' || msg.alarm !== undefined) {
+        if (lastLocSuccessAtRaw > 0 && this.lastLocStateSuccessAtMs !== lastLocSuccessAtRaw) {
+          this.lastLocStateSuccessAtMs = lastLocSuccessAtRaw
+        }
         if (this.localizationState !== null) {
           this.localizationState = null
           this.localizationStateReceivedAt = Date.now()
@@ -598,17 +614,32 @@ export const useRobotStore = defineStore('robot', {
       wsClient.connect()
     },
 
+    recordLocalizationState(snap: LocalizationStateSnapshot | null) {
+      if (snap?.available) {
+        lastLocSuccessAtRaw = snap.updatedAtMs > 0 ? snap.updatedAtMs : Date.now()
+      } else if (lastLocSuccessAtRaw > 0 && this.lastLocStateSuccessAtMs !== lastLocSuccessAtRaw) {
+        this.lastLocStateSuccessAtMs = lastLocSuccessAtRaw
+      }
+      if (!localizationStateEqual(this.localizationState, snap)) {
+        this.localizationState = snap
+        this.localizationStateReceivedAt = Date.now()
+      }
+    },
+
     disconnectWs() {
       if (wsClient) {
         wsClient.close()
         wsClient = null
       }
       this.connected = false
+      this.localizationMode = ''
       this.steerAngle = null
       this.wheelSpeed = null
       this.truckState = ''
       this.localizationState = null
       this.localizationStateReceivedAt = 0
+      lastLocSuccessAtRaw = 0
+      this.lastLocStateSuccessAtMs = 0
       this.faults = emptyVehicleFaults()
       this.driverStatus = null
       this.faultsKnown = false

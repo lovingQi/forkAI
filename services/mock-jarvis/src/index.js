@@ -358,6 +358,8 @@ const state = {
   // 与仿真地图 PathPoint p1 同坐标系（mm）；无地图时仍可用该演示位姿
   // pose[2] 为度（对齐真车 /api/state pose.th）
   pose: [-11696, -624, 90],
+  // 调试用真实物理位姿（null 表示与 state.pose 一致；非空时模拟切图后上报 pose 与实际激光轮廓错位）
+  true_pose: null,
   vel: [0, 0, 0],
   steer_angle: 0, // 舵轮实时转向角（度，左正右负，对齐真车 jodom_flt.wheel_angle）
   wheel_speed: 0, // 舵轮线速度（mm/s，对齐真车 jodom_flt.wheel_speed * 1000）
@@ -1171,16 +1173,101 @@ function laserPoints(pts) {
   return pts.map(([px, py]) => `${Math.round(px)} ${Math.round(py)}`).join(' ') + ' '
 }
 
+let cachedObsPoints = []
+let cachedObsMd5 = ''
+
+function flatObsPoints() {
+  if (!mapData || !Array.isArray(mapData.ObsPoints)) return []
+  if (cachedObsMd5 === activeMapMd5 && cachedObsPoints.length > 0) return cachedObsPoints
+  const pts = []
+  for (const row of mapData.ObsPoints) {
+    if (!Array.isArray(row) || row.length < 2) continue
+    const ox = Number(row[0])
+    if (!Number.isFinite(ox)) continue
+    for (let i = 1; i < row.length; i++) {
+      const oy = Number(row[i])
+      if (Number.isFinite(oy)) pts.push([ox, oy])
+    }
+  }
+  cachedObsPoints = pts
+  cachedObsMd5 = activeMapMd5
+  return pts
+}
+
+let cachedMainLaserKey = ''
+let cachedMainLaserPts = []
+
+function simulatedMainLaserGlobal() {
+  const obs = flatObsPoints()
+  const [rx, ry, rthDeg] = state.pose
+  if (obs.length < 20) {
+    return [
+      [rx + 800, ry + 200],
+      [rx + 900, ry],
+      [rx + 800, ry - 200]
+    ]
+  }
+  const src = Array.isArray(state.true_pose) && state.true_pose.length >= 3 ? state.true_pose : state.pose
+  const key = `${activeMapMd5}|${rx},${ry},${rthDeg}|${src[0]},${src[1]},${src[2]}`
+  if (key === cachedMainLaserKey && cachedMainLaserPts.length > 0) {
+    return cachedMainLaserPts
+  }
+  const [tx, ty, tthDeg] = src
+  const trad = (tthDeg * Math.PI) / 180
+  const tc = Math.cos(trad)
+  const ts = Math.sin(trad)
+  const BINS = 180
+  const bestR2 = new Float64Array(BINS).fill(Infinity)
+  const bestLx = new Float64Array(BINS)
+  const bestLy = new Float64Array(BINS)
+  const maxR2 = 15000 * 15000
+  const minR2 = 250 * 250
+
+  for (let i = 0; i < obs.length; i++) {
+    const dx = obs[i][0] - tx
+    const dy = obs[i][1] - ty
+    const r2 = dx * dx + dy * dy
+    if (r2 < minR2 || r2 > maxR2) continue
+    const lx = dx * tc + dy * ts
+    const ly = -dx * ts + dy * tc
+    const ang = Math.atan2(ly, lx)
+    const b = Math.min(BINS - 1, Math.max(0, Math.floor(((ang + Math.PI) / (2 * Math.PI)) * BINS)))
+    if (r2 < bestR2[b]) {
+      bestR2[b] = r2
+      bestLx[b] = lx
+      bestLy[b] = ly
+    }
+  }
+
+  const rrad = (rthDeg * Math.PI) / 180
+  const rc = Math.cos(rrad)
+  const rs = Math.sin(rrad)
+  const out = []
+  for (let b = 0; b < BINS; b++) {
+    if (!Number.isFinite(bestR2[b])) continue
+    const lx = bestLx[b]
+    const ly = bestLy[b]
+    out.push([rx + lx * rc - ly * rs, ry + lx * rs + ly * rc])
+  }
+  const result =
+    out.length < 12
+      ? [
+          [rx + 800, ry + 200],
+          [rx + 900, ry],
+          [rx + 800, ry - 200]
+        ]
+      : out
+  cachedMainLaserKey = key
+  cachedMainLaserPts = result
+  return result
+}
+
 function laserData() {
   const [x, y] = state.pose
   const groups = [
     {
       name: 'laser',
-      pts: [
-        [x + 800, y + 200],
-        [x + 900, y],
-        [x + 800, y - 200]
-      ]
+      pts: simulatedMainLaserGlobal()
     },
     {
       name: 'laser_back',
@@ -1643,15 +1730,44 @@ function handleControl(action, payload) {
         const th = Number(p.poseTh)
         if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(th)) {
           state.pose = [x, y, th]
-          if (state.localization_mode === '3d' && loc3d.map_ready && !loc3d.map_loading && loc3d.phase_name !== 'ERROR') {
-            loc3d.phase = PHASE_CODES.TRACKING
-            loc3d.phase_name = 'TRACKING'
-            loc3d.initialized = true
-            loc3d.health_available = true
-            loc3d.detail = 'localization health is available'
+          let closeToTruth = true
+          if (Array.isArray(state.true_pose) && state.true_pose.length >= 3) {
+            const dist = Math.hypot(x - state.true_pose[0], y - state.true_pose[1])
+            const dth = Math.abs((((th - state.true_pose[2]) + 180) % 360 + 360) % 360 - 180)
+            closeToTruth = dist <= 500 && dth <= 15
+            if (closeToTruth) {
+              state.true_pose = null
+              state.alarm = 'normal'
+              state.score = 0.96
+            } else {
+              state.score = 0.25
+              if (state.localization_mode !== '3d') state.alarm = 'lost'
+            }
+          }
+          if (
+            state.localization_mode === '3d' &&
+            loc3d.available &&
+            loc3d.map_ready &&
+            !loc3d.map_loading &&
+            loc3d.phase_name !== 'ERROR' &&
+            loc3d.phase_name !== 'WAITING_SENSORS'
+          ) {
+            if (closeToTruth) {
+              loc3d.phase = PHASE_CODES.TRACKING
+              loc3d.phase_name = 'TRACKING'
+              loc3d.initialized = true
+              loc3d.health_available = true
+              loc3d.detail = 'localization health is available'
+            } else {
+              loc3d.phase = PHASE_CODES.WAITING_INITIAL_POSE
+              loc3d.phase_name = 'WAITING_INITIAL_POSE'
+              loc3d.initialized = false
+              loc3d.health_available = false
+              loc3d.detail = 'initial pose did not converge to map'
+            }
             loc3d.updated_at_ms = Date.now()
           }
-          console.log(`【mock车】localize pose=${x},${y},${th}`)
+          console.log(`【mock车】localize pose=${x},${y},${th} converged=${closeToTruth}`)
         }
       }
       break
@@ -1801,6 +1917,14 @@ const server = http.createServer((req, res) => {
       if (Array.isArray(p.vel) && p.vel.length >= 3) {
         state.vel = [Number(p.vel[0]) || 0, Number(p.vel[1]) || 0, Number(p.vel[2]) || 0]
       }
+      if (Array.isArray(p.pose) && p.pose.length >= 3) {
+        state.pose = [Number(p.pose[0]) || 0, Number(p.pose[1]) || 0, Number(p.pose[2]) || 0]
+      }
+      if (p.true_pose === null) {
+        state.true_pose = null
+      } else if (Array.isArray(p.true_pose) && p.true_pose.length >= 3) {
+        state.true_pose = [Number(p.true_pose[0]) || 0, Number(p.true_pose[1]) || 0, Number(p.true_pose[2]) || 0]
+      }
       if (p.steer_angle !== undefined) state.steer_angle = Number(p.steer_angle) || 0
       if (p.wheel_speed !== undefined) state.wheel_speed = Number(p.wheel_speed) || 0
       if (p.omitSteer !== undefined) state.omitSteer = !!p.omitSteer
@@ -1880,6 +2004,8 @@ const server = http.createServer((req, res) => {
         succeed: true,
         battery: state.battery,
         score: state.score,
+        pose: [...state.pose],
+        true_pose: state.true_pose ? [...state.true_pose] : null,
         steer_angle: state.omitSteer ? undefined : Number(state.steer_angle.toFixed(2)),
         wheel_speed: state.omitSteer ? undefined : Number(state.wheel_speed.toFixed(1)),
         alarm: alarmOf(),

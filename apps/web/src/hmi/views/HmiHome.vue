@@ -68,6 +68,16 @@
           >
             查看详情
           </button>
+          <button
+            v-else-if="coaching.action === 'auto_localize'"
+            type="button"
+            data-testid="hmi-home-auto-localize"
+            class="coaching-btn"
+            :class="coaching.tone"
+            @click="hmi.openAutoLocalize(true)"
+          >
+            一键自动定位
+          </button>
         </div>
       </div>
 
@@ -204,7 +214,8 @@ import { buildQuick } from '@/hmi/quickTemplates'
 import { useConsoleStore } from '@/stores/console'
 import { useRobotStore } from '@/stores/robot'
 import { resolveTaskError, resolveVehicleFault, sortResolvedFaults } from '@/utils/faults'
-import { formatMapDisplay, isLocScoreLow } from '@/utils/telemetry'
+import { evaluateLocalizationStatus } from '@/utils/localization'
+import { formatMapDisplay } from '@/utils/telemetry'
 import { OBSTACLE_META, resolveObstacleDir, type ObstacleDir } from '@/utils/truckState'
 import HmiDriveCluster from '@/hmi/components/HmiDriveCluster.vue'
 import HmiEntryTile from '@/hmi/components/HmiEntryTile.vue'
@@ -220,20 +231,20 @@ const box = { confirmButtonText: '确定', cancelButtonText: '取消' }
 
 const savedFlows = ref<FlowSummary[] | null>(null)
 
-// 单一严格告警优先级：离线 > 急停 > 定位丢失 > 避障受阻 > 其它告警 > 避障关 > 低电量 > 定位分低
+// 单一严格告警优先级：离线 > 急停 > 定位丢失 > 避障受阻 > 其它告警 > 避障关 > 低电量 > 定位异常
 const isOnline = computed(() => robot.connected)
 const isEstop = computed(() => isOnline.value && robot.alarm === 'estop')
-const loc3d = computed(() => (isOnline.value && robot.localizationMode === '3d' ? robot.localizationState : null))
-const isLoc3dError = computed(() => Boolean(loc3d.value?.available && (loc3d.value.phaseName === 'ERROR' || loc3d.value.phase === 100)))
-const isLoc3dLoading = computed(() =>
-  Boolean(loc3d.value?.available && (loc3d.value.mapLoading || loc3d.value.phaseName === 'LOADING_MAP' || loc3d.value.switchState === 'loading'))
+const locSummary = computed(() =>
+  evaluateLocalizationStatus({
+    connected: robot.connected,
+    localizationMode: robot.localizationMode,
+    localizationState: robot.localizationState,
+    lastSuccessAtMs: robot.lastLocStateSuccessAtMs,
+    score: robot.score,
+    alarm: robot.alarm
+  })
 )
-const isLoc3dWaitInitPose = computed(() =>
-  Boolean(loc3d.value?.available && loc3d.value.mapReady && !loc3d.value.mapLoading && loc3d.value.phaseName === 'WAITING_INITIAL_POSE')
-)
-const isLoc3dInitializing = computed(() =>
-  Boolean(loc3d.value?.available && loc3d.value.mapReady && !loc3d.value.mapLoading && loc3d.value.phaseName === 'INITIALIZING')
-)
+const isLoc3dError = computed(() => locSummary.value.phaseCode === 100)
 const isLost = computed(() => isOnline.value && !isEstop.value && robot.alarm === 'lost')
 const avoidEnabled = computed(() => consoleStore.status?.avoidEnabled !== false && robot.safe !== false)
 
@@ -308,8 +319,8 @@ const alarmTextClass = computed(() => {
 
 const locRingTone = computed<'ok' | 'warn' | 'danger'>(() => {
   if (!isOnline.value) return 'ok'
-  if (isLost.value || isLoc3dError.value) return 'danger'
-  if (isLoc3dLoading.value || isLoc3dWaitInitPose.value || isLoc3dInitializing.value || isLocScoreLow(robot.score)) return 'warn'
+  if (locSummary.value.tone === 'danger') return 'danger'
+  if (locSummary.value.tone === 'warn') return 'warn'
   return 'ok'
 })
 
@@ -330,9 +341,8 @@ const stateLabel = computed(() => {
   if (!isOnline.value) return robot.directOnline ? '主控启动中' : '车端离线'
   if (hasOtherAlarm.value) return `告警 · ${robot.alarm}`
   if (unresetTaskError.value) return `待复位 · ${unresetTaskError.value.code}`
-  if (isLoc3dLoading.value) return '3D 地图加载中'
-  if (isLoc3dWaitInitPose.value) return '待设初始位姿'
-  if (isLoc3dInitializing.value) return '定位初始化中'
+  if (locSummary.value.kind === 'loading') return locSummary.value.shortLabel
+  if (locSummary.value.showDetail) return locSummary.value.shortLabel
   if (robot.charging) return '充电中'
   const raw = (robot.status || '').trim()
   if (!raw || /^(idle|stop|stopped)(\s*,\s*(idle|stop|stopped))*$/i.test(raw)) return '待命就绪'
@@ -344,12 +354,26 @@ const stateLabel = computed(() => {
 
 const batteryPct = computed(() => robot.effectiveBattery)
 
-const coaching = computed<{ tone: 'danger' | 'warn'; icon: HmiIconName; text: string; action?: 'charge' | 'faults' } | null>(() => {
+const coaching = computed<{
+  tone: 'danger' | 'warn'
+  icon: HmiIconName
+  text: string
+  action?: 'charge' | 'faults' | 'auto_localize'
+} | null>(() => {
   if (isEstop.value) {
     return { tone: 'danger', icon: 'alert', text: '急停已触发，请确认现场安全后再解除' }
   }
   if (isLost.value) {
-    return { tone: 'danger', icon: 'radar', text: '定位已丢失，请在后台地图重定位', action: faultBadgeCount.value ? 'faults' : undefined }
+    const detailText = locSummary.value.reason ? `：${locSummary.value.reason}` : ''
+    return {
+      tone: 'danger',
+      icon: 'radar',
+      text: `${locSummary.value.stageLabel}${detailText}`,
+      action:
+        locSummary.value.canAutoLocalize && !locSummary.value.blockAutoLocalizeReason
+          ? 'auto_localize'
+          : undefined
+    }
   }
   if (obstacleDir.value) {
     return { tone: 'danger', icon: 'alert', text: OBSTACLE_META[obstacleDir.value].guide }
@@ -364,8 +388,11 @@ const coaching = computed<{ tone: 'danger' | 'warn'; icon: HmiIconName; text: st
     }
   }
   if (isLoc3dError.value) {
-    const errText = loc3d.value?.lastMapError || loc3d.value?.detail || '定位节点异常'
-    return { tone: 'danger', icon: 'radar', text: `3D 定位异常（ERROR）：${errText}` }
+    return {
+      tone: 'danger',
+      icon: 'radar',
+      text: `${locSummary.value.stageLabel}：${locSummary.value.reason}。${locSummary.value.suggestion}`
+    }
   }
   if (!isOnline.value) {
     if (robot.directOnline) {
@@ -375,6 +402,19 @@ const coaching = computed<{ tone: 'danger' | 'warn'; icon: HmiIconName; text: st
   }
   if (hasOtherAlarm.value) {
     return { tone: 'danger', icon: 'alert', text: `告警 ${robot.alarm}，请检查车体状态`, action: 'faults' }
+  }
+  // 现场切图/校准高频处于手动模式，定位异常与一键自动定位必须高于手动模式提示，不被遮蔽
+  if (locSummary.value.showDetail) {
+    const detailText = locSummary.value.reason ? `：${locSummary.value.reason}` : ''
+    return {
+      tone: locSummary.value.tone === 'danger' ? 'danger' : 'warn',
+      icon: 'radar',
+      text: `${locSummary.value.stageLabel}${detailText}`,
+      action:
+        locSummary.value.canAutoLocalize && !locSummary.value.blockAutoLocalizeReason
+          ? 'auto_localize'
+          : undefined
+    }
   }
   if (robot.isManualMode) {
     return {
@@ -391,23 +431,11 @@ const coaching = computed<{ tone: 'danger' | 'warn'; icon: HmiIconName; text: st
       action: 'faults'
     }
   }
-  if (isLoc3dLoading.value) {
-    return { tone: 'warn', icon: 'radar', text: '3D 地图正在加载生效中，请稍候再发车' }
-  }
-  if (isLoc3dWaitInitPose.value) {
-    return { tone: 'warn', icon: 'radar', text: '新 3D 地图已生效，等待设置初始位姿（尚未进入定位跟踪）' }
-  }
-  if (isLoc3dInitializing.value) {
-    return { tone: 'warn', icon: 'radar', text: '3D 定位正在初始化中，进入定位跟踪后再发车' }
-  }
   if (!avoidEnabled.value) {
     return { tone: 'warn', icon: 'shield-off', text: '避障已关闭，请留意周边安全' }
   }
   if (batteryPct.value != null && batteryPct.value < 20 && !robot.charging) {
     return { tone: 'warn', icon: 'charge', text: '电量偏低，建议及时返航充电', action: 'charge' }
-  }
-  if (locRingTone.value === 'warn') {
-    return { tone: 'warn', icon: 'radar', text: '定位分偏低，请检查雷达是否遮挡' }
   }
   return null
 })
@@ -446,7 +474,13 @@ const forkBaffleTag = computed(() => {
   return ''
 })
 
-const mapDisplay = computed(() => formatMapDisplay(robot.mapName, robot.localizationMode))
+const mapDisplay = computed(() => {
+  const base = formatMapDisplay(robot.mapName, robot.localizationMode)
+  if (robot.localizationMode === '3d' && locSummary.value.activeMapName) {
+    return { ...base, name: locSummary.value.activeMapName, dim: '3D' as const }
+  }
+  return base
+})
 
 const mapPointCount = computed(() => {
   const list = robot.map?.data?.Objs?.PathPoint

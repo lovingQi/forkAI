@@ -9,6 +9,7 @@
         @dismiss-charge="onDismissCharge"
       />
       <HmiTaskFailureModal />
+      <HmiAutoLocalizeModal v-if="!showOverlay" />
       <HmiFaultDrawer v-if="!showOverlay" />
       <HmiEstopBanner />
       <HmiVoiceOverlay v-if="hmi.voiceOpen && !showOverlay" />
@@ -27,6 +28,7 @@ import { useRobotStore } from '@/stores/robot'
 import HmiStatusBar from '@/hmi/components/HmiStatusBar.vue'
 import HmiRunningPanel from '@/hmi/components/HmiRunningPanel.vue'
 import HmiTaskFailureModal from '@/hmi/components/HmiTaskFailureModal.vue'
+import HmiAutoLocalizeModal from '@/hmi/components/HmiAutoLocalizeModal.vue'
 import HmiFaultDrawer from '@/hmi/components/HmiFaultDrawer.vue'
 import HmiEstopBanner from '@/hmi/components/HmiEstopBanner.vue'
 import HmiIdleScreen from '@/hmi/components/HmiIdleScreen.vue'
@@ -86,6 +88,7 @@ watch(
 watch(showOverlay, (busy) => {
   if (busy) {
     hmi.faultDrawerOpen = false
+    hmi.closeAutoLocalize()
     hmi.voiceOpen = false
     hmi.sleepWake()
   }
@@ -94,6 +97,15 @@ watch(showOverlay, (busy) => {
 watch(() => hmi.voiceOpen, (open) => {
   if (open && idle.value) {
     idle.value = false
+  }
+  if (open && hmi.autoLocalizeOpen) {
+    hmi.closeAutoLocalize()
+  }
+})
+
+watch(showIdle, (on) => {
+  if (on && hmi.autoLocalizeOpen) {
+    hmi.closeAutoLocalize()
   }
 })
 

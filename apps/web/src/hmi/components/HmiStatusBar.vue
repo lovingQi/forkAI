@@ -45,10 +45,17 @@
         <span>{{ connText }}</span>
       </span>
 
-      <span class="pill hmi-num" :class="locTone">
+      <button
+        type="button"
+        data-testid="hmi-statusbar-loc"
+        class="pill loc-btn"
+        :class="locTone"
+        :title="locSummary.showDetail ? `${locSummary.stageLabel}：${locSummary.reason}` : locSummary.shortLabel"
+        @click="hmi.openAutoLocalize(false)"
+      >
         <HmiIcon name="radar" :size="16" />
         <span>{{ locText }}</span>
-      </span>
+      </button>
 
       <span class="pill hmi-num" :class="batteryTone">
         <svg class="bat-svg" viewBox="0 0 26 14" aria-hidden="true">
@@ -85,7 +92,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useRobotStore } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
 import { useHmiStore } from '@/hmi/stores/hmi'
-import { formatLocScoreText, isLocScoreLow } from '@/utils/telemetry'
+import { evaluateLocalizationStatus } from '@/utils/localization'
 import HmiIcon from '@/hmi/components/HmiIcon.vue'
 
 const route = useRoute()
@@ -125,10 +132,21 @@ const hasSevereFault = computed(() => {
   return Boolean(robot.faults.taskError)
 })
 
-const locText = computed(() => formatLocScoreText(robot.score, robot.alarm))
+const locSummary = computed(() =>
+  evaluateLocalizationStatus({
+    connected: robot.connected,
+    localizationMode: robot.localizationMode,
+    localizationState: robot.localizationState,
+    lastSuccessAtMs: robot.lastLocStateSuccessAtMs,
+    score: robot.score,
+    alarm: robot.alarm
+  })
+)
+const locText = computed(() => locSummary.value.shortLabel)
 const locTone = computed(() => {
-  if (robot.alarm === 'lost') return 'danger'
-  if (robot.connected && isLocScoreLow(robot.score)) return 'warn'
+  if (locSummary.value.tone === 'ok') return 'ok'
+  if (locSummary.value.tone === 'danger') return 'danger'
+  if (locSummary.value.tone === 'warn') return 'warn'
   return 'neutral'
 })
 
@@ -321,6 +339,16 @@ onBeforeUnmount(() => window.clearInterval(timer))
   background: var(--hmi-accent-soft);
   border-color: var(--hmi-accent-border);
   color: var(--hmi-accent);
+}
+
+.loc-btn {
+  min-height: 46px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: transform 90ms ease;
+}
+.loc-btn:active {
+  transform: scale(0.95);
 }
 
 .fault-pill {

@@ -31,6 +31,8 @@ export const useHmiStore = defineStore('hmi', {
     unlockExpiresAt: 0,
     voiceOpen: false,
     faultDrawerOpen: false,
+    autoLocalizeOpen: false,
+    autoLocalizeAutoStart: false,
     faultCatalog: {} as Record<string, FaultCatalogEntry>,
     idle: false,
     wakeState: 'off' as WakeRuntimeState,
@@ -56,6 +58,14 @@ export const useHmiStore = defineStore('hmi', {
     },
     sleepWake() {
       wakeHooks?.sleepNow()
+    },
+    openAutoLocalize(autoStart = false) {
+      this.autoLocalizeAutoStart = autoStart
+      this.autoLocalizeOpen = true
+    },
+    closeAutoLocalize() {
+      this.autoLocalizeOpen = false
+      this.autoLocalizeAutoStart = false
     },
     async loadSettings() {
       this.settings = { ...DEFAULTS, ...(await getHmiSettings()) }

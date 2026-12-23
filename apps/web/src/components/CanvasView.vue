@@ -1,30 +1,120 @@
 <template>
   <div ref="wrap" class="canvas-wrap">
     <canvas ref="cv" class="canvas-el" :class="{ 'relocate-cursor': relocateMode || routeNavMode }"></canvas>
-    <div class="canvas-toolbar">
-      <el-button
-        v-if="enableRelocate"
-        size="small"
-        :type="relocateMode ? 'primary' : 'default'"
-        :disabled="!!relocateBlockReason"
-        :title="relocateBlockReason"
-        @click="enterRelocate"
-      >重定位</el-button>
-      <el-button
-        v-if="enableRouteNav"
-        size="small"
-        :type="routeNavMode ? 'primary' : 'default'"
-        :disabled="!!routeBlockReason"
-        :title="routeBlockReason"
-        @click="enterRouteNav"
-      >自由导航</el-button>
-      <el-tag v-if="store.routePlan.status !== 'idle'" size="small" type="warning">
-        规划 {{ routeStatusText }}
-      </el-tag>
-      <el-button size="small" @click="recenter">回中</el-button>
-      <el-button size="small" @click="zoom(1.2)">放大</el-button>
-      <el-button size="small" @click="zoom(1 / 1.2)">缩小</el-button>
-      <el-tag size="small" type="info">{{ (scale * 1000).toFixed(1) }} px/m</el-tag>
+    <div class="canvas-top-stack">
+      <div class="canvas-toolbar">
+        <el-tag
+          v-if="store.connected"
+          size="small"
+          :type="locTagType"
+          data-testid="canvas-loc-status"
+          :title="locSummary.showDetail ? `${locSummary.stageLabel}：${locSummary.reason}` : locSummary.shortLabel"
+        >
+          {{ locSummary.shortLabel }}
+        </el-tag>
+        <el-button
+          v-if="enableRelocate"
+          size="small"
+          data-testid="btn-auto-localize"
+          :type="autoPreview ? 'warning' : 'success'"
+          :loading="autoLocBusy"
+          :disabled="!!autoLocBlockReason"
+          :title="autoLocBlockReason || '比对主激光轮廓并自动重定位闭环'"
+          @click="onAutoLocalize"
+        >{{ autoLocBusy ? '自动定位中...' : '一键自动定位' }}</el-button>
+        <el-button
+          v-if="enableRelocate"
+          size="small"
+          :type="relocateMode ? 'primary' : 'default'"
+          :disabled="!!relocateBlockReason || autoLocBusy"
+          :title="relocateBlockReason"
+          @click="enterRelocate"
+        >重定位</el-button>
+        <el-button
+          v-if="enableRouteNav"
+          size="small"
+          :type="routeNavMode ? 'primary' : 'default'"
+          :disabled="!!routeBlockReason"
+          :title="routeBlockReason"
+          @click="enterRouteNav"
+        >自由导航</el-button>
+        <el-tag v-if="store.routePlan.status !== 'idle'" size="small" type="warning">
+          规划 {{ routeStatusText }}
+        </el-tag>
+        <el-button size="small" @click="recenter">回中</el-button>
+        <el-button size="small" @click="zoom(1.2)">放大</el-button>
+        <el-button size="small" @click="zoom(1 / 1.2)">缩小</el-button>
+        <el-tag size="small" type="info">{{ (scale * 1000).toFixed(1) }} px/m</el-tag>
+      </div>
+
+      <!-- 定位异常展开提示条（流式排在工具栏下方，彻底避免移动端/窄屏重叠） -->
+      <div
+        v-if="enableRelocate && locSummary.showDetail && !autoPreview"
+        data-testid="canvas-loc-anomaly"
+        class="loc-anomaly-bar"
+        :class="locSummary.tone"
+      >
+        <div class="loc-anomaly-body">
+          <strong>{{ locSummary.stageLabel }}</strong>
+          <span>{{ locSummary.reason }}</span>
+          <small v-if="locSummary.suggestion">{{ locSummary.suggestion }}</small>
+        </div>
+        <el-button
+          v-if="locSummary.canAutoLocalize"
+          size="small"
+          type="warning"
+          :loading="autoLocBusy"
+          :disabled="!!autoLocBlockReason"
+          @click="onAutoLocalize"
+        >
+          一键自动定位
+        </el-button>
+      </div>
+
+      <!-- 一键自动定位：对称歧义 / 低置信度时的主激光轮廓预览与候选确认条 -->
+      <div
+        v-if="autoPreview && activeCandidate"
+        data-testid="auto-localize-preview-bar"
+        class="auto-preview-bar"
+      >
+        <div class="ap-head">
+          <strong>主激光轮廓对齐预览（待确认）</strong>
+          <span class="ap-meta">
+            重合率 {{ Math.round(activeCandidate.inlierRatio * 100) }}% · 误差 {{ activeCandidate.meanErrorMm }} mm ·
+            ({{ activeCandidate.poseX }}, {{ activeCandidate.poseY }}, {{ activeCandidate.poseTh }}°)
+          </span>
+        </div>
+        <div class="ap-reason" data-testid="auto-localize-preview-reason">{{ autoPreview.message }}</div>
+        <div v-if="autoPreview.candidates.length > 1" class="ap-cands">
+          <button
+            v-for="(cand, idx) in autoPreview.candidates"
+            :key="idx"
+            type="button"
+            class="ap-cand-btn"
+            :class="{ active: idx === autoPreviewIndex }"
+            :data-testid="`auto-cand-${idx}`"
+            @click="selectAutoCandidate(idx)"
+          >
+            候选 #{{ idx + 1 }}（{{ Math.round(cand.score * 100) }}%）
+          </button>
+        </div>
+        <div class="ap-actions">
+          <el-button
+            size="small"
+            type="success"
+            data-testid="btn-auto-localize-confirm"
+            :loading="autoLocBusy"
+            :disabled="!!autoLocBlockReason"
+            @click="onConfirmAutoLocalize"
+          >
+            确认并闭环定位
+          </el-button>
+          <el-button size="small" :disabled="autoLocBusy" @click="switchToManualRelocate">
+            改用手动重定位
+          </el-button>
+          <el-button size="small" :disabled="autoLocBusy" @click="cancelAutoPreview">取消</el-button>
+        </div>
+      </div>
     </div>
     <div class="canvas-legend" v-if="store.laserNames.length || hasChargePoints">
       <div v-if="hasChargePoints" class="legend-item">
@@ -50,10 +140,17 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { useConsoleStore } from '@/stores/console'
 import { useRobotStore, type Point } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
 import { TOP_VIEW, topCenterZ, vehicleTopImage } from '@/vehicle/topView'
 import { control } from '@/api/http'
+import {
+  confirmAutoLocalize,
+  runAutoLocalize,
+  type AutoLocalizeCandidate
+} from '@/hmi/api/hmi'
+import { evaluateLocalizationStatus } from '@/utils/localization'
 
 export interface ReplayPoint extends Point {
   timeMs?: number
@@ -85,6 +182,9 @@ const emit = defineEmits<{ (e: 'select-replay-point', point: ReplayPoint): void 
 
 const store = useRobotStore()
 const session = useSessionStore()
+const consoleStore = useConsoleStore()
+let autoLocSeq = 0
+let canvasUnmounted = false
 
 const MIN_RELOCATE_PX = 24
 const relocateMode = ref(false)
@@ -110,11 +210,150 @@ function motionBlock(action: string): string {
   if (session.flowStatus === 'paused') return `任务暂停，不能${action}`
   if (!store.routesKnown) return '暂时无法确认车是不是在跑路线'
   const routes = store.currentRoutes?.routes
-  if (routes !== '' && routes !== 'TEMP_DEFAULT') return `车端正在跑路线，不能${action}`
+  const modeLow = String(store.mode || '').trim().toLowerCase()
+  const activeModeIdle = routes === 'ActiveMode' && (modeLow === 'idle' || modeLow === 'stop' || modeLow === 'stopped')
+  if (routes !== '' && routes !== 'TEMP_DEFAULT' && !activeModeIdle) return `车端正在跑路线，不能${action}`
   return ''
 }
 
 const relocateBlockReason = computed(() => (props.enableRelocate ? motionBlock('重定位') : ''))
+const locSummary = computed(() =>
+  evaluateLocalizationStatus({
+    connected: store.connected,
+    localizationMode: store.localizationMode,
+    localizationState: store.localizationState,
+    lastSuccessAtMs: store.lastLocStateSuccessAtMs,
+    score: store.score,
+    alarm: store.alarm
+  })
+)
+const locTagType = computed<'success' | 'warning' | 'danger' | 'info'>(() => {
+  if (locSummary.value.tone === 'ok') return 'success'
+  if (locSummary.value.tone === 'danger') return 'danger'
+  if (locSummary.value.tone === 'warn') return 'warning'
+  return 'info'
+})
+
+const autoLocBusy = ref(false)
+const autoPreview = ref<{
+  sessionId: string
+  mapName: string
+  message: string
+  candidates: AutoLocalizeCandidate[]
+} | null>(null)
+const autoPreviewIndex = ref(0)
+const activeCandidate = computed<AutoLocalizeCandidate | null>(() => {
+  if (!autoPreview.value) return null
+  return autoPreview.value.candidates[autoPreviewIndex.value] || autoPreview.value.candidates[0] || null
+})
+const autoLocBlockReason = computed(() => {
+  if (!props.enableRelocate) return ''
+  if (!store.connected) return '车端离线，无法自动定位'
+  if (!consoleStore.isKiosk && !session.iAmHolder) return '远程端需先点击右上角「现场解锁」再执行一键自动定位'
+  if (relocateBlockReason.value) return relocateBlockReason.value
+  if (locSummary.value.blockAutoLocalizeReason) return locSummary.value.blockAutoLocalizeReason
+  return ''
+})
+
+function focusCandidate(cand: AutoLocalizeCandidate) {
+  userInteracted = true
+  follow = false
+  panX = cand.poseX
+  panY = cand.poseY
+  if (scale.value < 0.04) scale.value = 0.045
+  scheduleRender(true)
+}
+
+function selectAutoCandidate(idx: number) {
+  autoPreviewIndex.value = idx
+  const cand = autoPreview.value?.candidates[idx]
+  if (cand) focusCandidate(cand)
+}
+
+function clearAutoPreview() {
+  autoPreview.value = null
+  autoPreviewIndex.value = 0
+  scheduleRender(true)
+}
+
+function cancelAutoPreview() {
+  autoLocSeq += 1
+  autoLocBusy.value = false
+  clearAutoPreview()
+}
+
+function switchToManualRelocate() {
+  cancelAutoPreview()
+  enterRelocate()
+}
+
+async function onAutoLocalize() {
+  if (autoLocBusy.value || autoLocBlockReason.value) return
+  exitRelocate()
+  exitRouteNav()
+  const seq = ++autoLocSeq
+  const startMap = store.mapName
+  autoLocBusy.value = true
+  try {
+    const res = await runAutoLocalize('auto')
+    if (canvasUnmounted || seq !== autoLocSeq || (startMap && store.mapName && store.mapName !== startMap)) return
+    if (res.verification?.localizationState) {
+      store.recordLocalizationState(res.verification.localizationState)
+    }
+    if (res.status === 'succeeded') {
+      clearAutoPreview()
+      ElMessage.success(res.message || '自动定位成功')
+    } else if (res.status === 'needs_confirm' && res.candidates && res.candidates.length > 0 && res.sessionId) {
+      autoPreview.value = {
+        sessionId: res.sessionId,
+        mapName: res.mapName || store.mapName,
+        message: res.message || res.decisionReason || '请在地图上核对主激光轮廓后确认',
+        candidates: res.candidates
+      }
+      autoPreviewIndex.value = 0
+      focusCandidate(res.candidates[0])
+      ElMessage.warning(res.verifyFailed ? res.message : '已生成主激光轮廓预览，请确认后下发')
+    } else {
+      clearAutoPreview()
+      ElMessage.warning(res.message || '未找到匹配的主激光轮廓，请改用手动重定位')
+    }
+  } catch (e: any) {
+    if (!canvasUnmounted && seq === autoLocSeq) ElMessage.error(localizeErrorMessage(e))
+  } finally {
+    if (seq === autoLocSeq) autoLocBusy.value = false
+  }
+}
+
+async function onConfirmAutoLocalize() {
+  const prev = autoPreview.value
+  if (!prev || autoLocBusy.value || autoLocBlockReason.value) return
+  const seq = ++autoLocSeq
+  autoLocBusy.value = true
+  try {
+    const res = await confirmAutoLocalize(prev.sessionId, autoPreviewIndex.value)
+    if (canvasUnmounted || seq !== autoLocSeq) return
+    if (res.verification?.localizationState) {
+      store.recordLocalizationState(res.verification.localizationState)
+    }
+    if (res.status === 'succeeded') {
+      clearAutoPreview()
+      ElMessage.success(res.message || '自动定位成功')
+    } else {
+      prev.message = res.message || '重定位后未收敛，请尝试其他候选或改用手动重定位'
+      ElMessage.warning(prev.message)
+    }
+  } catch (e: any) {
+    if (!canvasUnmounted && seq === autoLocSeq) {
+      const code = e?.response?.data?.error
+      if (code === 'session_expired' || code === 'map_changed' || code === 'pose_stale_rescan_required') {
+        clearAutoPreview()
+      }
+      ElMessage.error(localizeErrorMessage(e))
+    }
+  } finally {
+    if (seq === autoLocSeq) autoLocBusy.value = false
+  }
+}
 const routeBlockReason = computed(() => {
   if (!props.enableRouteNav) return ''
   if (store.isManualMode) return '当前处于手动模式，请切回自动模式后再下发自由导航'
@@ -407,6 +646,7 @@ watch(
   ([nextName], [prevName]) => {
     if (nextName && prevName && nextName !== prevName) {
       userInteracted = false
+      cancelAutoPreview()
     }
     buildMapCache()
   },
@@ -449,6 +689,7 @@ function enterRelocate() {
     return
   }
   if (relocateBlockReason.value) return
+  cancelAutoPreview()
   exitRouteNav()
   relocateMode.value = true
 }
@@ -1383,6 +1624,42 @@ function telemetryRenderIntervalMs(): number {
   return 100
 }
 
+function drawAutoPreview(c: HTMLCanvasElement, cw: Point, sc: number) {
+  const cand = activeCandidate.value
+  if (!ctx || !cand) return
+  const pts = cand.previewPoints
+  if (Array.isArray(pts) && pts.length >= 2) {
+    const baseX = c.width / 2 - cw.x * sc
+    const baseY = c.height / 2 + cw.y * sc
+    ctx.save()
+    ctx.fillStyle = '#22d3ee'
+    ctx.beginPath()
+    for (let i = 0; i + 1 < pts.length; i += 2) {
+      const sx = baseX + pts[i] * sc
+      const sy = baseY - pts[i + 1] * sc
+      if (sx < -4 || sx > c.width + 4 || sy < -4 || sy > c.height + 4) continue
+      ctx.rect(sx - 1.5, sy - 1.5, 3, 3)
+    }
+    ctx.fill()
+    ctx.restore()
+  }
+
+  ctx.save()
+  ctx.globalAlpha = 0.65
+  drawRobotAt(cand.poseX, cand.poseY, cand.poseTh)
+  ctx.globalAlpha = 1
+  const center = worldToScreen({ x: cand.poseX, y: cand.poseY })
+  const rad = poseYawToRad(cand.poseTh)
+  ctx.strokeStyle = '#22d3ee'
+  ctx.lineWidth = 2.5
+  ctx.beginPath()
+  ctx.arc(center.x, center.y, 12, 0, Math.PI * 2)
+  ctx.moveTo(center.x, center.y)
+  ctx.lineTo(center.x + Math.cos(rad) * 28, center.y - Math.sin(rad) * 28)
+  ctx.stroke()
+  ctx.restore()
+}
+
 function paintFrame() {
   const c = cv.value
   if (!ctx || !c || c.width <= 0 || c.height <= 0) return
@@ -1396,6 +1673,7 @@ function paintFrame() {
   drawAvoidBox()
   drawLaser(c, cw, sc)
   drawRobot()
+  drawAutoPreview(c, cw, sc)
   drawGhost()
   lastDrawnPose = [store.pose[0], store.pose[1], store.pose[2]]
 }
@@ -1505,6 +1783,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  canvasUnmounted = true
+  autoLocSeq += 1
   store.releaseLaser()
   if (raf) {
     cancelAnimationFrame(raf)
@@ -1561,23 +1841,36 @@ onBeforeUnmount(() => {
 .canvas-el.relocate-cursor:active {
   cursor: crosshair;
 }
-.canvas-toolbar {
+.canvas-top-stack {
   position: absolute;
   top: 10px;
+  left: 10px;
   right: 10px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+}
+.canvas-toolbar {
   display: flex;
   gap: 6px;
   align-items: center;
   flex-wrap: wrap;
   justify-content: flex-end;
-  max-width: calc(100% - 20px);
+  max-width: 100%;
+  pointer-events: auto;
 }
 @media (max-width: 767px) {
-  .canvas-toolbar {
+  .canvas-top-stack {
     top: 8px;
     right: 8px;
     left: 8px;
-    max-width: none;
+    align-items: stretch;
+  }
+  .canvas-toolbar {
+    justify-content: flex-start;
     gap: 4px;
   }
   .canvas-toolbar :deep(.el-button + .el-button) {
@@ -1598,6 +1891,98 @@ onBeforeUnmount(() => {
   background: rgba(8, 12, 9, 0.78);
   border: 1px solid rgba(182, 255, 59, 0.22);
   border-radius: 0;
+}
+.loc-anomaly-bar,
+.auto-preview-bar {
+  align-self: center;
+  width: min(520px, 100%);
+  padding: 8px 12px;
+  background: rgba(8, 12, 10, 0.92);
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  color: #e2e8f0;
+  font-size: 12px;
+  pointer-events: auto;
+  box-sizing: border-box;
+}
+.loc-anomaly-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.loc-anomaly-bar.danger {
+  border-color: rgba(248, 113, 113, 0.78);
+  background: rgba(28, 10, 12, 0.93);
+}
+.loc-anomaly-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.loc-anomaly-body strong {
+  color: #fbbf24;
+  font-size: 13px;
+}
+.loc-anomaly-bar.danger .loc-anomaly-body strong {
+  color: #f87171;
+}
+.loc-anomaly-body small {
+  color: #94a3b8;
+}
+.auto-preview-bar {
+  border-color: rgba(34, 211, 238, 0.75);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ap-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ap-head strong {
+  color: #22d3ee;
+  font-size: 13px;
+}
+.ap-meta {
+  font-family: var(--hud-mono);
+  font-size: 11px;
+  color: #cbd5e1;
+}
+.ap-reason {
+  color: #fde68a;
+  line-height: 1.4;
+}
+.ap-cands {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ap-cand-btn {
+  padding: 3px 9px;
+  border-radius: 4px;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: rgba(15, 23, 42, 0.8);
+  color: #cbd5e1;
+  font-size: 11px;
+  cursor: pointer;
+}
+.ap-cand-btn.active {
+  border-color: #22d3ee;
+  background: rgba(34, 211, 238, 0.18);
+  color: #67e8f9;
+  font-weight: 700;
+}
+.ap-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .legend-item {
   display: flex;

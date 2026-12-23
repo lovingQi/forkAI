@@ -6,7 +6,24 @@
         <span>设备名称</span><b>{{ store.name || '-' }}</b>
         <span>IP 地址</span><b>{{ store.ip || '-' }}</b>
         <span>车型</span><b>{{ store.robotType || '-' }}</b>
-        <span>地图</span><b>{{ store.mapName || '-' }}</b>
+        <span>地图</span><b :title="store.mapName || '-'">{{ mapDisplayLabel }}</b>
+        <span>定位状态</span>
+        <b data-testid="status-localization" :class="locToneClass" class="span-3">
+          {{ locSummary.shortLabel }}
+        </b>
+        <div
+          v-if="locSummary.showDetail"
+          data-testid="status-localization-detail"
+          class="loc-detail-box"
+          :class="locSummary.tone"
+        >
+          <div class="loc-detail-head">
+            <strong>{{ locSummary.stageLabel }}</strong>
+            <span v-if="locSummary.activeMapName" class="loc-detail-map">{{ locSummary.activeMapName }}</span>
+          </div>
+          <div v-if="locSummary.reason" class="loc-detail-reason">{{ locSummary.reason }}</div>
+          <div v-if="locSummary.suggestion" class="loc-detail-tip">{{ locSummary.suggestion }}</div>
+        </div>
         <span>模式/状态</span><b>{{ statusText }}</b>
         <span>手自动</span><b data-testid="status-auto-mode" :class="autoModeClass">{{ autoModeLabel }}</b>
         <span>告警</span><b :class="{ bad: alarmBad }" class="span-3">{{ alarmText }}</b>
@@ -63,9 +80,32 @@
 import { computed } from 'vue'
 import { useRobotStore } from '@/stores/robot'
 import { formatDriverErrorHex } from '@/utils/faults'
+import { evaluateLocalizationStatus } from '@/utils/localization'
 import { stuckAlarmLabel } from '@/utils/truckState'
 
 const store = useRobotStore()
+const locSummary = computed(() =>
+  evaluateLocalizationStatus({
+    connected: store.connected,
+    localizationMode: store.localizationMode,
+    localizationState: store.localizationState,
+    lastSuccessAtMs: store.lastLocStateSuccessAtMs,
+    score: store.score,
+    alarm: store.alarm
+  })
+)
+const mapDisplayLabel = computed(() => {
+  if (store.localizationMode === '3d' && locSummary.value.activeMapName) {
+    return locSummary.value.activeMapName
+  }
+  return store.mapName || '-'
+})
+const locToneClass = computed(() => {
+  if (locSummary.value.tone === 'ok') return 'ok'
+  if (locSummary.value.tone === 'warn') return 'warn'
+  if (locSummary.value.tone === 'danger') return 'bad'
+  return ''
+})
 const hasFork = computed(() => store.forkInfo && Object.keys(store.forkInfo).length > 0)
 const forkLoaded = computed<boolean | null>(() =>
   typeof store.forkInfo?.loaded === 'boolean' ? store.forkInfo.loaded : null
@@ -152,6 +192,47 @@ const alarmText = computed(() => {
 .kv-grid b.warn { color: #fbbf24; }
 .kv-grid b.bad { color: var(--hud-danger); }
 .kv-grid b.span-3 { grid-column: 2 / -1; word-break: break-word; }
+.loc-detail-box {
+  grid-column: 1 / -1;
+  padding: 6px 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: rgba(251, 191, 36, 0.09);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  line-height: 1.35;
+}
+.loc-detail-box.danger {
+  border-color: rgba(248, 113, 113, 0.55);
+  background: rgba(248, 113, 113, 0.11);
+}
+.loc-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.loc-detail-head strong {
+  color: #fbbf24;
+  font-weight: 700;
+}
+.loc-detail-box.danger .loc-detail-head strong {
+  color: var(--hud-danger);
+}
+.loc-detail-map {
+  font-family: var(--hud-mono);
+  color: var(--hud-muted);
+  font-size: 10px;
+}
+.loc-detail-reason {
+  color: var(--hud-text);
+  word-break: break-word;
+}
+.loc-detail-tip {
+  color: var(--hud-muted);
+}
 .io-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
 .io-label { width: 36px; color: var(--hud-muted); font-size: 12px; }
 .io-bit {
