@@ -3,9 +3,9 @@
     <section class="stage" :class="`tone-${stageTone}`">
       <div class="stage-visual">
         <div class="stage-head">
-          <span data-testid="hmi-home-state" class="state-chip" :class="stageTone">
+          <span data-testid="hmi-home-state" class="state-chip" :class="stageTone" :title="stateLabel">
             <span class="state-dot"></span>
-            <span>{{ stateLabel }}</span>
+            <span class="state-label">{{ stateLabel }}</span>
           </span>
           <div class="head-tags">
             <span v-if="isOnline && !avoidEnabled" class="sensor-chip warn">避障关</span>
@@ -634,12 +634,14 @@ async function goStandby() {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
 }
 
 .head-tags {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .sensor-chip {
@@ -651,6 +653,8 @@ async function goStandby() {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .sensor-chip.warn {
@@ -684,7 +688,8 @@ async function goStandby() {
 
 .state-chip {
   height: 32px;
-  max-width: 72%;
+  flex: 0 1 auto;
+  min-width: 0;
   padding: 0 12px;
   border-radius: 999px;
   font-size: 14px;
@@ -693,10 +698,16 @@ async function goStandby() {
   align-items: center;
   gap: 7px;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   background: var(--hmi-accent-soft);
   color: var(--hmi-accent);
+}
+
+.state-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .state-chip.ok { background: var(--hmi-ok-soft); color: var(--hmi-ok); }
@@ -709,6 +720,7 @@ async function goStandby() {
   height: 8px;
   border-radius: 50%;
   background: currentColor;
+  flex-shrink: 0;
 }
 
 /* Dynamic Coaching 动态引导胶囊 */

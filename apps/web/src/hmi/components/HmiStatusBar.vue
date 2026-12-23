@@ -1,7 +1,7 @@
 <template>
   <header data-testid="hmi-status-bar" class="bar">
     <div class="left">
-      <button v-if="showBack" class="back-btn" type="button" @click="router.back()">
+      <button v-if="showBack" class="back-btn" type="button" @click="goBack">
         <HmiIcon name="back" :size="20" />
         <span class="back-label">{{ title }}</span>
       </button>
@@ -106,6 +106,15 @@ let timer = 0
 const title = computed(() => String(route.meta.title || '首页'))
 const showBack = computed(() => route.name !== 'hmi-home')
 const vehicleLabel = computed(() => robot.name || session.vehicleId || '未连接')
+
+function goBack() {
+  const prev = typeof window.history.state?.back === 'string' ? window.history.state.back : ''
+  if (prev.startsWith('/hmi')) {
+    router.back()
+  } else {
+    void router.push({ name: 'hmi-home' })
+  }
+}
 
 const connTone = computed(() => {
   if (robot.connected) return 'ok'

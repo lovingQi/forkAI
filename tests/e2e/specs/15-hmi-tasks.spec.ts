@@ -20,6 +20,23 @@ test('用例15：快速下发与自定义任务', async ({ page, request }) => {
   await page.getByRole('button', { name: '自定义任务' }).click()
   await expect(page.getByTestId('hmi-task-editor')).toBeVisible()
   await page.locator('.palette').getByRole('button', { name: '前往点位' }).click()
+  await expect(page.locator('.task-node')).toHaveCount(1)
+
+  // 画布有未保存改动时点左上角返回：确认弹窗不得被 hashchange 闪关，可选择留在当前或放弃改动返回首页
+  await page.locator('.back-btn').click()
+  await expect(page.locator('.el-message-box', { hasText: '未保存提醒' })).toBeVisible()
+  await page.locator('.el-message-box').getByRole('button', { name: '留在当前' }).click()
+  await expect(page.getByTestId('hmi-task-editor')).toBeVisible()
+  await expect(page.locator('.task-node')).toHaveCount(1)
+
+  await page.locator('.back-btn').click()
+  await expect(page.locator('.el-message-box', { hasText: '未保存提醒' })).toBeVisible()
+  await page.locator('.el-message-box').getByRole('button', { name: '放弃改动' }).click()
+  await expect(page.getByTestId('hmi-home')).toBeVisible()
+
+  await page.getByRole('button', { name: '自定义任务' }).click()
+  await expect(page.getByTestId('hmi-task-editor')).toBeVisible()
+  await page.locator('.palette').getByRole('button', { name: '前往点位' }).click()
   await page.locator('.node-panel .el-form-item', { hasText: 'goal_name' }).locator('input').first().fill('p1')
   await page.locator('.palette').getByRole('button', { name: '前往点位' }).click()
   await page.locator('.node-panel .el-form-item', { hasText: 'goal_name' }).locator('input').first().fill('p2')

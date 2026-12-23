@@ -37,6 +37,60 @@ test('用例19：车载屏故障抽屉、任务失败留屏卡与记录/诊断�
     await expect(page.getByTestId('hmi-home-coaching')).toContainText('E2310')
     await expect(page.getByTestId('hmi-statusbar-faults')).toContainText('故障 2')
 
+    // 长报错文案不得挤压手自动/空满载胶囊换行变形，状态胶囊应单行省略且不重叠
+    await request.post(`${MOCK}/api/debug/state`, {
+      data: {
+        alarm: 'normal',
+        truck_state: 'none',
+        auto_mode: true,
+        omitAutoMode: false,
+        omitLoadState: false,
+        active_faults: [
+          { code: 'ERROR0508', source: 'runtime', level: 2, detail: '激光与地图不匹配，定位丢失' }
+        ]
+      }
+    })
+    await expect(page.getByTestId('hmi-home-state')).toContainText('ERROR0508', { timeout: 8_000 })
+    const headLayout = await page.evaluate(() => {
+      const state = document.querySelector('[data-testid="hmi-home-state"]') as HTMLElement | null
+      const auto = document.querySelector('[data-testid="hmi-home-auto-mode"]') as HTMLElement | null
+      const load = document.querySelector('[data-testid="hmi-home-load"]') as HTMLElement | null
+      if (!state || !auto || !load) return null
+      const autoSpan = auto.querySelector('span')
+      const loadSpan = load.querySelector('span')
+      const sr = state.getBoundingClientRect()
+      const ar = auto.getBoundingClientRect()
+      const lr = load.getBoundingClientRect()
+      return {
+        stateRight: sr.right,
+        autoLeft: ar.left,
+        autoRight: ar.right,
+        loadLeft: lr.left,
+        autoTextHeight: autoSpan ? autoSpan.getBoundingClientRect().height : 0,
+        loadTextHeight: loadSpan ? loadSpan.getBoundingClientRect().height : 0,
+        autoHeight: ar.height,
+        loadHeight: lr.height
+      }
+    })
+    expect(headLayout).not.toBeNull()
+    expect(headLayout!.stateRight).toBeLessThanOrEqual(headLayout!.autoLeft + 1)
+    expect(headLayout!.autoRight).toBeLessThanOrEqual(headLayout!.loadLeft + 1)
+    expect(headLayout!.autoTextHeight).toBeLessThanOrEqual(headLayout!.autoHeight)
+    expect(headLayout!.loadTextHeight).toBeLessThanOrEqual(headLayout!.loadHeight)
+
+    // 恢复双故障状态继续验证故障抽屉
+    await request.post(`${MOCK}/api/debug/state`, {
+      data: {
+        alarm: 'normal',
+        truck_state: 'none',
+        active_faults: [
+          { code: 'ERROR0502', source: 'runtime', level: 2, detail: '机器人主激光数据超时，请检查或关机重启' },
+          { code: 'E2310', source: 'ucore', level: 2, detail: 'Overcurrent Error.' }
+        ]
+      }
+    })
+    await expect(page.getByTestId('hmi-statusbar-faults')).toContainText('故障 2', { timeout: 8_000 })
+
     // 点击顶栏故障胶囊打开故障抽屉，核对双故障中文名与排查建议
     await page.getByTestId('hmi-statusbar-faults').click()
     await expect(page.getByTestId('hmi-fault-drawer')).toBeVisible()

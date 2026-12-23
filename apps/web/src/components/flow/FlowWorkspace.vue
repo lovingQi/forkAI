@@ -1068,7 +1068,8 @@ async function confirmDiscardIfDirty(): Promise<boolean> {
     await ElMessageBox.confirm('当前流程有未保存的改动，确定放弃并继续？', '未保存提醒', {
       type: 'warning',
       confirmButtonText: '放弃改动',
-      cancelButtonText: '留在当前'
+      cancelButtonText: '留在当前',
+      closeOnHashChange: false
     })
     return true
   } catch {
