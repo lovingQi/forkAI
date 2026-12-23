@@ -239,6 +239,7 @@ export interface VehicleMapItem {
   valid: boolean
   isConfigured: boolean
   isLoaded: boolean
+  needsLoc3dReload?: boolean
   thumbUrl: string
 }
 
@@ -267,6 +268,7 @@ export interface VehicleMapDocument {
   sizeBytes: number
   isConfigured: boolean
   isLoaded: boolean
+  needsLoc3dReload?: boolean
   map2dFromLocalization?: { txMm: number; tyMm: number; yawRad: number }
   data: Record<string, any>
 }
@@ -405,13 +407,18 @@ export async function fetchVehicleMapThumbnailBlob(
 export async function saveVehicleMap(
   name: string,
   mapData: Record<string, any>,
-  options: { reload?: boolean; map2dFromLocalization?: { txMm: number; tyMm: number; yawRad: number } } = {}
+  options: {
+    reload?: boolean
+    reload3d?: boolean
+    map2dFromLocalization?: { txMm: number; tyMm: number; yawRad: number }
+  } = {}
 ) {
   const { data } = await http.put(
     `/hmi/maps/${encodeURIComponent(name)}`,
     {
       data: mapData,
       reload: !!options.reload,
+      ...(options.reload3d ? { reload3d: true } : {}),
       ...(options.map2dFromLocalization ? { map2dFromLocalization: options.map2dFromLocalization } : {})
     },
     { headers: unlockHeader() }
@@ -426,6 +433,8 @@ export async function saveVehicleMap(
     isActive: boolean
     isConfigured: boolean
     isLoaded: boolean
+    transformChanged?: boolean
+    needsLoc3dReload?: boolean
     map2dFromLocalization?: { txMm: number; tyMm: number; yawRad: number }
     reloaded?: boolean
     reloadError?: string

@@ -155,6 +155,72 @@ test('用例19：手机/PC 端统一车端地图管理、2D/3D 定位模式切�
     await page.getByTestId('editor-back').click()
     await expect(page.getByTestId('vehicle-map-library')).toBeVisible({ timeout: 10_000 })
 
+    // 6b. 编辑当前活跃 3D 地图（asset3d2）做平移变换并保存 -> 提示重载 3D 地图 -> “稍后再说”回列表可见「变换待重载 3D」-> 点击「重载 3D 地图」触发感知异步重载闭环
+    await request.post('/api/control/localize', {
+      headers: authHeaders,
+      data: { target: 'pose', poseX: 0, poseY: 0, poseTh: 0 }
+    })
+    await expect(page.getByTestId('loc3d-tracking-badge')).toContainText('定位成功', { timeout: 10_000 })
+
+    await card3d2.getByTestId('map-edit-btn').click()
+    await expect(page.getByTestId('map-editor')).toBeVisible({ timeout: 10_000 })
+    await page.getByTestId('tool-transform').click()
+    await page.getByTestId('transform-x').fill('250')
+    await page.getByTestId('transform-apply').click()
+    await page.getByTestId('save-button').click()
+    await expect(page.getByTestId('reload-prompt-modal')).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByTestId('reload-prompt-modal')).toContainText('当前 3D 地图坐标变换已保存')
+    await expect(page.getByTestId('reload-prompt-confirm')).toContainText('立即重载 3D 地图')
+    await page.getByRole('button', { name: '稍后再说' }).click()
+    await page.getByTestId('editor-back').click()
+    await expect(page.getByTestId('vehicle-map-library')).toBeVisible({ timeout: 10_000 })
+
+    await expect(card3d2.getByTestId('map-needs-3d-reload')).toBeVisible({ timeout: 10_000 })
+    await expect(card3d2.getByTestId('map-reload-btn')).toContainText('重载 3D 地图')
+    await card3d2.getByTestId('map-reload-btn').click()
+    await expect(page.getByTestId('loc3d-install-badge')).toContainText('地图已生效', { timeout: 15_000 })
+    await expect(page.getByTestId('loc3d-tracking-badge')).toContainText('等待初始位姿', { timeout: 15_000 })
+    await expect(card3d2.getByTestId('map-needs-3d-reload')).toHaveCount(0, { timeout: 10_000 })
+    await expect(card3d2.getByTestId('map-reload-btn')).toContainText('重载缓存', { timeout: 10_000 })
+
+    // 6c. 编辑器弹窗直接点击「立即重载 3D 地图」：由父级单轮询驱动并在编辑器内收敛提示，返回后确认状态同步
+    await request.post('/api/control/localize', {
+      headers: authHeaders,
+      data: { target: 'pose', poseX: 0, poseY: 0, poseTh: 0 }
+    })
+    await expect(page.getByTestId('loc3d-tracking-badge')).toContainText('定位成功', { timeout: 10_000 })
+    await card3d2.getByTestId('map-edit-btn').click()
+    await expect(page.getByTestId('map-editor')).toBeVisible({ timeout: 10_000 })
+    await page.getByTestId('tool-transform').click()
+    await page.getByTestId('transform-y').fill('150')
+    await page.getByTestId('transform-apply').click()
+    await page.getByTestId('save-button').click()
+    await expect(page.getByTestId('reload-prompt-confirm')).toContainText('立即重载 3D 地图', { timeout: 10_000 })
+    await page.getByTestId('reload-prompt-confirm').click()
+    await expect(page.getByTestId('editor-message')).toContainText('3D 地图已重新载入', { timeout: 15_000 })
+    await page.getByTestId('editor-back').click()
+    await expect(page.getByTestId('vehicle-map-library')).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByTestId('loc3d-install-badge')).toContainText('地图已生效', { timeout: 10_000 })
+    await expect(page.getByTestId('loc3d-tracking-badge')).toContainText('等待初始位姿', { timeout: 10_000 })
+    await expect(card3d2.getByTestId('map-needs-3d-reload')).toHaveCount(0, { timeout: 10_000 })
+
+    // 6d. 仅编辑/保存 3D 地图而不做坐标变换：提示普通「立即重载车端」且不中断 3D TRACKING 定位
+    await request.post('/api/control/localize', {
+      headers: authHeaders,
+      data: { target: 'pose', poseX: 0, poseY: 0, poseTh: 0 }
+    })
+    await expect(page.getByTestId('loc3d-tracking-badge')).toContainText('定位成功', { timeout: 10_000 })
+    await card3d2.getByTestId('map-edit-btn').click()
+    await expect(page.getByTestId('map-editor')).toBeVisible({ timeout: 10_000 })
+    await page.getByTestId('save-button').click()
+    await expect(page.getByTestId('reload-prompt-modal')).toContainText('当前地图已保存', { timeout: 10_000 })
+    await expect(page.getByTestId('reload-prompt-confirm')).toContainText('立即重载车端')
+    await page.getByTestId('reload-prompt-confirm').click()
+    await expect(page.getByTestId('reload-prompt-modal')).toHaveCount(0, { timeout: 10_000 })
+    await page.getByTestId('editor-back').click()
+    await expect(page.getByTestId('vehicle-map-library')).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByTestId('loc3d-tracking-badge')).toContainText('定位成功', { timeout: 10_000 })
+
     // 7. 窄屏（390×844）检查无明显水平溢出
     await page.setViewportSize({ width: 390, height: 844 })
     const overflowX = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)

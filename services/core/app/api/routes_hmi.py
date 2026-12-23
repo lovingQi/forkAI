@@ -974,6 +974,12 @@ def _check_active_map_write_gate(
             content={"succeed": False, "error": "flow_busy", "message": "任务流执行中，禁止修改当前生效地图"},
         )
     if online:
+        loc_st = state.get("localization_state") if isinstance(state, dict) else None
+        if isinstance(loc_st, dict) and (loc_st.get("map_loading") or str(loc_st.get("switch_state") or "") == "loading"):
+            return JSONResponse(
+                status_code=409,
+                content={"succeed": False, "error": "loc3d_switch_in_progress", "message": "3D 地图正在加载中，禁止覆写当前生效地图"},
+            )
         busy = _vehicle_busy_reason(state)
         if busy:
             return JSONResponse(
@@ -1060,14 +1066,18 @@ async def _activate_vehicle_map(request: Request, raw_name: str, *, reload_3d: b
         )
 
     if online:
+        raw_loc_st = state.get("localization_state") if isinstance(state, dict) else None
+        if isinstance(raw_loc_st, dict):
+            await asyncio.to_thread(vmaps.reconcile_pending_loc3d_reload, raw_loc_st, loaded_name=prev_loaded)
         busy = _vehicle_busy_reason(state)
         if busy:
             return JSONResponse(
                 status_code=409,
                 content={"succeed": False, "error": busy[0], "message": busy[1]},
             )
+        effective_reload_3d = bool(reload_3d) or (dimension == "3d" and vmaps.needs_loc3d_reload(map_entry))
         ctrl_payload: dict[str, Any] = {"name": map_entry}
-        if reload_3d:
+        if effective_reload_3d:
             ctrl_payload["reload_3d"] = True
         try:
             res = await request.app.state.jarvis.control("map", ctrl_payload, timeout=30.0)
@@ -1119,7 +1129,31 @@ async def _activate_vehicle_map(request: Request, raw_name: str, *, reload_3d: b
             target_proj_name = str(res.get("target_project_name") or doc.get("projectName") or doc.get("displayName") or "")
             target_proj_path = str(res.get("target_project_path") or "")
             old_epoch = int(res.get("old_epoch") or 0)
-            msg = str(res.get("message") or "已提交 3D 地图加载请求，正在等待定位节点生效")
+            same_map = bool(prev_loaded and prev_loaded == map_entry)
+            if switch_id:
+                await asyncio.to_thread(
+                    vmaps.record_loc3d_inflight,
+                    map_entry,
+                    switch_id,
+                    old_epoch=old_epoch,
+                    baseline_path=target_proj_path,
+                )
+                same_map_by_sw = getattr(request.app.state, "_loc3d_switch_same_map", None)
+                if not isinstance(same_map_by_sw, dict):
+                    same_map_by_sw = {}
+                    request.app.state._loc3d_switch_same_map = same_map_by_sw
+                same_map_by_sw[switch_id] = same_map
+                if len(same_map_by_sw) > 16:
+                    oldest_key = next(iter(same_map_by_sw))
+                    same_map_by_sw.pop(oldest_key, None)
+            msg = str(
+                res.get("message")
+                or (
+                    "已提交 3D 地图重载请求，正在等待定位节点生效"
+                    if same_map
+                    else "已提交 3D 地图加载请求，正在等待定位节点生效"
+                )
+            )
             request.app.state.bus.broadcast(
                 "map_switch_started",
                 {
@@ -1132,6 +1166,7 @@ async def _activate_vehicle_map(request: Request, raw_name: str, *, reload_3d: b
                     "oldEpoch": old_epoch,
                     "dimension": dimension,
                     "localizationMode": loc_mode,
+                    "sameMap": same_map,
                     "ts": now_ms(),
                 },
             )
@@ -1150,7 +1185,7 @@ async def _activate_vehicle_map(request: Request, raw_name: str, *, reload_3d: b
                 "localizationMode": loc_mode,
                 "reloaded": False,
                 "vehicleOnline": True,
-                "sameMap": False,
+                "sameMap": same_map,
                 "needRelocalizeHint": True,
                 "loc3dReloaded": False,
                 "loc3dSwitchPending": True,
@@ -1257,7 +1292,12 @@ async def hmi_list_maps(request: Request, _client_id: str = Depends(auth)):
     state, online = await _fetch_jarvis_state(request)
     loaded_name = str((state or {}).get("map_name") or "") if online else ""
     loc_mode = _effective_localization_mode(request, state, online)
-    return await asyncio.to_thread(_vmaps(request).list_maps, loaded_name, online, loc_mode)
+    vmaps = _vmaps(request)
+    if online and isinstance(state, dict):
+        raw_loc = state.get("localization_state")
+        if isinstance(raw_loc, dict):
+            await asyncio.to_thread(vmaps.reconcile_pending_loc3d_reload, raw_loc, loaded_name=loaded_name)
+    return await asyncio.to_thread(vmaps.list_maps, loaded_name, online, loc_mode)
 
 
 @router.get("/api/hmi/maps/mode")
@@ -1348,6 +1388,9 @@ async def hmi_set_map_mode(request: Request, client_id: str = Depends(auth)):
             await asyncio.to_thread(vmaps.write_localization_mode, clean_mode)
         except VehicleMapError as exc:
             return _map_err_response(exc)
+
+    if clean_mode == "2d":
+        await asyncio.to_thread(vmaps.clear_pending_loc3d_reload)
 
     loaded_name = str((state or {}).get("map_name") or "") if online else ""
     listing = await asyncio.to_thread(vmaps.list_maps, loaded_name, online, clean_mode)
@@ -1634,16 +1677,23 @@ async def hmi_get_localization_state(request: Request, refresh: bool = False, _c
     if loc_mode not in ("2d", "3d"):
         loc_mode = await asyncio.to_thread(vmaps.read_localization_mode)
     norm = _normalize_loc3d_state(raw_loc)
+    if online and isinstance(raw_loc, dict):
+        await asyncio.to_thread(vmaps.reconcile_pending_loc3d_reload, raw_loc, loaded_name=map_name)
 
-    # 异步 3D 切图刚完成时，去重触发一次缓存失效与全局 map_changed 广播
+    # 异步 3D 切图刚完成时，先同步去重（禁止跨 await 竞态），再清理精确匹配的待重载标记并广播 map_changed
     sw_state = norm["switchState"]
     sw_id = norm["switchId"]
     if online and sw_id and sw_state in ("succeeded", "index_save_failed"):
+        target_entry = norm["targetMapEntry"] or map_name
         last_sw = getattr(request.app.state, "_last_loc3d_broadcast_switch_id", "")
-        if last_sw != sw_id:
+        should_broadcast = last_sw != sw_id
+        if should_broadcast:
             request.app.state._last_loc3d_broadcast_switch_id = sw_id
+        await asyncio.to_thread(vmaps.complete_loc3d_switch, sw_id)
+        if should_broadcast:
+            same_map_by_sw = getattr(request.app.state, "_loc3d_switch_same_map", None)
+            same_map = bool(same_map_by_sw.pop(sw_id, False)) if isinstance(same_map_by_sw, dict) else False
             request.app.state.jarvis.invalidate_map_cache()
-            target_entry = norm["targetMapEntry"] or map_name
             request.app.state.bus.broadcast(
                 "map_changed",
                 {
@@ -1653,7 +1703,7 @@ async def hmi_get_localization_state(request: Request, refresh: bool = False, _c
                     "localizationMode": loc_mode,
                     "reloaded": True,
                     "vehicleOnline": True,
-                    "sameMap": False,
+                    "sameMap": same_map,
                     "needRelocalizeHint": True,
                     "indexSaved": norm["indexSaved"],
                     "loc3dReloaded": True,
@@ -1799,8 +1849,13 @@ async def hmi_activate_map(name: str, request: Request, client_id: str = Depends
 async def hmi_get_map(name: str, request: Request, _client_id: str = Depends(auth)):
     state, online = await _fetch_jarvis_state(request)
     loaded_name = str((state or {}).get("map_name") or "") if online else ""
+    vmaps = _vmaps(request)
+    if online and isinstance(state, dict):
+        raw_loc = state.get("localization_state")
+        if isinstance(raw_loc, dict):
+            await asyncio.to_thread(vmaps.reconcile_pending_loc3d_reload, raw_loc, loaded_name=loaded_name)
     try:
-        return await asyncio.to_thread(_vmaps(request).read_map_document, name, loaded_name)
+        return await asyncio.to_thread(vmaps.read_map_document, name, loaded_name)
     except VehicleMapError as exc:
         return _map_err_response(exc)
 
@@ -1813,26 +1868,35 @@ async def hmi_save_map(name: str, request: Request, client_id: str = Depends(aut
     body = await read_body(request)
     data = body.get("data")
     reload_after = bool(body.get("reload", False))
+    reload_3d_req = bool(body.get("reload3d") or body.get("reload_3d"))
     map2d_from_localization = body.get("map2dFromLocalization")
     state, online = await _fetch_jarvis_state(request)
     blocked = _check_active_map_write_gate(request, name, auto_suffix=False, state=state, online=online)
     if blocked:
         return blocked
     loaded_name = str((state or {}).get("map_name") or "") if online else ""
+    raw_loc_st = state.get("localization_state") if (online and isinstance(state, dict)) else None
+    vmaps = _vmaps(request)
+    if online and isinstance(raw_loc_st, dict):
+        await asyncio.to_thread(vmaps.reconcile_pending_loc3d_reload, raw_loc_st, loaded_name=loaded_name)
     try:
         saved = await asyncio.to_thread(
-            _vmaps(request).save_map,
+            vmaps.save_map,
             name,
             data,
             create=False,
             overwrite=True,
             loaded_name=loaded_name,
             map2d_from_localization=map2d_from_localization,
+            loc_state=raw_loc_st if isinstance(raw_loc_st, dict) else None,
         )
     except VehicleMapError as exc:
         return _map_err_response(exc)
     if reload_after:
-        act = await _activate_vehicle_map(request, saved["name"])
+        need_reload_3d = reload_3d_req or bool(
+            saved.get("dimension") == "3d" and (saved.get("transformChanged") or saved.get("needsLoc3dReload"))
+        )
+        act = await _activate_vehicle_map(request, saved["name"], reload_3d=need_reload_3d)
         return _apply_activation_result(saved, act)
     return saved
 

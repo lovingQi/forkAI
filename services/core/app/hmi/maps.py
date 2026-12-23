@@ -506,8 +506,210 @@ class VehicleMapService:
         base_data = data_root or (CORE_ROOT / "data")
         self._thumb_dir = base_data / "hmi_map_thumbs"
         self._backup_dir = base_data / "hmi_map_backups"
+        self._pending_3d_path = base_data / "hmi_map_pending_3d_reload.json"
+        self._pending_3d_lock = threading.Lock()
+        self._pending_3d_entries: dict[str, dict[str, Any]] = self._load_pending_3d_reload()
         self._meta_cache: dict[str, tuple[int, int, dict[str, Any]]] = {}
         self._write_lock = _dir_lock_for(self._dir)
+
+    def _load_pending_3d_reload(self) -> dict[str, dict[str, Any]]:
+        path = self._pending_3d_path
+        if not path.is_file():
+            return {}
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        for key, item in raw.items():
+            if not isinstance(key, str) or not key.endswith("/project.json") or not isinstance(item, dict):
+                continue
+            tf = item.get("transform")
+            try:
+                clean_tf = _validate_map2d_transform(tf) if tf is not None else None
+            except VehicleMapError:
+                clean_tf = None
+            in_tf = item.get("inflightTransform")
+            try:
+                clean_in_tf = _validate_map2d_transform(in_tf) if in_tf is not None else None
+            except VehicleMapError:
+                clean_in_tf = None
+            raw_epoch = item.get("baselineEpoch")
+            baseline_epoch = int(raw_epoch) if isinstance(raw_epoch, int) and not isinstance(raw_epoch, bool) else None
+            out[key] = {
+                "transform": clean_tf,
+                "baselineEpoch": baseline_epoch,
+                "baselinePath": str(item.get("baselinePath") or ""),
+                "inflightSwitchId": str(item.get("inflightSwitchId") or ""),
+                "inflightTransform": clean_in_tf,
+                "updatedAt": int(item.get("updatedAt") or 0),
+            }
+        return out
+
+    def _save_pending_3d_reload_locked(self) -> None:
+        try:
+            self._pending_3d_path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write_json(self._pending_3d_path, self._pending_3d_entries)
+        except Exception:
+            pass
+
+    def mark_pending_loc3d_reload(
+        self,
+        map_entry: str,
+        transform: dict[str, float] | None,
+        loc_state: dict[str, Any] | None = None,
+    ) -> None:
+        if not map_entry or not map_entry.endswith("/project.json"):
+            return
+        with self._pending_3d_lock:
+            prev = self._pending_3d_entries.get(map_entry) or {}
+            baseline_epoch = prev.get("baselineEpoch")
+            baseline_path = str(prev.get("baselinePath") or "")
+            if isinstance(loc_state, dict) and loc_state.get("available"):
+                raw_ep = loc_state.get("map_epoch")
+                if isinstance(raw_ep, int) and not isinstance(raw_ep, bool):
+                    baseline_epoch = raw_ep if baseline_epoch is None else baseline_epoch
+                live_path = str(loc_state.get("active_map_path") or "")
+                if live_path and not baseline_path:
+                    baseline_path = live_path
+            self._pending_3d_entries[map_entry] = {
+                "transform": dict(transform) if isinstance(transform, dict) else None,
+                "baselineEpoch": baseline_epoch,
+                "baselinePath": baseline_path,
+                "inflightSwitchId": "",
+                "inflightTransform": None,
+                "updatedAt": int(time.time() * 1000),
+            }
+            self._save_pending_3d_reload_locked()
+
+    def record_loc3d_inflight(
+        self,
+        map_entry: str,
+        switch_id: str,
+        *,
+        old_epoch: int | None = None,
+        baseline_path: str = "",
+    ) -> None:
+        """持久化本次已受理的 3D 重载 switch_id、old_epoch 与当前变换快照，防止 core 重启或离线补载丢失关联。"""
+        if not map_entry or not switch_id:
+            return
+        with self._pending_3d_lock:
+            rec = self._pending_3d_entries.get(map_entry)
+            if rec is None:
+                return
+            if rec.get("baselineEpoch") is None and isinstance(old_epoch, int) and not isinstance(old_epoch, bool):
+                rec["baselineEpoch"] = old_epoch
+            if not rec.get("baselinePath") and baseline_path:
+                rec["baselinePath"] = baseline_path
+            rec["inflightSwitchId"] = switch_id
+            tf = rec.get("transform")
+            rec["inflightTransform"] = dict(tf) if isinstance(tf, dict) else None
+            rec["updatedAt"] = int(time.time() * 1000)
+            self._save_pending_3d_reload_locked()
+
+    def complete_loc3d_switch(self, switch_id: str) -> None:
+        """仅当 switch_id 精确匹配已登记的 inflightSwitchId 且磁盘变换未在加载期间被新保存覆盖时清除待重载标记。"""
+        if not switch_id:
+            return
+        with self._pending_3d_lock:
+            to_remove: list[str] = []
+            for key, rec in self._pending_3d_entries.items():
+                if rec.get("inflightSwitchId") != switch_id:
+                    continue
+                if _transforms_equal(rec.get("transform"), rec.get("inflightTransform")):
+                    to_remove.append(key)
+                else:
+                    rec["inflightSwitchId"] = ""
+                    rec["inflightTransform"] = None
+            if to_remove:
+                for key in to_remove:
+                    self._pending_3d_entries.pop(key, None)
+                self._save_pending_3d_reload_locked()
+
+    def needs_loc3d_reload(self, map_entry: str) -> bool:
+        if not map_entry:
+            return False
+        with self._pending_3d_lock:
+            return map_entry in self._pending_3d_entries
+
+    def get_pending_loc3d_transform(self, map_entry: str) -> dict[str, float] | None:
+        if not map_entry:
+            return None
+        with self._pending_3d_lock:
+            rec = self._pending_3d_entries.get(map_entry)
+            tf = rec.get("transform") if isinstance(rec, dict) else None
+            return dict(tf) if isinstance(tf, dict) else None
+
+    def clear_pending_loc3d_reload(
+        self,
+        map_entry: str | None = None,
+        *,
+        expected_transform: dict[str, float] | None = None,
+    ) -> None:
+        with self._pending_3d_lock:
+            if map_entry is None:
+                if not self._pending_3d_entries:
+                    return
+                self._pending_3d_entries.clear()
+                self._save_pending_3d_reload_locked()
+                return
+            rec = self._pending_3d_entries.get(map_entry)
+            if rec is None:
+                return
+            if expected_transform is not None and not _transforms_equal(rec.get("transform"), expected_transform):
+                return
+            self._pending_3d_entries.pop(map_entry, None)
+            self._save_pending_3d_reload_locked()
+
+    def reconcile_pending_loc3d_reload(
+        self,
+        loc_state: dict[str, Any] | None = None,
+        *,
+        loaded_name: str = "",
+    ) -> None:
+        """结合最新车端 3D 定位状态与当前活动图，收敛已由车端重新载入或已切走的待重载标记。"""
+        configured_name, _ = self.read_configured_map()
+        live_ready = False
+        live_epoch: int | None = None
+        live_path = ""
+        if isinstance(loc_state, dict) and loc_state.get("available"):
+            phase_name = str(loc_state.get("phase_name") or "").strip().upper()
+            last_err = str(loc_state.get("last_map_error") or "").strip()
+            if (
+                not loc_state.get("map_loading")
+                and loc_state.get("map_ready")
+                and phase_name != "ERROR"
+                and not last_err
+            ):
+                live_ready = True
+                raw_ep = loc_state.get("map_epoch")
+                if isinstance(raw_ep, int) and not isinstance(raw_ep, bool):
+                    live_epoch = raw_ep
+                live_path = str(loc_state.get("active_map_path") or "")
+
+        with self._pending_3d_lock:
+            if not self._pending_3d_entries:
+                return
+            to_remove: list[str] = []
+            for entry_key, rec in self._pending_3d_entries.items():
+                if loaded_name and entry_key != loaded_name and entry_key != configured_name:
+                    to_remove.append(entry_key)
+                    continue
+                if live_ready:
+                    base_epoch = rec.get("baselineEpoch")
+                    base_path = str(rec.get("baselinePath") or "")
+                    if base_epoch is not None and live_epoch is not None and live_epoch != base_epoch:
+                        to_remove.append(entry_key)
+                        continue
+                    if base_path and live_path and live_path != base_path:
+                        to_remove.append(entry_key)
+                        continue
+            if to_remove:
+                for key in to_remove:
+                    self._pending_3d_entries.pop(key, None)
+                self._save_pending_3d_reload_locked()
 
     @property
     def map_dir(self) -> Path:
@@ -828,6 +1030,7 @@ class VehicleMapService:
                 meta["compatible"] = loc_mode == "2d"
                 meta["isConfigured"] = is_cfg
                 meta["isLoaded"] = is_loaded
+                meta["needsLoc3dReload"] = False
                 meta["thumbUrl"] = f"/api/hmi/maps/{quote(fname, safe='')}/thumbnail?v={mtime_ns}"
                 items.append(meta)
             elif entry.is_dir() and _ASSET_ID_RE.fullmatch(fname) and fname.lower() not in _RESERVED_MAP_FILES:
@@ -857,6 +1060,9 @@ class VehicleMapService:
                 meta["compatible"] = loc_mode == "3d"
                 meta["isConfigured"] = is_cfg
                 meta["isLoaded"] = is_loaded
+                meta["needsLoc3dReload"] = bool(
+                    loc_mode == "3d" and (is_cfg or is_loaded) and self.needs_loc3d_reload(map_entry)
+                )
                 meta["thumbUrl"] = f"/api/hmi/maps/{quote(fname, safe='')}/thumbnail?v={mtime_ns}"
                 items.append(meta)
 
@@ -924,6 +1130,11 @@ class VehicleMapService:
             out["projectName"] = str(entry.get("projectName") or "")
             if entry.get("map2dFromLocalization") is not None:
                 out["map2dFromLocalization"] = dict(entry["map2dFromLocalization"])
+            out["needsLoc3dReload"] = bool(
+                (out["isConfigured"] or out["isLoaded"]) and self.needs_loc3d_reload(map_entry)
+            )
+        else:
+            out["needsLoc3dReload"] = False
         return out
 
     def render_thumbnail(self, name: str, theme: str = "dark") -> bytes:
@@ -1010,6 +1221,7 @@ class VehicleMapService:
         overwrite: bool = True,
         loaded_name: str = "",
         map2d_from_localization: Any = None,
+        loc_state: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         with self._write_lock:
             if create:
@@ -1041,7 +1253,9 @@ class VehicleMapService:
                 raise VehicleMapError("map_exists", f"地图 {entry['id']} 已存在，请换一个名称或确认覆盖", 409)
 
             updated_proj: dict[str, Any] | None = None
-            saved_transform = entry.get("map2dFromLocalization")
+            prev_transform = entry.get("map2dFromLocalization")
+            saved_transform = prev_transform
+            transform_changed = False
             if entry["dimension"] == "3d" and map2d_from_localization is not None:
                 next_transform = _validate_map2d_transform(map2d_from_localization)
                 proj_path = entry.get("projectPath")
@@ -1051,6 +1265,7 @@ class VehicleMapService:
                     proj_doc = json.loads(proj_path.read_text(encoding="utf-8"))
                 except Exception as exc:
                     raise VehicleMapError("invalid_3d_runtime", f"project.json 解析失败：{exc}", 422) from exc
+                transform_changed = not _transforms_equal(prev_transform, next_transform)
                 proj_doc["map2dFromLocalization"] = next_transform
                 _validate_runtime_3d_project(proj_doc)
                 updated_proj = proj_doc
@@ -1069,8 +1284,17 @@ class VehicleMapService:
             self._meta_cache.pop(str(path), None)
             st = path.stat()
             configured_name, _ = self.read_configured_map()
+            loc_mode_now = self.read_localization_mode()
             map_entry = entry["mapEntry"]
             is_active = (map_entry == configured_name) or (bool(loaded_name) and map_entry == loaded_name)
+            if entry["dimension"] == "3d" and loc_mode_now == "3d" and is_active and transform_changed:
+                self.mark_pending_loc3d_reload(map_entry, saved_transform, loc_state=loc_state)
+            needs_loc3d_reload = bool(
+                entry["dimension"] == "3d"
+                and loc_mode_now == "3d"
+                and is_active
+                and self.needs_loc3d_reload(map_entry)
+            )
             result: dict[str, Any] = {
                 "succeed": True,
                 "id": entry["id"],
@@ -1085,6 +1309,8 @@ class VehicleMapService:
                 "isActive": is_active,
                 "isConfigured": map_entry == configured_name,
                 "isLoaded": bool(loaded_name) and map_entry == loaded_name,
+                "transformChanged": transform_changed,
+                "needsLoc3dReload": needs_loc3d_reload,
             }
             if entry["dimension"] == "3d" and saved_transform is not None:
                 result["map2dFromLocalization"] = dict(saved_transform)
@@ -1247,6 +1473,19 @@ def _georeference_valid(value: Any) -> bool:
         isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
         for v in (*origin, *matrix)
     )
+
+
+def _transforms_equal(a: dict[str, float] | None, b: dict[str, float] | None) -> bool:
+    if a is None or b is None:
+        return a is b
+    try:
+        return (
+            abs(float(a["txMm"]) - float(b["txMm"])) <= 1e-6
+            and abs(float(a["tyMm"]) - float(b["tyMm"])) <= 1e-6
+            and abs(float(a["yawRad"]) - float(b["yawRad"])) <= 1e-9
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def _validate_map2d_transform(raw: Any) -> dict[str, float]:

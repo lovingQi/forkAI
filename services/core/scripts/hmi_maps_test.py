@@ -472,6 +472,85 @@ def run_unit_tests() -> None:
             f"item=({item_3d.get('displayName')}, {item_3d.get('projectName')}) doc=({doc3d_after.get('displayName')}, {doc3d_after.get('projectName')})",
         )
 
+        # U28: 3D 活跃地图坐标变换触发 transformChanged + needsLoc3dReload 持久化与按 map_epoch 收敛
+        u_vsvc.write_configured_map("yard-unified-3d")
+        tf_u28 = {"txMm": 12500.0, "tyMm": 6800.0, "yawRad": 0.125}
+        saved_u28 = u_vsvc.save_map(
+            "yard-unified-3d",
+            edited3d_v2,
+            create=False,
+            overwrite=True,
+            loaded_name="yard-unified-3d/project.json",
+            map2d_from_localization=tf_u28,
+            loc_state={"available": True, "map_epoch": 3, "active_map_path": str((u_root / "yard-unified-3d" / "project.json").resolve())},
+        )
+        # 再次仅保存相同变换：transformChanged=False，但未重载前 needsLoc3dReload 仍为 True，且跨实例持久化
+        saved_u28_same = u_vsvc.save_map(
+            "yard-unified-3d",
+            edited3d_v2,
+            create=False,
+            overwrite=True,
+            loaded_name="yard-unified-3d/project.json",
+            map2d_from_localization=tf_u28,
+            loc_state={"available": True, "map_epoch": 3, "active_map_path": str((u_root / "yard-unified-3d" / "project.json").resolve())},
+        )
+        u_vsvc_reloaded = VehicleMapService({"maps": {"jarvisMapDir": str(u_root)}}, data_root=Path(tmp) / "core_data_u")
+        # 相同 map_epoch 不误清
+        u_vsvc_reloaded.reconcile_pending_loc3d_reload(
+            {"available": True, "map_loading": False, "map_ready": True, "phase_name": "TRACKING", "map_epoch": 3, "last_map_error": ""},
+            loaded_name="yard-unified-3d/project.json",
+        )
+        still_pending_same_epoch = u_vsvc_reloaded.needs_loc3d_reload("yard-unified-3d/project.json")
+        # map_epoch 递增后自动收敛清除
+        u_vsvc_reloaded.reconcile_pending_loc3d_reload(
+            {"available": True, "map_loading": False, "map_ready": True, "phase_name": "WAITING_INITIAL_POSE", "map_epoch": 4, "last_map_error": ""},
+            loaded_name="yard-unified-3d/project.json",
+        )
+        cleared_after_epoch = not u_vsvc_reloaded.needs_loc3d_reload("yard-unified-3d/project.json")
+        check(
+            "U28.3D活跃图坐标变换记录needsLoc3dReload持久化且按map_epoch安全收敛",
+            saved_u28.get("transformChanged") is True
+            and saved_u28.get("needsLoc3dReload") is True
+            and saved_u28_same.get("transformChanged") is False
+            and saved_u28_same.get("needsLoc3dReload") is True
+            and still_pending_same_epoch is True
+            and cleared_after_epoch is True,
+            f"s1=({saved_u28.get('transformChanged')},{saved_u28.get('needsLoc3dReload')}) s2=({saved_u28_same.get('transformChanged')},{saved_u28_same.get('needsLoc3dReload')}) still={still_pending_same_epoch} cleared={cleared_after_epoch}",
+        )
+
+        # U29: 无基线(离线/available=False)保存变换持久化 inflightSwitchId/old_epoch；旧 switch_id 不误清；2D 模式下不透出 needsLoc3dReload
+        tf_u29 = {"txMm": 13000.0, "tyMm": 7000.0, "yawRad": 0.25}
+        u_vsvc_reloaded.save_map(
+            "yard-unified-3d",
+            edited3d_v2,
+            create=False,
+            overwrite=True,
+            loaded_name="yard-unified-3d/project.json",
+            map2d_from_localization=tf_u29,
+            loc_state=None,
+        )
+        # 2D 模式下列表不得显示 needsLoc3dReload=True
+        list_u29_2d = u_vsvc_reloaded.list_maps(loaded_name="yard-unified-3d/project.json", vehicle_online=True, localization_mode="2d")
+        item_u29_2d = next((m for m in list_u29_2d["items"] if m.get("name") == "yard-unified-3d"), {})
+        # 旧 switch_id 不可误清无基线记录
+        u_vsvc_reloaded.complete_loc3d_switch("sw_old_stale")
+        still_after_stale_sw = u_vsvc_reloaded.needs_loc3d_reload("yard-unified-3d/project.json")
+        # 受理新 3D 加载后持久化 inflightSwitchId 与 old_epoch，跨实例(模拟 core 重启)仍可精准收敛
+        u_vsvc_reloaded.record_loc3d_inflight("yard-unified-3d/project.json", "sw_new_29", old_epoch=7)
+        u_vsvc_restarted = VehicleMapService({"maps": {"jarvisMapDir": str(u_root)}}, data_root=Path(tmp) / "core_data_u")
+        u_vsvc_restarted.complete_loc3d_switch("sw_wrong")
+        still_after_wrong = u_vsvc_restarted.needs_loc3d_reload("yard-unified-3d/project.json")
+        u_vsvc_restarted.complete_loc3d_switch("sw_new_29")
+        cleared_after_match = not u_vsvc_restarted.needs_loc3d_reload("yard-unified-3d/project.json")
+        check(
+            "U29.无基线保存不被旧switch_id误清、inflightSwitchId跨重启精准收敛且2D模式不透出待重载",
+            item_u29_2d.get("needsLoc3dReload") is False
+            and still_after_stale_sw is True
+            and still_after_wrong is True
+            and cleared_after_match is True,
+            f"in2d={item_u29_2d.get('needsLoc3dReload')} stale={still_after_stale_sw} wrong={still_after_wrong} match={cleared_after_match}",
+        )
+
 
 async def run_live_tests() -> None:
     async with httpx.AsyncClient(timeout=20) as c:
@@ -854,6 +933,155 @@ async def run_live_tests() -> None:
                     and set(cfg_after_save.keys()) == {"name", "project"}
                     and cfg_after_save.get("project") == "loc3d-b/project.json",
                     f"unsaved={st_unsaved} bad_rpc={bad_rpc_save.status_code} wrong={wrong_save.status_code} ok={ok_save.text} cfg={cfg_after_save}",
+                )
+
+                # L12: 编辑当前 3D 地图：不改变换仅同步重载 2D（不中断 3D 定位）；改变平移/旋转后自动触发 3D 异步重载（含稍后再说与直接 reload=True）
+                await c.post(f"{MOCK}/api/debug/loc3d", json={"reset": True, "delay_ms": 140})
+                await c.post(
+                    f"{BASE}/api/control/localize",
+                    headers=h,
+                    json={"target": "pose", "poseX": 0, "poseY": 0, "poseTh": 0},
+                )
+                st_before_edit = (await c.get(f"{BASE}/api/hmi/maps/localization-state?refresh=1", headers=h)).json().get("state") or {}
+                epoch_before_edit = int(st_before_edit.get("mapEpoch") or 0)
+                doc_b = (await c.get(f"{BASE}/api/hmi/maps/loc3d-b", headers=h)).json()
+                tf_orig = dict(doc_b.get("map2dFromLocalization") or {"txMm": 0.0, "tyMm": 0.0, "yawRad": 0.0})
+                # 12a: 仅改 2D 点位不改变换 + reload=True -> 同步重载 2D，不递增 mapEpoch
+                edited_2d_only = json.loads(json.dumps(doc_b["data"]))
+                edited_2d_only.setdefault("Objs", {}).setdefault("GoalWithHeading", []).append({"name": "G_2D_ONLY", "pose": "500 500 0"})
+                save_2d_res = await c.put(
+                    f"{BASE}/api/hmi/maps/loc3d-b",
+                    headers=h,
+                    json={"data": edited_2d_only, "map2dFromLocalization": tf_orig, "reload": True},
+                )
+                save_2d_body = save_2d_res.json()
+                st_after_2d = (await c.get(f"{BASE}/api/hmi/maps/localization-state?refresh=1", headers=h)).json().get("state") or {}
+                # 12b: 改变平移/旋转保存（reload=False 模拟“稍后再说”）-> 列表透出 needsLoc3dReload=True 且轮询旧 state 不误清
+                tf_shifted = {"txMm": 250.0, "tyMm": -120.0, "yawRad": 0.05}
+                save_tf_later = await c.put(
+                    f"{BASE}/api/hmi/maps/loc3d-b",
+                    headers=h,
+                    json={"data": edited_2d_only, "map2dFromLocalization": tf_shifted, "reload": False},
+                )
+                save_tf_later_body = save_tf_later.json()
+                # 额外查一次旧 localization-state，确认不会误清刚保存的 pending
+                await c.get(f"{BASE}/api/hmi/maps/localization-state?refresh=1", headers=h)
+                list_pending = (await c.get(f"{BASE}/api/hmi/maps", headers=h)).json()
+                item_b_pending = next((m for m in list_pending.get("items") or [] if m.get("name") == "loc3d-b"), {})
+                # 12c: 调用 activate（即使不显式传 reload3d）自动升级 reload_3d=True 走异步 LoadMap；加载中禁止覆写当前活跃图
+                auto_3d_act = await c.post(f"{BASE}/api/hmi/maps/loc3d-b/activate", headers=h)
+                auto_3d_body = auto_3d_act.json()
+                write_while_loading = await c.put(
+                    f"{BASE}/api/hmi/maps/loc3d-b",
+                    headers=h,
+                    json={"data": edited_2d_only, "map2dFromLocalization": tf_shifted, "reload": False},
+                )
+                poll_tf = {}
+                for _ in range(30):
+                    await asyncio.sleep(0.06)
+                    poll_tf = (await c.get(f"{BASE}/api/hmi/maps/localization-state?refresh=1", headers=h)).json()
+                    if (poll_tf.get("state") or {}).get("switchState") != "loading":
+                        break
+                st_after_tf = poll_tf.get("state") or {}
+                list_after_tf = (await c.get(f"{BASE}/api/hmi/maps", headers=h)).json()
+                item_b_cleared = next((m for m in list_after_tf.get("items") or [] if m.get("name") == "loc3d-b"), {})
+                # 12d: PUT 带新变换 + reload=True 直接触发异步 3D 重载
+                tf_shifted2 = {"txMm": 300.0, "tyMm": -120.0, "yawRad": 0.1}
+                save_tf_now = await c.put(
+                    f"{BASE}/api/hmi/maps/loc3d-b",
+                    headers=h,
+                    json={"data": edited_2d_only, "map2dFromLocalization": tf_shifted2, "reload": True},
+                )
+                save_tf_now_body = save_tf_now.json()
+                poll_tf2 = {}
+                for _ in range(30):
+                    await asyncio.sleep(0.06)
+                    poll_tf2 = (await c.get(f"{BASE}/api/hmi/maps/localization-state?refresh=1", headers=h)).json()
+                    if (poll_tf2.get("state") or {}).get("switchState") != "loading":
+                        break
+                st_after_tf2 = poll_tf2.get("state") or {}
+                check(
+                    "L12.3D编辑不改变换仅重载2D，改平移/旋转后自动触发感知3D异步重载并正确清除待重载标记",
+                    save_2d_res.status_code == 200
+                    and save_2d_body.get("transformChanged") is False
+                    and save_2d_body.get("needsLoc3dReload") is False
+                    and save_2d_body.get("reloaded") is True
+                    and int(st_after_2d.get("mapEpoch") or 0) == epoch_before_edit
+                    and save_tf_later.status_code == 200
+                    and save_tf_later_body.get("transformChanged") is True
+                    and save_tf_later_body.get("needsLoc3dReload") is True
+                    and item_b_pending.get("needsLoc3dReload") is True
+                    and auto_3d_act.status_code == 200
+                    and auto_3d_body.get("status") == "loading"
+                    and auto_3d_body.get("accepted") is True
+                    and auto_3d_body.get("sameMap") is True
+                    and write_while_loading.status_code == 409
+                    and write_while_loading.json().get("error") == "loc3d_switch_in_progress"
+                    and st_after_tf.get("switchState") == "succeeded"
+                    and int(st_after_tf.get("mapEpoch") or 0) > epoch_before_edit
+                    and item_b_cleared.get("needsLoc3dReload") is False
+                    and save_tf_now.status_code == 200
+                    and (save_tf_now_body.get("activation") or {}).get("status") == "loading"
+                    and int(st_after_tf2.get("mapEpoch") or 0) > int(st_after_tf.get("mapEpoch") or 0),
+                    f"2d={save_2d_body} tf_later={save_tf_later_body} auto3d={auto_3d_body} wr={write_while_loading.status_code} st1={st_after_tf} cleared={item_b_cleared.get('needsLoc3dReload')} now={save_tf_now_body.get('activation')} st2={st_after_tf2}",
+                )
+
+                # L13: 异常态与边界收敛：3D 重载失败保留待重载、available=False 保存后旧 switch_id 不误清、跨图切换与切 2D 清理待重载
+                tf_l13_a = {"txMm": 350.0, "tyMm": -100.0, "yawRad": 0.15}
+                await c.put(
+                    f"{BASE}/api/hmi/maps/loc3d-b",
+                    headers=h,
+                    json={"data": edited_2d_only, "map2dFromLocalization": tf_l13_a, "reload": False},
+                )
+                # 注入加载失败 -> 触发重载失败后 needsLoc3dReload 必须保留
+                await c.post(f"{MOCK}/api/debug/loc3d", json={"fail_error": "reload pcd failed", "delay_ms": 60})
+                await c.post(f"{BASE}/api/hmi/maps/loc3d-b/activate", headers=h)
+                for _ in range(25):
+                    await asyncio.sleep(0.05)
+                    p_fail = (await c.get(f"{BASE}/api/hmi/maps/localization-state?refresh=1", headers=h)).json()
+                    if (p_fail.get("state") or {}).get("switchState") != "loading":
+                        break
+                list_after_fail = (await c.get(f"{BASE}/api/hmi/maps", headers=h)).json()
+                b_after_fail = next((m for m in list_after_fail.get("items") or [] if m.get("name") == "loc3d-b"), {})
+                # 恢复正常并模拟 available=False 时保存新变换 -> 恢复 available 后轮询旧 switch_id 不得误清
+                await c.post(f"{MOCK}/api/debug/loc3d", json={"reset": True, "available": False, "delay_ms": 60})
+                tf_l13_b = {"txMm": 400.0, "tyMm": -80.0, "yawRad": 0.2}
+                await c.put(
+                    f"{BASE}/api/hmi/maps/loc3d-b",
+                    headers=h,
+                    json={"data": edited_2d_only, "map2dFromLocalization": tf_l13_b, "reload": False},
+                )
+                await c.post(f"{MOCK}/api/debug/loc3d", json={"available": True})
+                await c.get(f"{BASE}/api/hmi/maps/localization-state?refresh=1", headers=h)
+                list_after_reavail = (await c.get(f"{BASE}/api/hmi/maps", headers=h)).json()
+                b_after_reavail = next((m for m in list_after_reavail.get("items") or [] if m.get("name") == "loc3d-b"), {})
+                # 跨图切换到 loc3d-a 成功后，旧图 loc3d-b 的待重载标记自动清除
+                await c.post(f"{BASE}/api/hmi/maps/loc3d-a/activate", headers=h)
+                for _ in range(30):
+                    await asyncio.sleep(0.06)
+                    p_sw = (await c.get(f"{BASE}/api/hmi/maps/localization-state?refresh=1", headers=h)).json()
+                    if (p_sw.get("state") or {}).get("switchState") != "loading":
+                        break
+                list_after_sw = (await c.get(f"{BASE}/api/hmi/maps", headers=h)).json()
+                b_after_sw = next((m for m in list_after_sw.get("items") or [] if m.get("name") == "loc3d-b"), {})
+                # 再改一次 loc3d-a 变换后切 2D 模式 -> 待重载标记清除
+                doc_a = (await c.get(f"{BASE}/api/hmi/maps/loc3d-a", headers=h)).json()
+                await c.put(
+                    f"{BASE}/api/hmi/maps/loc3d-a",
+                    headers=h,
+                    json={"data": doc_a["data"], "map2dFromLocalization": {"txMm": 50.0, "tyMm": 50.0, "yawRad": 0.05}, "reload": False},
+                )
+                await c.put(f"{BASE}/api/hmi/maps/mode", headers=h, json={"mode": "2d"})
+                await c.put(f"{BASE}/api/hmi/maps/mode", headers=h, json={"mode": "3d"})
+                list_after_mode = (await c.get(f"{BASE}/api/hmi/maps", headers=h)).json()
+                a_after_mode = next((m for m in list_after_mode.get("items") or [] if m.get("name") == "loc3d-a"), {})
+                check(
+                    "L13.3D重载失败保留待重载、离线恢复旧switch_id不误清、跨图切换与切2D正确清理待重载",
+                    b_after_fail.get("needsLoc3dReload") is True
+                    and b_after_reavail.get("needsLoc3dReload") is True
+                    and b_after_sw.get("needsLoc3dReload") is False
+                    and a_after_mode.get("needsLoc3dReload") is False,
+                    f"fail={b_after_fail.get('needsLoc3dReload')} reavail={b_after_reavail.get('needsLoc3dReload')} sw={b_after_sw.get('needsLoc3dReload')} mode={a_after_mode.get('needsLoc3dReload')}",
                 )
         finally:
             await c.post(f"{MOCK}/api/debug/loc3d", json={"reset": True})

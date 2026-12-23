@@ -1188,9 +1188,14 @@
     <!-- 保存当前地图后的车端重载提示弹窗 -->
     <div v-if="reloadPromptOpen" class="modal-mask" @click.self="reloadPromptOpen = false; reloadError = ''">
       <div class="modal-card" data-testid="reload-prompt-modal">
-        <h3>当前地图已保存</h3>
+        <h3>{{ reloadNeeds3d ? '当前 3D 地图坐标变换已保存' : '当前地图已保存' }}</h3>
         <p class="modal-sub">
-          「{{ displayTitle }}」是车辆正在使用的地图（已自动备份旧版本）。是否立即刷新车端缓存与全界面地图显示？
+          <template v-if="reloadNeeds3d">
+            「{{ displayTitle }}」的平移/旋转变换已写入 project.json（已自动备份旧版本）。立即重载将通知 3D 定位重新载入点云地图，完成后需重新确认初始位姿。
+          </template>
+          <template v-else>
+            「{{ displayTitle }}」是车辆正在使用的地图（已自动备份旧版本）。是否立即刷新车端缓存与全界面地图显示？
+          </template>
         </p>
         <p v-if="reloadError" class="modal-err" data-testid="reload-prompt-error">{{ reloadError }}</p>
         <div class="modal-foot">
@@ -1202,7 +1207,15 @@
             :disabled="reloading"
             @click="triggerActiveReload"
           >
-            {{ reloading ? '重载中...' : '立即重载车端' }}
+            {{
+              reloading
+                ? reloadNeeds3d
+                  ? '提交 3D 重载...'
+                  : '重载中...'
+                : reloadNeeds3d
+                  ? '立即重载 3D 地图'
+                  : '立即重载车端'
+            }}
           </button>
         </div>
       </div>
@@ -1272,7 +1285,18 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  saved: [payload: { projectId: string; name: string; reloaded?: boolean; savedAs?: boolean }]
+  saved: [
+    payload: {
+      projectId: string
+      name: string
+      reloaded?: boolean
+      savedAs?: boolean
+      loading3d?: boolean
+      switchId?: string
+      targetName?: string
+      message?: string
+    }
+  ]
   back: []
 }>()
 
@@ -1343,8 +1367,10 @@ const saveAsActivate = ref(false)
 const saveAsError = ref('')
 
 const reloadPromptOpen = ref(false)
+const reloadNeeds3d = ref(false)
 const reloading = ref(false)
 const reloadError = ref('')
+const editorTrackingSwitchId = ref('')
 
 type DraftConn = {
   name: string
@@ -3671,6 +3697,37 @@ async function confirmSaveAs() {
   }
 }
 
+// 由父级 HmiMaps 统一轮询 localization-state 并写入 robot.localizationState，此处只按 switchId 被动观察收敛，避免双轮询竞争
+watch(
+  () => robot.localizationState,
+  (st) => {
+    const trackedId = editorTrackingSwitchId.value
+    if (!trackedId || !st || !st.available) return
+    const stillLoading = Boolean(st.mapLoading || st.switchState === 'loading')
+    if (stillLoading) return
+    if (st.switchId && st.switchId !== trackedId) {
+      editorTrackingSwitchId.value = ''
+      message.value = st.switchMessage || '3D 地图切换状态已更新，请返回地图列表核对'
+      return
+    }
+    if (st.switchId !== trackedId) return
+    editorTrackingSwitchId.value = ''
+    if (st.switchState === 'succeeded') {
+      reloadNeeds3d.value = false
+      message.value =
+        st.phaseName === 'TRACKING'
+          ? '3D 地图已重新载入并进入定位跟踪'
+          : '3D 地图已重新载入，请前往重定位确认初始位姿'
+    } else if (st.switchState === 'index_save_failed') {
+      reloadNeeds3d.value = false
+      message.value = '3D 地图已重新载入，但启动选择未保存，请返回地图列表重试保存'
+    } else {
+      message.value = st.switchMessage || st.lastMapError || '3D 地图重载失败，请返回地图列表排查'
+    }
+  },
+  { deep: true }
+)
+
 async function save(reloadImmediately = false) {
   if (!session.value) return
   saveState.value = 'saving'
@@ -3688,17 +3745,37 @@ async function save(reloadImmediately = false) {
       session.value.markSaved()
       saveState.value = 'saved'
       currentIsActive.value = !!(res.isActive || res.isConfigured || res.isLoaded)
+      const needs3d = Boolean(
+        props.vehicleMapDimension === '3d' && (res.transformChanged || res.needsLoc3dReload)
+      )
+      reloadNeeds3d.value = needs3d
       if (reloadImmediately) {
-        const isAsyncLoading = res.activation?.status === 'loading' || res.activation?.accepted
+        const isAsyncLoading = Boolean(res.activation?.status === 'loading' || res.activation?.accepted)
         message.value = res.reloaded
           ? '已保存并重载车端缓存'
           : isAsyncLoading
-            ? res.activation?.message || '已保存并提交 3D 地图加载请求，等待定位节点生效'
+            ? res.activation?.message || '已保存并提交 3D 地图重载请求，等待定位节点生效'
             : res.reloadMessage || '地图已保存，但车端未重载'
-        if (res.reloaded) void robot.refreshMap(res.name)
-        emit('saved', { projectId: props.projectId, name: res.name, reloaded: !!res.reloaded })
+        if (res.reloaded) {
+          reloadNeeds3d.value = false
+          editorTrackingSwitchId.value = ''
+          void robot.refreshMap(res.name)
+        } else if (isAsyncLoading) {
+          editorTrackingSwitchId.value = res.activation?.switchId || ''
+        }
+        emit('saved', {
+          projectId: props.projectId,
+          name: res.name,
+          reloaded: !!res.reloaded,
+          loading3d: isAsyncLoading,
+          switchId: res.activation?.switchId || '',
+          targetName: res.activation?.targetName || res.name,
+          message: res.activation?.message
+        })
       } else if (res.isActive || currentIsActive.value) {
-        message.value = '当前使用地图已保存（已自动备份）'
+        message.value = needs3d
+          ? '当前 3D 地图坐标变换已保存，请重载 3D 定位地图使变更生效'
+          : '当前使用地图已保存（已自动备份）'
         reloadError.value = ''
         reloadPromptOpen.value = true
         emit('saved', { projectId: props.projectId, name: res.name, reloaded: false })
@@ -3733,13 +3810,28 @@ async function triggerActiveReload() {
   reloading.value = true
   reloadError.value = ''
   try {
-    const res = await activateVehicleMap(targetName)
+    const res = await activateVehicleMap(targetName, { reload3d: reloadNeeds3d.value })
     reloadPromptOpen.value = false
-    message.value = res.message || (res.status === 'loading' ? '已提交 3D 地图加载请求，等待定位节点生效' : '已刷新车端地图缓存')
+    const isAsyncLoading = Boolean(res.status === 'loading' || res.accepted)
+    message.value =
+      res.message ||
+      (isAsyncLoading ? '已提交 3D 地图重载请求，等待定位节点生效' : '已刷新车端地图缓存')
     if (res.reloaded) {
+      reloadNeeds3d.value = false
+      editorTrackingSwitchId.value = ''
       await robot.refreshMap(res.name || targetName)
+    } else if (isAsyncLoading) {
+      editorTrackingSwitchId.value = res.switchId || ''
     }
-    emit('saved', { projectId: props.projectId, name: targetName, reloaded: !!res.reloaded })
+    emit('saved', {
+      projectId: props.projectId,
+      name: targetName,
+      reloaded: !!res.reloaded,
+      loading3d: isAsyncLoading,
+      switchId: res.switchId || '',
+      targetName: res.targetName || targetName,
+      message: res.message
+    })
   } catch (err: any) {
     const msg = err?.response?.data?.message || err?.response?.data?.error || err?.message || '车端重载失败'
     reloadError.value = msg
@@ -5352,6 +5444,10 @@ function initSession() {
   obsCacheVersion = -1
   saveState.value = 'saved'
   message.value = ''
+  reloadPromptOpen.value = false
+  reloadNeeds3d.value = false
+  reloadError.value = ''
+  editorTrackingSwitchId.value = ''
   bumpTick()
   fit()
 }
@@ -5394,6 +5490,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  editorTrackingSwitchId.value = ''
   robot.releaseLaser()
   window.removeEventListener('keyup', onWindowKeyUp)
   window.clearTimeout(longTimer)

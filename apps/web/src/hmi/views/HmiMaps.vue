@@ -336,6 +336,13 @@
                 <span v-else-if="item.isConfigured && !listResp?.vehicleOnline" class="card-badge ok">当前配置</span>
                 <span v-else-if="item.isConfigured" class="card-badge warn">已配置 · 待重载</span>
                 <span v-else-if="item.isLoaded" class="card-badge info">车端运行中</span>
+                <span
+                  v-if="item.needsLoc3dReload"
+                  class="card-badge warn"
+                  data-testid="map-needs-3d-reload"
+                >
+                  变换待重载 3D
+                </span>
                 <span v-if="item.compatible === false" class="card-badge muted">模式不匹配</span>
                 <span v-if="!item.valid" class="card-badge danger">格式异常</span>
               </div>
@@ -373,12 +380,19 @@
                   <button
                     v-if="listResp?.vehicleOnline"
                     type="button"
-                    class="hmi-btn ghost card-btn"
+                    class="hmi-btn card-btn"
+                    :class="item.needsLoc3dReload ? 'primary' : 'ghost'"
                     data-testid="map-reload-btn"
                     :disabled="!item.valid || item.compatible === false || activatingName === item.name || loc3dSwitchBusy"
-                    @click="handleActivate(item.name, true)"
+                    @click="handleActivate(item.name, true, { reload3d: !!item.needsLoc3dReload })"
                   >
-                    {{ activatingName === item.name ? '重载中...' : '重载缓存' }}
+                    {{
+                      activatingName === item.name
+                        ? '重载中...'
+                        : item.needsLoc3dReload
+                          ? '重载 3D 地图'
+                          : '重载缓存'
+                    }}
                   </button>
                 </template>
                 <button
@@ -1073,13 +1087,13 @@ async function confirmAndActivate(item: VehicleMapItem) {
   await handleActivate(item.name, false)
 }
 
-async function handleActivate(name: string, isReload: boolean) {
+async function handleActivate(name: string, isReload: boolean, options: { reload3d?: boolean } = {}) {
   if (!name || activatingName.value || loc3dSwitchBusy.value) return
   if (!ensureRemoteWriteReady(isReload ? '重载地图' : '切换地图')) return
   activatingName.value = name
   let keepActivatingForAsync = false
   try {
-    const res = await activateVehicleMap(name)
+    const res = await activateVehicleMap(name, { reload3d: !!options.reload3d })
     if (res.status === 'loading' || res.accepted) {
       keepActivatingForAsync = true
       banner.tone = 'warn'
@@ -1134,8 +1148,21 @@ async function openVehicleEditor(item: VehicleMapItem) {
   }
 }
 
-async function onVehicleMapSaved(payload: { name: string; reloaded?: boolean; savedAs?: boolean }) {
-  if (payload.reloaded) {
+async function onVehicleMapSaved(payload: {
+  name: string
+  reloaded?: boolean
+  savedAs?: boolean
+  loading3d?: boolean
+  switchId?: string
+  targetName?: string
+  message?: string
+}) {
+  if (payload.loading3d) {
+    activatingName.value = payload.name
+    banner.tone = 'warn'
+    banner.text = payload.message || `已提交 3D 地图「${payload.name}」重载请求，正在等待定位节点生效...`
+    startLoc3dPolling(payload.switchId || '', payload.targetName || payload.name)
+  } else if (payload.reloaded) {
     banner.tone = 'ok'
     banner.text = `地图「${payload.name}」已保存并刷新车端缓存`
   }
