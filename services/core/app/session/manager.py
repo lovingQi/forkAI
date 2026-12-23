@@ -78,12 +78,15 @@ class SessionManager:
         now = now_ms()
         return any(rec.get("local") and rec.get("expiresAt", 0) >= now for rec in self._tokens.values())
 
-    def remote_force_allowed(self) -> bool:
-        """没有车载屏配对时，已配对终端可以抢占。有车载屏时仍只允许本屏，除非配置打开。"""
+    def remote_force_allowed(self, target_client_id: str | None = None) -> bool:
+        """车载屏在线时也允许 PC/手机后台调试屏之间互相抢占；但默认始终禁止远程终端抢占车载屏本屏持有的控制权。"""
         console = self._cfg.get("console") or {}
         if console.get("allowRemoteForce"):
             return True
-        return not self.has_local_client()
+        holder = target_client_id if target_client_id is not None else self.get_site_holder()
+        if not holder:
+            return True
+        return not self.is_local(holder)
 
     def issue_join_ticket(self) -> dict:
         """同一时刻只有一张有效扫码凭证，新签发顶替旧的。"""

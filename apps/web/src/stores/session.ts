@@ -220,6 +220,8 @@ export const useSessionStore = defineStore('session', {
     siteExpiresAt: 0,
     siteHolderId: '' as string,
     iAmHolder: false,
+    lastHeldIsLocal: false,
+    lastHeldCanForce: null as boolean | null,
     lastUtterance: '',
     lastTtsEngine: '',
     lastIntent: '',
@@ -515,12 +517,17 @@ export const useSessionStore = defineStore('session', {
     },
 
     async doUnlock(opts: { code?: string; nonce?: string; force?: boolean; local?: boolean }) {
+      this.lastHeldIsLocal = false
+      this.lastHeldCanForce = null
       try {
         await unlockSite(opts)
         await this.refreshSite()
         return true
       } catch (e: any) {
         if (e?.response?.status === 409) {
+          const data = e?.response?.data
+          this.lastHeldIsLocal = Boolean(data?.holderIsLocal)
+          this.lastHeldCanForce = typeof data?.canForce === 'boolean' ? data.canForce : null
           return 'held'
         }
         throw e

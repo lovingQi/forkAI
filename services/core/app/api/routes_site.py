@@ -37,12 +37,15 @@ async def site_unlock(request: Request, client_id: str = Depends(auth)):
     )
     if not result["ok"]:
         if result["error"] == "held":
+            holder_id = result["holderClientId"]
             return JSONResponse(
                 status_code=409,
                 content={
                     "succeed": False,
                     "error": "held",
-                    "holderClientId": result["holderClientId"],
+                    "holderClientId": holder_id,
+                    "holderIsLocal": sessions.is_local(holder_id),
+                    "canForce": _force_allowed(request, client_id),
                 },
             )
         return JSONResponse(status_code=400, content={"succeed": False, "error": "invalid"})

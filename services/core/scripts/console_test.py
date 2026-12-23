@@ -119,16 +119,39 @@ async def main() -> int:
             f"stale={stale.status_code} join={joined.status_code} again={again.status_code} holder={holder_ok}",
         )
 
-        # 4 强制门控
+        # 4 强制门控：车载屏在线时，远程(PC/手机)之间允许互相抢占，但远程始终不能抢占车载屏本屏持有的控制权
         phone = await pair_phone(c)
         ph = await hold(c, phone)
         other = await pair_phone(c)
         oh = {"Authorization": f"Bearer {other}"}
         site_o = (await c.get(f"{BASE}/api/site", headers=oh)).json()
-        forced = await c.post(f"{BASE}/api/site/unlock", headers=oh, json={"code": site_o["code"], "force": True})
-        check("6.手机 force 不能抢锁", forced.status_code == 409 and forced.json().get("error") == "held", forced.text)
+        held_remote = await c.post(f"{BASE}/api/site/unlock", headers=oh, json={"code": site_o["code"]})
+        check(
+            "6a.远程持锁时另一远程无 force 返回 409 且标明可抢占",
+            held_remote.status_code == 409
+            and held_remote.json().get("error") == "held"
+            and held_remote.json().get("holderIsLocal") is False
+            and held_remote.json().get("canForce") is True,
+            held_remote.text,
+        )
+        forced_remote = await c.post(f"{BASE}/api/site/unlock", headers=oh, json={"code": site_o["code"], "force": True})
+        check(
+            "6b.车载屏在线时远程之间可以 force 互相抢占",
+            forced_remote.status_code == 200 and forced_remote.json().get("succeed") is True,
+            forced_remote.text,
+        )
         stolen = await c.post(f"{BASE}/api/site/unlock", headers=kiosk_h, json={"local": True, "force": True})
         check("7.车载屏可以强制收回", stolen.status_code == 200 and stolen.json().get("succeed") is True, stolen.text)
+        site_o2 = (await c.get(f"{BASE}/api/site", headers=oh)).json()
+        forced_kiosk = await c.post(f"{BASE}/api/site/unlock", headers=oh, json={"code": site_o2["code"], "force": True})
+        check(
+            "7b.远程 force 始终不能抢占车载屏本屏的控制权",
+            forced_kiosk.status_code == 409
+            and forced_kiosk.json().get("error") == "held"
+            and forced_kiosk.json().get("holderIsLocal") is True
+            and forced_kiosk.json().get("canForce") is False,
+            forced_kiosk.text,
+        )
 
         # 5 通用接口拒绝 motor/safe
         ph = await hold(c, phone)

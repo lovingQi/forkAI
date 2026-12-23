@@ -198,8 +198,11 @@ async function doUnlock(force: boolean) {
       : { nonce: codeOrNonce || session.siteNonce, force }
     const r = await session.doUnlock(body)
     if (r === 'held') {
-      if (!canForce.value) {
-        ElMessage.warning('请到车载屏收回，或等待对方释放')
+      const allowed = session.lastHeldCanForce !== null ? session.lastHeldCanForce : canForce.value
+      if (!allowed) {
+        ElMessage.warning(
+          session.lastHeldIsLocal ? '当前由车载屏持有控制权，请到车载屏释放' : '请到车载屏收回，或等待对方释放'
+        )
         return
       }
       await ElMessageBox.confirm('其他设备持有点动权，是否抢占？', '确认', {
@@ -207,7 +210,13 @@ async function doUnlock(force: boolean) {
         confirmButtonText: '确定',
         cancelButtonText: '取消'
       })
-      await session.doUnlock({ ...body, force: true })
+      const r2 = await session.doUnlock({ ...body, force: true })
+      if (r2 === 'held') {
+        ElMessage.warning(
+          session.lastHeldIsLocal ? '当前已由车载屏持有控制权，无法抢占' : '控制权仍被其他设备占用'
+        )
+        return
+      }
     }
     siteVisible.value = false
     ElMessage.success('现场已解锁')
