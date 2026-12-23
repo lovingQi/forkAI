@@ -105,7 +105,13 @@ const FALLBACK_CATALOG: Record<string, FaultCatalogEntry> = {
   ERROR1018: { title: '取货时仅单侧挡板触发', category: '栈板取放', severity: 'error', suggestion: '检查双侧挡板是否均被压实' },
   ERROR1019: { title: '取货时双侧挡板均未触发', category: '栈板取放', severity: 'error', suggestion: '检查库位是否有货与挡板开关状态' },
   ERROR1021: { title: '车上已有货物，无法重复取货', category: '栈板取放', severity: 'error', suggestion: '确认车上是否已有货物或挡板误触发' },
-  ERROR1029: { title: '起步检查失败：插齿高位但无货', category: '货叉', severity: 'error', suggestion: '空载移动前请先降下货叉至低位' }
+  ERROR1029: { title: '起步检查失败：插齿高位但无货', category: '货叉', severity: 'error', suggestion: '空载移动前请先降下货叉至低位' },
+  FORKAI_MANUAL_MODE: {
+    title: '车辆处于手动模式，无法执行自动任务',
+    category: '手自动模式',
+    severity: 'warn',
+    suggestion: '请将车身手自动开关切回自动模式后，再重新下发任务'
+  }
 }
 
 const SEVERITY_RANK: Record<string, number> = { fatal: 0, error: 1, warn: 2 }

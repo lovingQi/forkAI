@@ -17,6 +17,11 @@
           </button>
         </div>
 
+        <div v-if="robot.isManualMode" data-testid="hmi-manual-mode-banner" class="manual-warn" role="alert">
+          <HmiIcon name="manual" :size="18" />
+          <span>当前车辆处于手动模式，屏幕点动与货叉指令无法执行，请先将车身开关切回自动模式</span>
+        </div>
+
         <DrivePad :disabled="padOff" :trans="speed" @stop="onSoftStop" />
 
         <div class="speed-card">
@@ -86,10 +91,12 @@ import ForkPanel from '@/components/control/ForkPanel.vue'
 import HmiIcon from '@/hmi/components/HmiIcon.vue'
 import { consoleAvoid, consoleDriveStop, consoleErrorMessage, consoleStop } from '@/api/console'
 import { useConsoleStore } from '@/stores/console'
+import { useRobotStore } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
 
 const session = useSessionStore()
 const consoleStore = useConsoleStore()
+const robot = useRobotStore()
 const speed = ref(500)
 const box = { confirmButtonText: '确定', cancelButtonText: '取消' }
 const limits = computed(() => consoleStore.status?.limits.trans || { min: 100, max: 1000, step: 50, default: 500, unsafeMax: 300 })
@@ -233,6 +240,20 @@ onBeforeUnmount(() => {
   padding: 0 16px;
   font-size: 16px;
   border-radius: 14px;
+}
+
+.manual-warn {
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--hmi-warn-soft);
+  border: 1px solid var(--hmi-warn);
+  color: var(--hmi-warn);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .speed-card {

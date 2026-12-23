@@ -56,12 +56,15 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { consoleErrorMessage } from '@/api/console'
 import { deleteFlow, listFlows, startFlow, type FlowSummary } from '@/api/flows'
 import { useHmiStore } from '@/hmi/stores/hmi'
+import { useRobotStore } from '@/stores/robot'
 import HmiIcon from '@/hmi/components/HmiIcon.vue'
 
 const router = useRouter()
 const hmi = useHmiStore()
+const robot = useRobotStore()
 const box = { confirmButtonText: '确定', cancelButtonText: '取消' }
 const flows = ref<FlowSummary[]>([])
 
@@ -96,13 +99,21 @@ async function ensureUnlock() {
 }
 
 async function run(flow: FlowSummary) {
+  if (robot.isManualMode) {
+    ElMessage.warning('当前处于手动模式，请切回自动模式后再下发指令')
+    return
+  }
   try {
     await ElMessageBox.confirm(`执行「${flow.name}」？确认周围无人。`, '执行', box)
   } catch {
     return
   }
-  await startFlow(flow.id)
-  router.push('/hmi')
+  try {
+    await startFlow(flow.id)
+    router.push('/hmi')
+  } catch (e: any) {
+    ElMessage.error(consoleErrorMessage(e))
+  }
 }
 async function edit(flow: FlowSummary) {
   if (!(await ensureUnlock())) return

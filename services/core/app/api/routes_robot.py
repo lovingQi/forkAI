@@ -10,6 +10,7 @@
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
+from ..jarvis.auto_mode import MANUAL_MODE_ERROR, MANUAL_MODE_MESSAGE, check_manual_mode
 from ..jarvis.client import JarvisError
 from ..jarvis.localize import localize_block_reason, localize_pose_payload
 from ..jarvis.route_nav import autodrive_mission, route_nav_block_reason, route_nav_mission, route_nav_payload
@@ -40,8 +41,14 @@ async def get_params(request: Request, _client_id: str = Depends(auth)):
     return await _proxy_get(request, "get_params")
 
 
-def _reject(status: int, error: str):
-    return JSONResponse(status_code=status, content={"succeed": False, "error": error})
+_MANUAL_BLOCKED_ACTIONS = frozenset({"drive", "autodrive", "route_nav", "goto", "scheduler", "routes"})
+
+
+def _reject(status: int, error: str, message: str | None = None):
+    body = {"succeed": False, "error": error}
+    if message:
+        body["message"] = message
+    return JSONResponse(status_code=status, content=body)
 
 
 async def _route_gate(request: Request, block_reason):
@@ -129,6 +136,8 @@ async def control(action: str, request: Request, client_id: str = Depends(auth))
     if action == "stop":
         await request.app.state.watchdog.stop(False)
         return {"succeed": True}
+    if action in _MANUAL_BLOCKED_ACTIONS and await check_manual_mode(request.app.state.jarvis):
+        return _reject(409, MANUAL_MODE_ERROR, MANUAL_MODE_MESSAGE)
     body = await read_body(request)
     if action == "localize":
         return await _control_localize(request, body)

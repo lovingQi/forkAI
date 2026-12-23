@@ -31,6 +31,7 @@ const ERROR_TEXT: Record<string, string> = {
   chassis_moving: '车体还在动',
   robot_moving: '车辆未停稳',
   flow_running: '任务流执行中',
+  manual_mode: '当前处于手动模式，请切回自动模式后再下发指令',
   confirm_required: '需要确认',
   not_supported: '当前车辆不支持',
   invalid_direction: '方向无效',
@@ -41,8 +42,10 @@ const ERROR_TEXT: Record<string, string> = {
 }
 
 export function consoleErrorMessage(e: any): string {
-  const code = e?.response?.data?.error
-  return ERROR_TEXT[code] || e?.response?.data?.error || e?.message || '操作失败'
+  const data = e?.response?.data
+  const code = data?.error
+  if (typeof data?.message === 'string' && data.message.trim()) return data.message.trim()
+  return ERROR_TEXT[code] || code || e?.message || '操作失败'
 }
 
 export async function getSelfCheck(): Promise<SelfCheck> {

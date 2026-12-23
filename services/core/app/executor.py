@@ -15,6 +15,7 @@ import time
 
 from .config import now_ms
 from .faults import explain_current_faults, summarize_alarm_text
+from .jarvis.auto_mode import check_manual_mode
 from .jarvis.fork_limits import (
     clamp_get_pallet_heights,
     resolve_fork_extend_limits,
@@ -24,7 +25,7 @@ from .jarvis.route_nav import autodrive_mission, voice_task_mission
 from .jarvis.routes_builder import build_fork_extend_route, build_fork_route, build_route
 from .jarvis.station_names import find_dock_name, find_path_point_name
 from .nlu.rules import FORK_INTENTS, MOTION_INTENTS, TASK_INTENTS
-from .taskflow.engine import FlowBusyError
+from .taskflow.engine import FlowBusyError, FlowManualModeError
 from .taskflow.matcher import match_flow_name
 from .tasks.dialogue import ParamDialogue
 from .tasks.schemas import TASK_SCHEMAS, summary_for, utterance_params_for
@@ -364,6 +365,8 @@ class IntentExecutor:
                     "speak_kind": "fail",
                     "speak_style": "fail",
                 }
+            if await check_manual_mode(self._jarvis):
+                return _fail("manual_mode", "fail_manual_mode")
 
         if name == "DRIVE_COMBINED":
             # 复合点动：前进/后退 + 左转/右转 → 单条 drive（真车口径）
@@ -434,6 +437,8 @@ class IntentExecutor:
             engine = self._flow_engine
             if engine is not None and engine.is_busy():
                 return _fail("flow_running", "fail_flow_running")
+            if await check_manual_mode(self._jarvis):
+                return _fail("manual_mode", "fail_manual_mode")
             raw_goal = str(intent["slots"].get("goal") or "").strip()
             if not raw_goal:
                 return _fail("goto", "fail_goto")
@@ -847,6 +852,9 @@ class IntentExecutor:
                 except FlowBusyError:
                     self._act("start_inline get_pallet", {"cmd": "get_pallet", "nodes": len(nodes)}, t0, False)
                     return _fail("flow_running", "fail_flow_running")
+                except FlowManualModeError:
+                    self._act("start_inline get_pallet", {"cmd": "get_pallet", "nodes": len(nodes)}, t0, False)
+                    return _fail("manual_mode", "fail_manual_mode")
                 except Exception as e:
                     self._act("start_inline get_pallet", {"cmd": "get_pallet", "nodes": len(nodes)}, t0, False)
                     return _fail_reason(str(e) or "组合取货启动失败")
@@ -886,6 +894,8 @@ class IntentExecutor:
                 await self._flow_engine.start(exec_payload["flow_id"])
             except FlowBusyError:
                 return _fail("flow_running", "fail_flow_running")
+            except FlowManualModeError:
+                return _fail("manual_mode", "fail_manual_mode")
             except KeyError:
                 return _fail_reason("任务流不存在")
             return {
@@ -897,6 +907,8 @@ class IntentExecutor:
             }
         if not self._sessions.has_site(ctx["client_id"]):
             return _fail("no_site", "fail_no_site")
+        if await check_manual_mode(self._jarvis):
+            return _fail("manual_mode", "fail_manual_mode")
         if exec_payload["kind"] == "fork":
             return await self._exec_fork(exec_payload["pos"], exec_payload["key"])
         if exec_payload["kind"] == "fork_extend":
@@ -913,6 +925,8 @@ class IntentExecutor:
             return _fail_reason("任务流引擎未就绪")
         if engine.is_busy():
             return _fail("flow_running", "fail_flow_running")
+        if await check_manual_mode(self._jarvis):
+            return _fail("manual_mode", "fail_manual_mode")
         # 精确匹配优先，其次模糊匹配
         flow = await store.find_by_name(name)
         best = None
@@ -959,7 +973,10 @@ class IntentExecutor:
         if action == "pause":
             ok = await engine.pause()
         elif action == "resume":
-            ok = await engine.resume()
+            try:
+                ok = await engine.resume()
+            except FlowManualModeError:
+                return _fail("manual_mode", "fail_manual_mode")
         else:
             ok = await engine.cancel()
         if not ok:

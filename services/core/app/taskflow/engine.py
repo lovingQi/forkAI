@@ -16,6 +16,7 @@ import asyncio
 import time
 
 from ..faults import describe_code, extract_faults
+from ..jarvis.auto_mode import check_manual_mode, is_manual_mode
 from ..jarvis.fork_limits import clamp_get_pallet_heights, resolve_fork_extend_limits
 from ..jarvis.routes_builder import build_route
 from ..jarvis.station_names import resolve_station_fields
@@ -71,6 +72,10 @@ class FlowBusyError(Exception):
     pass
 
 
+class FlowManualModeError(Exception):
+    """车端处于手动模式，禁止启动或恢复自动任务流。"""
+
+
 class _Paused(Exception):
     """节点执行中检测到暂停请求（resume 后由 _run_node 从头重发）。"""
 
@@ -84,6 +89,10 @@ class _Redispatch(Exception):
 
 class _EstopAbort(Exception):
     """检测到物理/车端急停：立即终止整条任务流，禁止沿 fail 边继续推进后续动作节点。"""
+
+
+class _ManualModeAbort(Exception):
+    """检测到车辆切入手动模式：立即终止整条任务流并明确归因 FORKAI_MANUAL_MODE。"""
 
 
 _PALLET_LOAD_ACTIVE_CODES = ("ERROR0702", "ERROR0703", "ERROR0704")
@@ -440,6 +449,8 @@ class FlowEngine:
     async def start(self, flow_id: str) -> None:
         if self.is_busy():
             raise FlowBusyError("already_running")
+        if await check_manual_mode(self._jarvis):
+            raise FlowManualModeError("manual_mode")
         flow = await self._store.get(flow_id)
         if not flow:
             raise KeyError(flow_id)
@@ -449,6 +460,8 @@ class FlowEngine:
         """启动一次性内联任务流（不写入 store，如语音复合栈板取货：识别→抬升→缩回）。"""
         if self.is_busy():
             raise FlowBusyError("already_running")
+        if await check_manual_mode(self._jarvis):
+            raise FlowManualModeError("manual_mode")
         errs = validate(flow)
         if errs:
             raise ValueError("; ".join(errs))
@@ -518,6 +531,8 @@ class FlowEngine:
     async def resume(self) -> bool:
         if self._status != "paused":
             return False
+        if await check_manual_mode(self._jarvis):
+            raise FlowManualModeError("manual_mode")
         self._pause_flag = False
         self._status = "running"
         # 先清再 set：防止 _wait_paused 在 resume 后迟到执行 clear() 吞掉信号
@@ -598,14 +613,12 @@ class FlowEngine:
         self._shutting_down = True
         await self.cancel()
 
-    def _finalize_estop_abort(self, flow: dict, detail: str = "") -> None:
+    def _finalize_abort(self, flow: dict, code: str, detail: str) -> None:
         cur_id = self._current_node_id
         cur_node = next((n for n in flow["nodes"] if n.get("id") == cur_id), None)
         picked = self._node_failures.get(cur_id) if cur_id else None
         if picked is None:
-            picked = self._record_node_failure(
-                cur_node, "FORKAI_ESTOP_ABORT", detail or "任务执行期间车端触发急停"
-            )
+            picked = self._record_node_failure(cur_node, code, detail)
         if cur_id and self._node_states.get(cur_id) != "failed":
             self._node_states[cur_id] = "failed"
         for n in flow["nodes"]:
@@ -614,6 +627,12 @@ class FlowEngine:
                 self._node_states[nid] = "skipped"
         self._last_failure = picked
         self._set_flow_status("failed")
+
+    def _finalize_estop_abort(self, flow: dict, detail: str = "") -> None:
+        self._finalize_abort(flow, "FORKAI_ESTOP_ABORT", detail or "任务执行期间车端触发急停")
+
+    def _finalize_manual_abort(self, flow: dict, detail: str = "") -> None:
+        self._finalize_abort(flow, "FORKAI_MANUAL_MODE", detail or "车辆切入手动模式，任务流已中止")
 
     # ---- 主循环 ----
     async def _run(self, start_unit: str | None = None) -> None:
@@ -711,6 +730,8 @@ class FlowEngine:
         except _EstopAbort as e:
             self._estop_aborting = False
             self._finalize_estop_abort(flow, str(e) or self._estop_abort_detail)
+        except _ManualModeAbort as e:
+            self._finalize_manual_abort(flow, str(e))
         except asyncio.CancelledError:
             if self._estop_aborting:
                 self._estop_aborting = False
@@ -844,6 +865,9 @@ class FlowEngine:
             if isinstance(st0, dict) and st0.get("alarm") == "estop":
                 self._record_node_failure(node, "FORKAI_ESTOP_ABORT", "车端处于急停状态，禁止下发任务")
                 raise _EstopAbort("车端处于急停状态，禁止下发任务")
+            if is_manual_mode(st0):
+                self._record_node_failure(node, "FORKAI_MANUAL_MODE", "车端处于手动模式，禁止下发任务")
+                raise _ManualModeAbort("车端处于手动模式，禁止下发任务")
             base_sampled = True
             base_th = _pose_th(st0)
             f0 = extract_faults(st0)
@@ -856,7 +880,7 @@ class FlowEngine:
                 lr0 = f0["last_route_result"]
                 base_route_seq = int(lr0.get("seq") or 0) if lr0 else 0
                 base_active_codes = {str(x.get("code") or "") for x in f0["active"]}
-        except _EstopAbort:
+        except (_EstopAbort, _ManualModeAbort):
             raise
         except Exception:
             pass
@@ -963,6 +987,16 @@ class FlowEngine:
                 new_te = self._detect_new_task_error(state, ctx)
                 self._record_vehicle_or_route_failure(node, state, new_te, None, ctx)
                 raise _EstopAbort("任务执行期间车端触发急停")
+            # 运行中切入手动模式：立即停车并中止任务流，避免无意义等待直至超时
+            if is_manual_mode(state):
+                try:
+                    await self._jarvis.control("stop")
+                except Exception:
+                    pass
+                self._record_node_failure(
+                    node, "FORKAI_MANUAL_MODE", "任务执行期间检测到车辆切入手动模式，已中止任务流"
+                )
+                raise _ManualModeAbort("任务执行期间检测到车辆切入手动模式，已中止任务流")
             # 低电量检查（步骤39）：先于完成判定
             battery = state.get("battery")
             if isinstance(battery, (int, float)) and battery < self._low_battery_pct:
@@ -1221,7 +1255,10 @@ class FlowEngine:
             if isinstance(st0, dict) and st0.get("alarm") == "estop":
                 self._record_node_failure(node, "FORKAI_ESTOP_ABORT", "车端处于急停状态，禁止下发点动")
                 raise _EstopAbort("车端处于急停状态，禁止下发点动")
-        except _EstopAbort:
+            if is_manual_mode(st0):
+                self._record_node_failure(node, "FORKAI_MANUAL_MODE", "车端处于手动模式，禁止下发点动")
+                raise _ManualModeAbort("车端处于手动模式，禁止下发点动")
+        except (_EstopAbort, _ManualModeAbort):
             raise
         except Exception:
             pass
@@ -1281,7 +1318,14 @@ class FlowEngine:
                             pass
                         self._record_node_failure(node, "FORKAI_ESTOP_ABORT", "点动期间车端触发急停")
                         raise _EstopAbort("点动期间车端触发急停")
-                except _EstopAbort:
+                    if is_manual_mode(st):
+                        try:
+                            await self._jarvis.control("stop")
+                        except Exception:
+                            pass
+                        self._record_node_failure(node, "FORKAI_MANUAL_MODE", "点动期间检测到车辆切入手动模式")
+                        raise _ManualModeAbort("点动期间检测到车辆切入手动模式")
+                except (_EstopAbort, _ManualModeAbort):
                     raise
                 except Exception:
                     pass
@@ -1294,7 +1338,10 @@ class FlowEngine:
             if isinstance(st_end, dict) and st_end.get("alarm") == "estop":
                 self._record_node_failure(node, "FORKAI_ESTOP_ABORT", "点动结束时车端处于急停状态")
                 raise _EstopAbort("点动结束时车端处于急停状态")
-        except _EstopAbort:
+            if is_manual_mode(st_end):
+                self._record_node_failure(node, "FORKAI_MANUAL_MODE", "点动结束时车端处于手动模式")
+                raise _ManualModeAbort("点动结束时车端处于手动模式")
+        except (_EstopAbort, _ManualModeAbort):
             raise
         except Exception:
             pass

@@ -8,7 +8,8 @@
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from ..taskflow.engine import FlowBusyError
+from ..jarvis.auto_mode import MANUAL_MODE_ERROR, MANUAL_MODE_MESSAGE
+from ..taskflow.engine import FlowBusyError, FlowManualModeError
 from ..taskflow.schema import validate
 from ..tasks.schemas import TASK_SCHEMAS
 from .deps import auth, read_body
@@ -133,6 +134,11 @@ async def start_flow(flow_id: str, request: Request, _client_id: str = Depends(a
                 "flowId": engine.status().get("flowId"),
             },
         )
+    except FlowManualModeError:
+        return JSONResponse(
+            status_code=409,
+            content={"succeed": False, "error": MANUAL_MODE_ERROR, "message": MANUAL_MODE_MESSAGE},
+        )
     except KeyError:
         return JSONResponse(status_code=404, content={"succeed": False, "error": "not_found"})
     return {"succeed": True, "flowId": flow_id}
@@ -148,7 +154,13 @@ async def pause_flow(request: Request, _client_id: str = Depends(auth)):
 
 @router.post("/api/flow-engine/resume")
 async def resume_flow(request: Request, _client_id: str = Depends(auth)):
-    ok = await _engine(request).resume()
+    try:
+        ok = await _engine(request).resume()
+    except FlowManualModeError:
+        return JSONResponse(
+            status_code=409,
+            content={"succeed": False, "error": MANUAL_MODE_ERROR, "message": MANUAL_MODE_MESSAGE},
+        )
     if not ok:
         return JSONResponse(status_code=409, content={"succeed": False, "error": "not_paused"})
     return {"succeed": True}

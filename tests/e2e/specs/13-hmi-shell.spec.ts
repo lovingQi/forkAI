@@ -93,9 +93,36 @@ test('用例13：车载屏外壳与急停横幅', async ({ page, request }) => {
     await expect(page.getByTestId('hmi-steer-gauge')).toContainText('--')
     await expect(page.getByTestId('hmi-steer-gauge')).toContainText('未上报')
 
-    // 点击首页「当前地图」通栏入口可进入地图管理（或密码门控）
+    // 手自动状态展示（首页红框位徽章、引导条、子页顶栏手动告警胶囊及老车端 input[22] 兜底）
+    await request.post('http://127.0.0.1:8080/api/debug/state', {
+      data: { auto_mode: true, omitAutoMode: false, input: [] }
+    })
+    await expect(page.getByTestId('hmi-home-auto-mode')).toContainText('自动模式')
+
+    await request.post('http://127.0.0.1:8080/api/debug/state', {
+      data: { auto_mode: false, omitAutoMode: false, input: [] }
+    })
+    await expect(page.getByTestId('hmi-home-auto-mode')).toContainText('手动模式')
+    await expect(page.getByTestId('hmi-home-coaching')).toContainText('当前处于手动模式')
+
+    // 切入子页（地图管理）后顶栏应显示醒目「手动模式」胶囊
     await page.getByTestId('hmi-home-map').click()
     await expect(page.getByTestId('hmi-maps')).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByTestId('hmi-statusbar-manual')).toContainText('手动模式')
+
+    // 老车端缺省 auto_mode 时，input[22]=1 仍识别为手动模式，input[22]=0 恢复自动模式（子页顶栏胶囊消失）
+    const inpManual = Array(32).fill(0)
+    inpManual[22] = 1
+    await request.post('http://127.0.0.1:8080/api/debug/state', {
+      data: { auto_mode: true, omitAutoMode: true, input: inpManual }
+    })
+    await expect(page.getByTestId('hmi-statusbar-manual')).toBeVisible()
+
+    const inpAuto = Array(32).fill(0)
+    await request.post('http://127.0.0.1:8080/api/debug/state', {
+      data: { auto_mode: true, omitAutoMode: true, input: inpAuto }
+    })
+    await expect(page.getByTestId('hmi-statusbar-manual')).toHaveCount(0)
   } finally {
     await request.post('http://127.0.0.1:8080/api/debug/state', {
       data: {
@@ -108,7 +135,10 @@ test('用例13：车载屏外壳与急停横幅', async ({ page, request }) => {
         omitSteer: false,
         alarm: 'normal',
         truck_state: 'none',
-        omitTruckState: false
+        omitTruckState: false,
+        auto_mode: true,
+        omitAutoMode: false,
+        input: []
       }
     })
   }

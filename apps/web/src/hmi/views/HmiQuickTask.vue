@@ -175,6 +175,7 @@
 import { computed, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { consoleErrorMessage } from '@/api/console'
 import { runAdhoc } from '@/hmi/api/hmi'
 import { useHmiStore } from '@/hmi/stores/hmi'
 import { useConsoleStore } from '@/stores/console'
@@ -300,6 +301,10 @@ const summaryText = computed(() => {
 })
 
 async function run() {
+  if (robot.isManualMode) {
+    ElMessage.warning('当前处于手动模式，请切回自动模式后再下发指令')
+    return
+  }
   const limits = forkLimits.value
   if (draft.template === 'fork') {
     const rawPos = Number(draft.forkPos)
@@ -355,7 +360,7 @@ async function run() {
     await runAdhoc(built.flow)
     router.push('/hmi')
   } catch (e: any) {
-    ElMessage.error(e?.response?.data?.error || '下发失败')
+    ElMessage.error(consoleErrorMessage(e))
   }
 }
 </script>

@@ -225,6 +225,22 @@ export const useRobotStore = defineStore('robot', {
         return state.directDriver.battery
       }
       return null
+    },
+    /** 车端手自动模式：true=自动，false=手动，null=未知/离线（优先 fork_info.auto_mode，老车端兜底 input[22]） */
+    autoMode(state): boolean | null {
+      if (!state.connected) return null
+      const fi = state.forkInfo
+      if (fi && typeof fi.auto_mode === 'boolean') return fi.auto_mode
+      const rtype = String(state.robotType || '').toLowerCase()
+      const isForklift =
+        rtype.includes('flt') || rtype.includes('fork') || Boolean(fi && Object.keys(fi).length > 0)
+      if (isForklift && Array.isArray(state.io.input) && state.io.input.length > 22) {
+        return Number(state.io.input[22]) === 0
+      }
+      return null
+    },
+    isManualMode(): boolean {
+      return this.autoMode === false
     }
   },
 

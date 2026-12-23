@@ -49,6 +49,7 @@
 | fail_goto | 失败：站点无效 | 错误 |
 | fail_point_not_found | 未找到点位 | 错误（地图 PathPoint 不存在） |
 | fail_dock_not_found | 未找到充电桩 | 错误（地图 Dock 不存在） |
+| fail_manual_mode | 当前车辆处于手动模式，请先切换为自动模式 | 错误（车身处于手动模式，拦截任务/运动下发） |
 | fail_generic | 失败：{reason} | 错误 |
 
 车载屏可以改任务和任务流相关话术。覆盖保存在 `services/core/data/console/utterance_overrides.json`，本表和 `utterances.zh-CN.json` 的默认文本不变。占位符必须与默认一致。

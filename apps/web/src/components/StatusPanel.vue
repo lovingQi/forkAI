@@ -8,7 +8,8 @@
         <span>车型</span><b>{{ store.robotType || '-' }}</b>
         <span>地图</span><b>{{ store.mapName || '-' }}</b>
         <span>模式/状态</span><b>{{ statusText }}</b>
-        <span>告警</span><b :class="{ bad: alarmBad }">{{ alarmText }}</b>
+        <span>手自动</span><b data-testid="status-auto-mode" :class="autoModeClass">{{ autoModeLabel }}</b>
+        <span>告警</span><b :class="{ bad: alarmBad }" class="span-3">{{ alarmText }}</b>
         <template v-if="store.effectiveDriverStatus">
           <span>{{ store.usingDirectFallback ? '底层(直连)' : '底层状态' }}</span><b :class="{ bad: driverErr }" class="span-3">{{ store.effectiveDriverStatus.systemStatus || '-' }}</b>
           <span>系统错误码</span><b :class="{ bad: driverErr }" class="span-3">{{ driverErrorHex }}</b>
@@ -93,6 +94,16 @@ const statusText = computed(() => {
   if (store.directOnline) return '主控启动中（驱动直连）'
   return store.status || '离线'
 })
+const autoModeLabel = computed(() => {
+  if (store.autoMode === true) return '自动模式'
+  if (store.autoMode === false) return '手动模式'
+  return '-'
+})
+const autoModeClass = computed(() => {
+  if (store.autoMode === false) return 'warn'
+  if (store.autoMode === true) return 'ok'
+  return ''
+})
 const driverErr = computed(() => (store.effectiveDriverStatus?.systemErrorCode ?? 0) !== 0)
 const driverErrorHex = computed(() =>
   store.effectiveDriverStatus ? formatDriverErrorHex(store.effectiveDriverStatus.systemErrorCode) : '0x0000'
@@ -137,6 +148,8 @@ const alarmText = computed(() => {
 .kv-grid span { color: var(--hud-muted); }
 .kv-grid b { font-family: var(--hud-mono); font-weight: 600; color: var(--hud-text); }
 .kv-grid b.accent { color: var(--hud-accent); }
+.kv-grid b.ok { color: #4ade80; }
+.kv-grid b.warn { color: #fbbf24; }
 .kv-grid b.bad { color: var(--hud-danger); }
 .kv-grid b.span-3 { grid-column: 2 / -1; word-break: break-word; }
 .io-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }

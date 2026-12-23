@@ -213,6 +213,7 @@ import {
   NODE_TYPE_LIST,
   validateNodeParams
 } from '@/components/flow/flowParamMeta'
+import { consoleErrorMessage } from '@/api/console'
 import {
   cancelFlow,
   createFlow,
@@ -1238,6 +1239,10 @@ async function onDelete() {
 
 // ---- 执行控制 ----
 async function onStart() {
+  if (robot.isManualMode) {
+    ElMessage.warning('当前处于手动模式，请切回自动模式后再下发指令')
+    return
+  }
   if (blockingSafetyWarnings.value.length > 0) {
     ElMessage.error(`存在安全或必填参数问题，无法执行：${blockingSafetyWarnings.value[0]}`)
     jumpToNextWarning()
@@ -1256,7 +1261,7 @@ async function onStart() {
   try {
     await startFlow(flowId.value)
   } catch (e: any) {
-    ElMessage.error(e?.response?.data?.error || '启动失败')
+    ElMessage.error(consoleErrorMessage(e))
   }
 }
 
@@ -1264,15 +1269,19 @@ async function onPause() {
   try {
     await pauseFlow()
   } catch (e: any) {
-    ElMessage.error(e?.response?.data?.error || '暂停失败')
+    ElMessage.error(consoleErrorMessage(e))
   }
 }
 
 async function onResume() {
+  if (robot.isManualMode) {
+    ElMessage.warning('当前处于手动模式，请切回自动模式后再继续执行')
+    return
+  }
   try {
     await resumeFlow()
   } catch (e: any) {
-    ElMessage.error(e?.response?.data?.error || '继续失败')
+    ElMessage.error(consoleErrorMessage(e))
   }
 }
 

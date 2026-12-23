@@ -232,6 +232,9 @@ function forkInfo() {
     flap: true,
     ctrl_flag: true
   }
+  if (!state.omitAutoMode) {
+    info.auto_mode = !!state.auto_mode
+  }
   if (!state.omitForkDis) {
     info.fork_cur_dis = state.fork_cur_dis
     info.fork_max_dis = state.fork_max_dis
@@ -347,6 +350,9 @@ const state = {
   pallet_left: false,
   pallet_right: false,
   omitLoadState: false,
+  auto_mode: true,
+  omitAutoMode: false,
+  input: [],
   speed: 20 // 内部用；真车 /api/state 无 speed 字段（不下发）
 }
 
@@ -1016,7 +1022,7 @@ function lowPayload() {
     // 注意：真车 /api/state 无 speed 字段
     current_routes: currentRoutes,
     fork_info: forkInfo(),
-    input: [],
+    input: Array.isArray(state.input) ? [...state.input] : [],
     output: [],
     virtual: []
   }
@@ -1397,6 +1403,11 @@ const server = http.createServer((req, res) => {
       if (p.pallet_left !== undefined) state.pallet_left = !!p.pallet_left
       if (p.pallet_right !== undefined) state.pallet_right = !!p.pallet_right
       if (p.omitLoadState !== undefined) state.omitLoadState = !!p.omitLoadState
+      if (p.auto_mode !== undefined) state.auto_mode = !!p.auto_mode
+      if (p.omitAutoMode !== undefined) state.omitAutoMode = !!p.omitAutoMode
+      if (Array.isArray(p.input)) {
+        state.input = p.input.map((bit) => (bit ? 1 : 0))
+      }
       if (p.clearFaults) {
         state.activeFaults = []
         state.taskError = null
@@ -1455,6 +1466,7 @@ const server = http.createServer((req, res) => {
         loaded: state.omitLoadState ? undefined : !!state.loaded,
         pallet_left: state.omitLoadState ? undefined : !!state.pallet_left,
         pallet_right: state.omitLoadState ? undefined : !!state.pallet_right,
+        auto_mode: state.omitAutoMode ? undefined : !!state.auto_mode,
         driver_status: state.omitDriverStatus ? undefined : { ...state.driverStatus },
         faults: state.omitFaults
           ? undefined

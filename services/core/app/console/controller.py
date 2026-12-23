@@ -4,6 +4,7 @@ import math
 import time
 
 from ..config import now_ms
+from ..jarvis.auto_mode import MANUAL_MODE_ERROR, MANUAL_MODE_MESSAGE, check_manual_mode, is_manual_mode
 from ..jarvis.client import JarvisError
 from ..jarvis.fork_limits import resolve_fork_extend_limits, resolve_fork_lift_limits
 from ..jarvis.routes_builder import build_fork_extend_route, build_fork_route
@@ -223,6 +224,14 @@ class ConsoleController:
                     return _fail(502, str(e))
                 if isinstance(state, dict) and (state.get("alarm") == "estop" or state.get("motor") is False):
                     return _fail(409, "estop")
+                if is_manual_mode(state):
+                    return _fail(409, MANUAL_MODE_ERROR, message=MANUAL_MODE_MESSAGE)
+            elif await check_manual_mode(self._jarvis, max_age_s=0.4):
+                try:
+                    await self._watchdog.stop(False)
+                except Exception:
+                    pass
+                return _fail(409, MANUAL_MODE_ERROR, message=MANUAL_MODE_MESSAGE)
             sign, rot_sign = spec
             magnitude = self._default_trans if trans is None else trans
             try:
@@ -299,6 +308,8 @@ class ConsoleController:
                 return _fail(502, str(e))
             if moving:
                 return _fail(409, "chassis_moving")
+            if is_manual_mode(state):
+                return _fail(409, MANUAL_MODE_ERROR, message=MANUAL_MODE_MESSAGE)
             info = state.get("fork_info") if isinstance(state, dict) else None
             if not isinstance(info, dict):
                 info = {}

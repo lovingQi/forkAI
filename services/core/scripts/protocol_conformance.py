@@ -607,6 +607,82 @@ async def main() -> int:
                 json={"vel": [0, 0, 0], "steer_angle": 0, "wheel_speed": 0, "omitSteer": False},
             )
 
+        # ---- (m) fork_info.auto_mode HTTP+WS 透传、老车端 input[22] 兜底与手动模式全链路拦截 ----
+        try:
+            await c.post(
+                f"{MOCK}/api/debug/state",
+                json={"auto_mode": False, "omitAutoMode": False, "input": []},
+            )
+            st_man = (await c.get(f"{BASE}/api/state", headers=h)).json()
+            http_man_ok = (st_man.get("fork_info") or {}).get("auto_mode") is False
+
+            ws_man_ok = False
+            async with websockets.connect("ws://127.0.0.1:19000/ws/low") as ws:
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    frame = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+                    if (frame.get("fork_info") or {}).get("auto_mode") is False:
+                        ws_man_ok = True
+                        break
+
+            r_auto = await c.post(
+                f"{BASE}/api/control/autodrive", headers=h, json={"goal_name": "p1"}
+            )
+            r_nav = await c.post(
+                f"{BASE}/api/control/route_nav",
+                headers=h,
+                json={"target": "pose", "poseX": 0, "poseY": 0, "poseTh": 0},
+            )
+            r_adhoc = await c.post(
+                f"{BASE}/api/hmi/run-adhoc",
+                headers=h,
+                json={"name": "manual-test", "nodes": [{"id": "n1", "type": "head", "params": {"angle": 90}}], "edges": []},
+            )
+            r_stop = await c.post(f"{BASE}/api/control/stop", headers=h)
+            r_loc = await c.post(
+                f"{BASE}/api/control/localize",
+                headers=h,
+                json={"target": "pose", "poseX": 0, "poseY": 0, "poseTh": 0},
+            )
+            gates_ok = (
+                r_auto.status_code == 409
+                and r_auto.json().get("error") == "manual_mode"
+                and r_nav.status_code == 409
+                and r_nav.json().get("error") == "manual_mode"
+                and r_adhoc.status_code == 409
+                and r_adhoc.json().get("error") == "manual_mode"
+                and r_stop.status_code == 200
+                and r_loc.status_code == 200
+            )
+
+            # 老车端缺省 fork_info.auto_mode 时通过 input[22]=1 兜底识别手动模式并拦截
+            inp_manual = [0] * 32
+            inp_manual[22] = 1
+            await c.post(
+                f"{MOCK}/api/debug/state",
+                json={"auto_mode": True, "omitAutoMode": True, "input": inp_manual},
+            )
+            st_leg = (await c.get(f"{BASE}/api/state", headers=h)).json()
+            r_leg_block = await c.post(
+                f"{BASE}/api/control/autodrive", headers=h, json={"goal_name": "p1"}
+            )
+            legacy_man_ok = (
+                "auto_mode" not in (st_leg.get("fork_info") or {})
+                and r_leg_block.status_code == 409
+                and r_leg_block.json().get("error") == "manual_mode"
+            )
+
+            check(
+                "m. fork_info.auto_mode HTTP+WS 透传、input[22] 兜底与手动模式拦截",
+                http_man_ok and ws_man_ok and gates_ok and legacy_man_ok,
+                f"http={http_man_ok} ws={ws_man_ok} gates={gates_ok} legacy={legacy_man_ok}",
+            )
+        finally:
+            await c.post(
+                f"{MOCK}/api/debug/state",
+                json={"auto_mode": True, "omitAutoMode": False, "input": []},
+            )
+
     fails = [n for n, ok in RESULTS if not ok]
     print(f"[PROTO] ===== 汇总: {len(RESULTS) - len(fails)}/{len(RESULTS)} PASS"
           + (f"，失败: {fails}" if fails else "，全部通过 ====="), flush=True)

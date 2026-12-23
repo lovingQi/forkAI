@@ -18,9 +18,10 @@ from ..hmi.maps import (
 )
 from ..hmi.network import NetError, reject_busy
 from ..hmi.utterances import editable_keys, scene_of, validate_override
+from ..jarvis.auto_mode import MANUAL_MODE_ERROR, MANUAL_MODE_MESSAGE
 from ..jarvis.client import JarvisError
 from ..speak import OVERRIDES, TEMPLATES, set_override
-from ..taskflow.engine import FlowBusyError
+from ..taskflow.engine import FlowBusyError, FlowManualModeError
 from ..taskflow.schema import validate
 from .deps import auth, read_body
 
@@ -222,6 +223,11 @@ async def run_adhoc(request: Request, _client_id: str = Depends(auth)):
         return JSONResponse(
             status_code=409,
             content={"succeed": False, "error": "already_running"},
+        )
+    except FlowManualModeError:
+        return JSONResponse(
+            status_code=409,
+            content={"succeed": False, "error": MANUAL_MODE_ERROR, "message": MANUAL_MODE_MESSAGE},
         )
     return {"succeed": True, "flowId": _ADHOC_ID}
 

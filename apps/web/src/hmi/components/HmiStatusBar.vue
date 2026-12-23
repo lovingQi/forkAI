@@ -30,6 +30,16 @@
         <span class="hmi-num">故障 {{ faultCount }}</span>
       </button>
 
+      <span
+        v-if="showBack && robot.isManualMode"
+        data-testid="hmi-statusbar-manual"
+        class="pill warn manual-pill"
+        role="status"
+      >
+        <HmiIcon name="manual" :size="16" />
+        <span>手动模式</span>
+      </span>
+
       <span class="pill" :class="connTone">
         <span class="status-dot" :class="{ pulse: robot.connected || robot.directOnline }"></span>
         <span>{{ connText }}</span>
@@ -294,6 +304,11 @@ onBeforeUnmount(() => window.clearInterval(timer))
   background: var(--hmi-warn-soft);
   border-color: transparent;
   color: var(--hmi-warn);
+}
+
+.manual-pill {
+  border-color: var(--hmi-warn);
+  font-weight: 800;
 }
 
 .pill.danger {

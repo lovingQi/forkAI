@@ -4,6 +4,7 @@
       <div class="brand">
         <span class="brand-mark">EASYFORK</span>
         <span v-if="isMobile" class="conn-dot" :class="{ ok: robot.connected }" :title="robot.connected ? '车端已连接' : '车端未连接'" />
+        <span v-if="isMobile && robot.isManualMode" data-testid="mobile-manual-pill" class="mobile-manual-pill">手动</span>
         <span v-if="isMobile && session.iAmHolder" class="mobile-site-pill">现场 {{ remainMin }}m</span>
         <span class="brand-sub">玖物智能叉车</span>
       </div>
@@ -26,6 +27,15 @@
         <span class="veh">{{ session.vehicleId || '未选车' }}</span>
         <el-tag :type="robot.connected ? 'success' : 'danger'" size="small" effect="dark">
           {{ robot.connected ? '车端已连接' : '车端未连接' }}
+        </el-tag>
+        <el-tag
+          v-if="robot.connected && robot.autoMode !== null"
+          data-testid="header-auto-mode"
+          :type="robot.isManualMode ? 'warning' : 'success'"
+          size="small"
+          :effect="robot.isManualMode ? 'dark' : 'plain'"
+        >
+          {{ robot.isManualMode ? '手动模式' : '自动模式' }}
         </el-tag>
         <el-tag :type="session.paired ? 'success' : 'warning'" size="small">
           {{ session.paired ? '已配对' : '未配对' }}
@@ -89,6 +99,14 @@
           <span>车端通信</span>
           <el-tag :type="robot.connected ? 'success' : 'danger'" size="small" effect="dark">
             {{ robot.connected ? '车端已连接' : '车端未连接' }}
+          </el-tag>
+          <span>手自动模式</span>
+          <el-tag
+            :type="robot.autoMode === null ? 'info' : robot.isManualMode ? 'warning' : 'success'"
+            size="small"
+            :effect="robot.isManualMode ? 'dark' : 'plain'"
+          >
+            {{ robot.autoMode === null ? '未知' : robot.isManualMode ? '手动模式' : '自动模式' }}
           </el-tag>
           <span>配对状态</span>
           <el-tag :type="session.paired ? 'success' : 'warning'" size="small">
@@ -335,6 +353,16 @@ body,
   border-radius: 999px;
   border: 1px solid rgba(34, 197, 94, 0.55);
   color: #4ade80;
+  white-space: nowrap;
+}
+.mobile-manual-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 158, 11, 0.7);
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
   white-space: nowrap;
 }
 .veh { font-family: var(--hud-mono, Consolas, monospace); font-size: 12px; white-space: nowrap; }

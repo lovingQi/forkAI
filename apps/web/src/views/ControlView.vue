@@ -6,6 +6,7 @@
     <aside class="side">
       <div class="status">
         <span>速度 {{ speed }} mm/s</span>
+        <span data-testid="control-auto-mode" :class="{ warn: robot.isManualMode, ok: robot.autoMode === true }">{{ autoModeText }}</span>
         <span>{{ consoleStore.status?.avoidEnabled === false ? '避障关' : '避障开' }}</span>
         <span>{{ consoleStore.status?.forkBusy ? '货叉动作中' : '货叉空闲' }}</span>
         <span>{{ consoleStore.status?.estopLatched ? '急停锁定' : '未急停' }}</span>
@@ -14,6 +15,9 @@
         </button>
       </div>
       <div class="body">
+        <div v-if="robot.isManualMode" data-testid="control-manual-banner" class="manual-banner" role="alert">
+          当前车辆处于手动模式，无法响应远程点动与货叉指令，请将车身开关切回自动模式
+        </div>
         <template v-if="session.iAmHolder">
           <DrivePad :disabled="padOff" :trans="speed" @stop="onSoftStop" />
           <div class="speed">
@@ -45,13 +49,20 @@ import DrivePad from '@/components/control/DrivePad.vue'
 import ForkPanel from '@/components/control/ForkPanel.vue'
 import { consoleAvoid, consoleDriveStop, consoleErrorMessage, consoleStop } from '@/api/console'
 import { useConsoleStore } from '@/stores/console'
+import { useRobotStore } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
 
 const session = useSessionStore()
 const consoleStore = useConsoleStore()
+const robot = useRobotStore()
 const speed = ref(500)
 const isNarrow = ref(window.innerWidth < 900)
 const mapCollapsed = ref(false)
+const autoModeText = computed(() => {
+  if (robot.autoMode === false) return '手动模式'
+  if (robot.autoMode === true) return '自动模式'
+  return '手自动未知'
+})
 const limits = computed(() => consoleStore.status?.limits.trans || { min: 100, max: 1000, step: 50, default: 500, unsafeMax: 300 })
 const avoidOn = computed(() => consoleStore.status?.avoidEnabled !== false)
 const speedMax = computed(() => (avoidOn.value ? limits.value.max : limits.value.unsafeMax))
@@ -110,6 +121,17 @@ onBeforeUnmount(() => {
 .map { min-width: 0; min-height: 0; position: relative; }
 .side { border-left: 1px solid var(--hud-line, rgba(182, 255, 59, 0.22)); display: flex; flex-direction: column; min-height: 0; }
 .status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px; font-size: 12px; color: var(--hud-muted, #7f8f84); }
+.status .ok { color: #4ade80; font-weight: 600; }
+.status .warn { color: #fbbf24; font-weight: 700; }
+.manual-banner {
+  padding: 8px 10px;
+  border: 1px solid rgba(245, 158, 11, 0.7);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
 .map-toggle {
   margin-left: auto;
   border: 1px solid var(--hud-line-strong, rgba(182, 255, 59, 0.5));

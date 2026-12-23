@@ -678,6 +678,12 @@
     "severity": "fatal",
     "suggestion": "确认周围安全后解除急停并按复位键，再重新执行任务"
   },
+  "FORKAI_MANUAL_MODE": {
+    "title": "车辆处于手动模式，无法执行自动任务",
+    "category": "手自动模式",
+    "severity": "warn",
+    "suggestion": "请将车身手自动开关切回自动模式后，再重新下发任务"
+  },
   "FORKAI_ENGINE_ERROR": {
     "title": "任务流执行异常",
     "category": "任务引擎",

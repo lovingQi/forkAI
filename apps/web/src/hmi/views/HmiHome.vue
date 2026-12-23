@@ -10,6 +10,15 @@
           <div class="head-tags">
             <span v-if="isOnline && !avoidEnabled" class="sensor-chip warn">避障关</span>
             <span
+              v-if="isOnline && robot.autoMode !== null"
+              data-testid="hmi-home-auto-mode"
+              class="sensor-chip"
+              :class="robot.isManualMode ? 'manual' : 'auto'"
+            >
+              <HmiIcon :name="robot.isManualMode ? 'manual' : 'control'" :size="14" />
+              <span>{{ robot.isManualMode ? '手动模式' : '自动模式' }}</span>
+            </span>
+            <span
               v-if="isOnline && forkLoaded !== null"
               data-testid="hmi-home-load"
               class="sensor-chip"
@@ -188,6 +197,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { listFlows, type FlowSummary } from '@/api/flows'
+import { consoleErrorMessage } from '@/api/console'
 import { runAdhoc } from '@/hmi/api/hmi'
 import { useHmiStore } from '@/hmi/stores/hmi'
 import { buildQuick } from '@/hmi/quickTemplates'
@@ -294,7 +304,7 @@ const stageTone = computed(() => {
   if (anyAlarm.value) return 'danger'
   if (!isOnline.value) return robot.directOnline ? 'warn' : 'muted'
   if (robot.charging) return 'ok'
-  if (unresetTaskError.value || !avoidEnabled.value || locRingTone.value === 'warn') return 'warn'
+  if (robot.isManualMode || unresetTaskError.value || !avoidEnabled.value || locRingTone.value === 'warn') return 'warn'
   return 'accent'
 })
 
@@ -344,6 +354,13 @@ const coaching = computed<{ tone: 'danger' | 'warn'; icon: HmiIconName; text: st
   }
   if (hasOtherAlarm.value) {
     return { tone: 'danger', icon: 'alert', text: `告警 ${robot.alarm}，请检查车体状态`, action: 'faults' }
+  }
+  if (robot.isManualMode) {
+    return {
+      tone: 'warn',
+      icon: 'manual',
+      text: '当前处于手动模式，无法执行自动任务，请将车身开关切回自动模式'
+    }
   }
   if (unresetTaskError.value) {
     return {
@@ -440,6 +457,10 @@ function go(path: string) {
 }
 
 async function goCharge() {
+  if (robot.isManualMode) {
+    ElMessage.warning('当前处于手动模式，请切回自动模式后再下发指令')
+    return
+  }
   try {
     await ElMessageBox.confirm('确认周围无人后返回充电桩？', '返回充电桩', box)
   } catch {
@@ -449,11 +470,15 @@ async function goCharge() {
   try {
     await runAdhoc(built.flow!)
   } catch (e: any) {
-    ElMessage.error(e?.response?.data?.error || '下发失败')
+    ElMessage.error(consoleErrorMessage(e))
   }
 }
 
 async function goStandby() {
+  if (robot.isManualMode) {
+    ElMessage.warning('当前处于手动模式，请切回自动模式后再下发指令')
+    return
+  }
   if (!hmi.settings.standbyPoint) {
     ElMessage.warning('请先在设置里指定待机点')
     return
@@ -473,7 +498,7 @@ async function goStandby() {
   try {
     await runAdhoc(built.flow!)
   } catch (e: any) {
-    ElMessage.error(e?.response?.data?.error || '下发失败')
+    ElMessage.error(consoleErrorMessage(e))
   }
 }
 </script>
@@ -561,6 +586,18 @@ async function goStandby() {
 
 .sensor-chip.warn {
   background: var(--hmi-warn-soft);
+  color: var(--hmi-warn);
+}
+
+.sensor-chip.auto {
+  background: var(--hmi-ok-soft);
+  border: 1px solid var(--hmi-line);
+  color: var(--hmi-ok);
+}
+
+.sensor-chip.manual {
+  background: var(--hmi-warn-soft);
+  border: 1px solid var(--hmi-warn);
   color: var(--hmi-warn);
 }
 

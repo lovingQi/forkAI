@@ -8,6 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .config import CORE_ROOT
+from .jarvis.auto_mode import is_manual_mode
 
 _CATALOG_PATH = CORE_ROOT / "config" / "fault_catalog.zh-CN.json"
 
@@ -171,5 +172,8 @@ def explain_current_faults(
 
     if alarm and alarm != "normal":
         return f"当前告警：{alarm}，请检查车体状态"
+
+    if is_manual_mode(st):
+        return "当前车辆处于手动模式，无法执行自动任务，请将车身开关切回自动模式"
 
     return "当前没有告警，车辆正常"

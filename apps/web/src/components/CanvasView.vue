@@ -98,6 +98,7 @@ let relocateGhost: { x: number; y: number; th: number; aimed: boolean } | null =
 const RELOCATE_ERRORS: Record<string, string> = {
   flow_running: '任务执行中，不能下发',
   flow_paused: '任务暂停，不能下发',
+  manual_mode: '当前处于手动模式，请切回自动模式后再下发指令',
   route_unknown: '暂时无法确认车是不是在跑路线',
   route_busy: '车端正在跑路线，不能下发',
   invalid_pose: '位姿无效',
@@ -114,7 +115,11 @@ function motionBlock(action: string): string {
 }
 
 const relocateBlockReason = computed(() => (props.enableRelocate ? motionBlock('重定位') : ''))
-const routeBlockReason = computed(() => (props.enableRouteNav ? motionBlock('自由导航') : ''))
+const routeBlockReason = computed(() => {
+  if (!props.enableRouteNav) return ''
+  if (store.isManualMode) return '当前处于手动模式，请切回自动模式后再下发自由导航'
+  return motionBlock('自由导航')
+})
 const routeStatusText = computed(() => {
   const map: Record<string, string> = {
     planning: '规划中',
@@ -479,7 +484,9 @@ function exitRouteNav() {
 }
 
 function localizeErrorMessage(e: any): string {
-  const code = e?.response?.data?.error
+  const data = e?.response?.data
+  const code = data?.error
+  if (typeof data?.message === 'string' && data.message.trim()) return data.message.trim()
   if (typeof code === 'string' && RELOCATE_ERRORS[code]) return RELOCATE_ERRORS[code]
   return '请求失败：' + (e?.message ? e.message : e)
 }
@@ -784,10 +791,14 @@ async function onAutoDrive() {
   const name = ctxMenu.value.name
   hideCtxMenu()
   if (!name) return
+  if (store.isManualMode) {
+    ElMessage.warning('当前处于手动模式，请切回自动模式后再下发指令')
+    return
+  }
   try {
     const res = await control('autodrive', { goal_name: name })
     if (res && res.succeed) ElMessage.success('已下发到达: ' + name)
-    else ElMessage.error('失败：' + (res && res.error ? res.error : '未知错误'))
+    else ElMessage.error('失败：' + (res && (res.message || res.error) ? res.message || res.error : '未知错误'))
   } catch (e: any) {
     ElMessage.error(localizeErrorMessage(e))
   }
