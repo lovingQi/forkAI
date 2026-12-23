@@ -1,10 +1,12 @@
 import {
+  EDITABLE_SAFETY_AREA_GROUPS,
   FEATURE_GROUPS,
   PLACE_GROUPS,
   ZONE_GROUPS,
   type Conn,
   type Pt,
   type Sem,
+  isEditableSafetyAreaGroup,
   parseUmcl,
   resolutionMm,
   serializeUmcl
@@ -19,6 +21,17 @@ export const DEFAULT_FIRST_QUADRANT_MARGIN_MM = 1000
 
 export type Rigid = { txMm: number; tyMm: number; yawRad: number }
 export type MapBounds = { minX: number; maxX: number; minY: number; maxY: number; center: Pt }
+export type EdgeRef = { fromUid: string; toUid: string }
+export type PickedEdge = {
+  fromUid: string
+  toUid: string
+  fromName: string
+  toName: string
+  hasReverse: boolean
+  conn: Conn
+  reverseConn?: Conn
+}
+export type BezierControls = { x1: number; y1: number; x2: number; y2: number }
 
 type Command =
   | { kind: 'points'; undo: () => void; redo: () => void }
@@ -320,9 +333,17 @@ export class MapEditorSession {
       Reflector: 'R',
       Pole: 'L',
       QrCode: 'QR',
-      FeatureLine: 'FL'
+      FeatureLine: 'FL',
+      ForbiddenArea: 'F',
+      ForbiddenLine: 'FLN',
+      AvoidArea: 'AV',
+      AvoidFixArea: 'AF',
+      VelLimitArea: 'VL',
+      LaserShrinkArea: 'LS',
+      NoTaskArea: 'NT',
+      Door: 'DR'
     }
-    const prefix = prefixMap[group] || 'obj'
+    const prefix = prefixMap[group] || 'Z'
     const existing = new Set(this.objects.filter((o) => o.group === group).map((o) => o.name))
     let idx = 1
     while (existing.has(`${prefix}${idx}`)) idx += 1
@@ -353,6 +374,73 @@ export class MapEditorSession {
     return object.uid
   }
 
+  addRectObject(group: string, a: Pt, b: Pt, options?: { name?: string; snapPos?: boolean }) {
+    const p1 = options?.snapPos === false ? { x: Math.round(a.x), y: Math.round(a.y) } : snap(a, this.resolution)
+    const p2 = options?.snapPos === false ? { x: Math.round(b.x), y: Math.round(b.y) } : snap(b, this.resolution)
+    const minSpan = Math.max(this.resolution * 2, 100)
+    let minX = Math.min(p1.x, p2.x)
+    let maxX = Math.max(p1.x, p2.x)
+    let minY = Math.min(p1.y, p2.y)
+    let maxY = Math.max(p1.y, p2.y)
+    if (maxX - minX < minSpan || maxY - minY < minSpan) {
+      // 单击未拖拽时回退到 2m×2m 默认框，保证有效宽高
+      minX = p1.x - 1000
+      maxX = p1.x + 1000
+      minY = p1.y - 1000
+      maxY = p1.y + 1000
+    }
+    const center = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 }
+    const object = createObject(group, this.nextUid(), center)
+    object.min = { x: minX, y: minY }
+    object.max = { x: maxX, y: maxY }
+    if (object.kind === 'safety-area') {
+      object.position = center
+      object.modified = true
+    }
+    object.name = options?.name?.trim() || this.generateUniqueName(group)
+    this.pushObjects(this.objects.concat(object))
+    return object.uid
+  }
+
+  addPolygonObject(group: string, vertices: Pt[], options?: { name?: string; snapPos?: boolean }) {
+    if (vertices.length < 3) return ''
+    const pts = vertices.map((pt) =>
+      options?.snapPos === false ? { x: Math.round(pt.x), y: Math.round(pt.y) } : snap(pt, this.resolution)
+    )
+    const bounds = computePointsBounds(pts)
+    const center = { x: (bounds.min.x + bounds.max.x) / 2, y: (bounds.min.y + bounds.max.y) / 2 }
+    const object = createObject(group, this.nextUid(), center)
+    object.polygon = pts
+    object.min = bounds.min
+    object.max = bounds.max
+    if (object.kind === 'safety-area') {
+      object.position = center
+      object.modified = true
+    }
+    object.name = options?.name?.trim() || this.generateUniqueName(group)
+    this.pushObjects(this.objects.concat(object))
+    return object.uid
+  }
+
+  addLineObject(group: string, start: Pt, end: Pt, options?: { name?: string; snapPos?: boolean }) {
+    const s = options?.snapPos === false ? { x: Math.round(start.x), y: Math.round(start.y) } : snap(start, this.resolution)
+    let e = options?.snapPos === false ? { x: Math.round(end.x), y: Math.round(end.y) } : snap(end, this.resolution)
+    if (dist(s, e) < Math.max(this.resolution, 50)) {
+      e = { x: s.x + 1000, y: s.y }
+    }
+    const center = { x: (s.x + e.x) / 2, y: (s.y + e.y) / 2 }
+    const object = createObject(group, this.nextUid(), center)
+    object.start = s
+    object.end = e
+    if (object.kind === 'safety-area') {
+      object.position = center
+      object.modified = true
+    }
+    object.name = options?.name?.trim() || this.generateUniqueName(group)
+    this.pushObjects(this.objects.concat(object))
+    return object.uid
+  }
+
   addObjectAtPose(group: string, pose: { x: number; y: number; yaw: number }, name?: string) {
     return this.addObject(group, { x: pose.x, y: pose.y }, { yaw: pose.yaw, name, snapPos: false })
   }
@@ -373,7 +461,33 @@ export class MapEditorSession {
     const renamedPath = prev.kind === 'path' && nextName && oldName && nextName !== oldName
 
     const after = this.objects.map((object) => {
-      if (object.uid === uid) return { ...object, ...patch, ...(patch.name !== undefined ? { name: nextName } : {}) }
+      if (object.uid === uid) {
+        const merged: Sem = {
+          ...object,
+          ...patch,
+          ...(patch.name !== undefined ? { name: nextName } : {})
+        }
+        if (merged.kind === 'safety-area') {
+          merged.modified = true
+          if (merged.polygon && merged.polygon.length >= 3) {
+            const b = computePointsBounds(merged.polygon)
+            merged.min = b.min
+            merged.max = b.max
+            merged.position = { x: (b.min.x + b.max.x) / 2, y: (b.min.y + b.max.y) / 2 }
+          } else if (merged.min && merged.max) {
+            merged.position = {
+              x: (merged.min.x + merged.max.x) / 2,
+              y: (merged.min.y + merged.max.y) / 2
+            }
+          } else if (merged.start && merged.end) {
+            merged.position = {
+              x: (merged.start.x + merged.end.x) / 2,
+              y: (merged.start.y + merged.end.y) / 2
+            }
+          }
+        }
+        return merged
+      }
       if (renamedPath && object.kind === 'path' && object.connections?.length) {
         let touched = false
         const conns = object.connections.map((c) => {
@@ -414,7 +528,7 @@ export class MapEditorSession {
   togglePathConnection(
     fromUid: string,
     toUid: string,
-    options: { bidirectional?: boolean; postureDir?: 'F' | 'B' | 'O' } = {}
+    options: { bidirectional?: boolean; postureDir?: 'F' | 'B' | 'O'; curve?: boolean } = {}
   ): { ok: boolean; action: 'added' | 'removed' | 'noop'; message: string } {
     if (fromUid === toUid) return { ok: false, action: 'noop', message: '不能连接同一个路径点' }
     const fromObj = this.objects.find((o) => o.uid === fromUid && o.kind === 'path')
@@ -428,6 +542,7 @@ export class MapEditorSession {
 
     const bidirectional = options.bidirectional !== false
     const dir = options.postureDir || 'F'
+    const isCurve = !!options.curve
     const cost = Math.round(dist(fromObj.position, toObj.position))
     const existsForward = (fromObj.connections || []).some((c) => c.name === toObj.name)
 
@@ -450,26 +565,353 @@ export class MapEditorSession {
       }
     }
 
+    const fwdCtrl = isCurve ? computeDefaultBezierControls(fromObj.position, toObj.position) : null
     a.connections.push({
       name: toObj.name,
       cost,
       posture: `::${dir}`,
-      type: 0
+      type: isCurve ? 1 : 0,
+      ...(fwdCtrl ? fwdCtrl : {})
     })
     if (bidirectional && !b.connections.some((c) => c.name === fromObj.name)) {
+      const revCtrl = fwdCtrl ? mirrorBezierControls(fromObj.position, toObj.position, fwdCtrl) : null
       b.connections.push({
         name: fromObj.name,
         cost,
         posture: `::${dir}`,
-        type: 0
+        type: isCurve ? 1 : 0,
+        ...(revCtrl ? revCtrl : {})
       })
     }
     this.pushObjects(after)
     return {
       ok: true,
       action: 'added',
-      message: `已连接 ${fromObj.name} ${bidirectional ? '⇄' : '→'} ${toObj.name}（${(cost / 1000).toFixed(2)}m）`
+      message: `已${isCurve ? '弯道' : ''}连接 ${fromObj.name} ${bidirectional ? '⇄' : '→'} ${toObj.name}（${(cost / 1000).toFixed(2)}m）`
     }
+  }
+
+  ensurePathConnection(
+    fromUid: string,
+    toUid: string,
+    options: { bidirectional?: boolean; postureDir?: 'F' | 'B' | 'O'; curve?: boolean } = {}
+  ): { ok: boolean; added: boolean; message: string } {
+    if (fromUid === toUid) return { ok: false, added: false, message: '' }
+    const fromObj = this.objects.find((o) => o.uid === fromUid && o.kind === 'path')
+    const toObj = this.objects.find((o) => o.uid === toUid && o.kind === 'path')
+    if (!fromObj || !toObj || !fromObj.position || !toObj.position || !fromObj.name || !toObj.name) {
+      return { ok: false, added: false, message: '' }
+    }
+    const bidirectional = options.bidirectional !== false
+    const dir = options.postureDir || 'F'
+    const isCurve = !!options.curve
+    const cost = Math.round(dist(fromObj.position, toObj.position))
+
+    const after = cloneObjects(this.objects)
+    const a = after.find((o) => o.uid === fromUid)!
+    const b = after.find((o) => o.uid === toUid)!
+    a.connections = a.connections || []
+    b.connections = b.connections || []
+
+    let changed = false
+    const fwdCtrl = isCurve ? computeDefaultBezierControls(fromObj.position, toObj.position) : null
+    if (!a.connections.some((c) => c.name === toObj.name)) {
+      a.connections.push({
+        name: toObj.name,
+        cost,
+        posture: `::${dir}`,
+        type: isCurve ? 1 : 0,
+        ...(fwdCtrl ? fwdCtrl : {})
+      })
+      changed = true
+    }
+    if (bidirectional && !b.connections.some((c) => c.name === fromObj.name)) {
+      const revCtrl = fwdCtrl ? mirrorBezierControls(fromObj.position, toObj.position, fwdCtrl) : null
+      b.connections.push({
+        name: fromObj.name,
+        cost,
+        posture: `::${dir}`,
+        type: isCurve ? 1 : 0,
+        ...(revCtrl ? revCtrl : {})
+      })
+      changed = true
+    }
+    if (!changed) return { ok: true, added: false, message: '' }
+    this.pushObjects(after)
+    return {
+      ok: true,
+      added: true,
+      message: `已连接 ${fromObj.name} ${bidirectional ? '⇄' : '→'} ${toObj.name}`
+    }
+  }
+
+  getPathEdge(fromUid: string, toUid: string): PickedEdge | null {
+    const fromObj = this.objects.find((o) => o.uid === fromUid && o.kind === 'path')
+    const toObj = this.objects.find((o) => o.uid === toUid && o.kind === 'path')
+    if (!fromObj || !toObj) return null
+    const conn = (fromObj.connections || []).find((c) => c.name === toObj.name)
+    if (!conn) return null
+    const reverseConn = (toObj.connections || []).find((c) => c.name === fromObj.name)
+    return {
+      fromUid,
+      toUid,
+      fromName: fromObj.name,
+      toName: toObj.name,
+      hasReverse: !!reverseConn,
+      conn,
+      reverseConn
+    }
+  }
+
+  pickPathEdge(
+    world: Pt,
+    tolerance: number,
+    allow: (object: Sem) => boolean = () => true
+  ): PickedEdge | null {
+    const byName = new Map<string, Sem>()
+    for (const obj of this.objects) {
+      if (obj.kind === 'path' && obj.name && obj.position && allow(obj)) {
+        byName.set(obj.name, obj)
+      }
+    }
+    let best: { edge: PickedEdge; dist: number } | null = null
+    for (const fromObj of byName.values()) {
+      const a = fromObj.position!
+      for (const conn of fromObj.connections || []) {
+        const toObj = byName.get(conn.name)
+        if (!toObj?.position) continue
+        const b = toObj.position
+        let d = Infinity
+        if (isBezierConn(conn)) {
+          const c1 = { x: a.x + (Number(conn.x1) || 0), y: a.y + (Number(conn.y1) || 0) }
+          const c2 = { x: a.x + (Number(conn.x2) || 0), y: a.y + (Number(conn.y2) || 0) }
+          const samples = sampleCubicBezier(a, c1, c2, b, 20)
+          for (let i = 1; i < samples.length; i += 1) {
+            const segD = Math.sqrt(distToSegmentSq(world, samples[i - 1], samples[i]))
+            if (segD < d) d = segD
+          }
+        } else {
+          d = Math.sqrt(distToSegmentSq(world, a, b))
+        }
+        if (d <= tolerance && (!best || d < best.dist)) {
+          const reverseConn = (toObj.connections || []).find((c) => c.name === fromObj.name)
+          best = {
+            dist: d,
+            edge: {
+              fromUid: fromObj.uid,
+              toUid: toObj.uid,
+              fromName: fromObj.name,
+              toName: toObj.name,
+              hasReverse: !!reverseConn,
+              conn,
+              reverseConn
+            }
+          }
+        }
+      }
+    }
+    return best ? best.edge : null
+  }
+
+  updatePathEdge(
+    fromUid: string,
+    toUid: string,
+    patch: {
+      bidirectional?: boolean
+      postureDir?: 'F' | 'B' | 'O'
+      type?: 0 | 1
+      x1?: number
+      y1?: number
+      x2?: number
+      y2?: number
+      cost?: number
+      resetCurve?: boolean
+      reverseDirection?: boolean
+      syncReverse?: boolean
+    }
+  ): { ok: boolean; edge?: EdgeRef; message?: string } {
+    const after = cloneObjects(this.objects)
+    const a = after.find((o) => o.uid === fromUid && o.kind === 'path')
+    const b = after.find((o) => o.uid === toUid && o.kind === 'path')
+    if (!a || !b || !a.position || !b.position) return { ok: false }
+    a.connections = a.connections || []
+    b.connections = b.connections || []
+    const fwdIdx = a.connections.findIndex((c) => c.name === b.name)
+    if (fwdIdx < 0) return { ok: false }
+
+    const fwd = a.connections[fwdIdx]
+    const revIdx = b.connections.findIndex((c) => c.name === a.name)
+    let rev = revIdx >= 0 ? b.connections[revIdx] : undefined
+
+    // 单向反向：把 A->B 翻转成 B->A（弯道同步镜像控制点）
+    if (patch.reverseDirection && !rev) {
+      const flipped: Conn = { ...fwd, name: a.name }
+      if (isBezierConn(fwd)) {
+        const m = mirrorBezierControls(a.position, b.position, {
+          x1: Number(fwd.x1) || 0,
+          y1: Number(fwd.y1) || 0,
+          x2: Number(fwd.x2) || 0,
+          y2: Number(fwd.y2) || 0
+        })
+        flipped.type = 1
+        flipped.x1 = m.x1
+        flipped.y1 = m.y1
+        flipped.x2 = m.x2
+        flipped.y2 = m.y2
+      }
+      a.connections.splice(fwdIdx, 1)
+      b.connections.push(flipped)
+      this.pushObjects(after)
+      return { ok: true, edge: { fromUid: toUid, toUid: fromUid }, message: `已反转方向为 ${b.name} → ${a.name}` }
+    }
+
+    if (patch.postureDir) {
+      fwd.posture = replacePostureDir(fwd.posture, patch.postureDir)
+      if (rev && patch.syncReverse !== false) {
+        rev.posture = replacePostureDir(rev.posture, patch.postureDir)
+      }
+    }
+
+    if (patch.cost !== undefined && Number.isFinite(patch.cost)) {
+      fwd.cost = Math.round(patch.cost)
+      if (rev && patch.syncReverse !== false) rev.cost = Math.round(patch.cost)
+    }
+
+    if (patch.type === 0) {
+      fwd.type = 0
+      delete fwd.x1
+      delete fwd.y1
+      delete fwd.x2
+      delete fwd.y2
+      if (rev && patch.syncReverse !== false) {
+        rev.type = 0
+        delete rev.x1
+        delete rev.y1
+        delete rev.x2
+        delete rev.y2
+      }
+    } else if (patch.type === 1 || patch.resetCurve) {
+      const def = computeDefaultBezierControls(a.position, b.position)
+      const useDef = patch.resetCurve || !isBezierConn(fwd)
+      fwd.type = 1
+      fwd.x1 = patch.x1 !== undefined ? Math.round(patch.x1) : useDef ? def.x1 : Math.round(Number(fwd.x1) || 0)
+      fwd.y1 = patch.y1 !== undefined ? Math.round(patch.y1) : useDef ? def.y1 : Math.round(Number(fwd.y1) || 0)
+      fwd.x2 = patch.x2 !== undefined ? Math.round(patch.x2) : useDef ? def.x2 : Math.round(Number(fwd.x2) || 0)
+      fwd.y2 = patch.y2 !== undefined ? Math.round(patch.y2) : useDef ? def.y2 : Math.round(Number(fwd.y2) || 0)
+      if (rev && patch.syncReverse !== false) {
+        const m = mirrorBezierControls(a.position, b.position, {
+          x1: fwd.x1,
+          y1: fwd.y1,
+          x2: fwd.x2,
+          y2: fwd.y2
+        })
+        rev.type = 1
+        rev.x1 = m.x1
+        rev.y1 = m.y1
+        rev.x2 = m.x2
+        rev.y2 = m.y2
+      }
+    } else if (
+      patch.x1 !== undefined ||
+      patch.y1 !== undefined ||
+      patch.x2 !== undefined ||
+      patch.y2 !== undefined
+    ) {
+      fwd.type = 1
+      if (patch.x1 !== undefined) fwd.x1 = Math.round(patch.x1)
+      if (patch.y1 !== undefined) fwd.y1 = Math.round(patch.y1)
+      if (patch.x2 !== undefined) fwd.x2 = Math.round(patch.x2)
+      if (patch.y2 !== undefined) fwd.y2 = Math.round(patch.y2)
+      if (rev && patch.syncReverse !== false) {
+        const m = mirrorBezierControls(a.position, b.position, {
+          x1: Number(fwd.x1) || 0,
+          y1: Number(fwd.y1) || 0,
+          x2: Number(fwd.x2) || 0,
+          y2: Number(fwd.y2) || 0
+        })
+        rev.type = 1
+        rev.x1 = m.x1
+        rev.y1 = m.y1
+        rev.x2 = m.x2
+        rev.y2 = m.y2
+      }
+    }
+
+    if (patch.bidirectional === true && !rev) {
+      const cost = fwd.cost !== undefined ? fwd.cost : Math.round(dist(a.position, b.position))
+      const posture = fwd.posture || '::F'
+      const newRev: Conn = { name: a.name, cost, posture, type: Number(fwd.type) === 1 ? 1 : 0 }
+      if (Number(fwd.type) === 1) {
+        const m = mirrorBezierControls(a.position, b.position, {
+          x1: Number(fwd.x1) || 0,
+          y1: Number(fwd.y1) || 0,
+          x2: Number(fwd.x2) || 0,
+          y2: Number(fwd.y2) || 0
+        })
+        newRev.x1 = m.x1
+        newRev.y1 = m.y1
+        newRev.x2 = m.x2
+        newRev.y2 = m.y2
+      }
+      b.connections.push(newRev)
+      rev = newRev
+    } else if (patch.bidirectional === false && revIdx >= 0) {
+      b.connections.splice(revIdx, 1)
+    }
+
+    this.pushObjects(after)
+    return { ok: true, edge: { fromUid, toUid } }
+  }
+
+  setPathEdgeBezierLive(
+    fromUid: string,
+    toUid: string,
+    ctrl: BezierControls,
+    syncReverse = true
+  ): boolean {
+    const a = this.objects.find((o) => o.uid === fromUid && o.kind === 'path')
+    const b = this.objects.find((o) => o.uid === toUid && o.kind === 'path')
+    if (!a?.position || !b?.position) return false
+    const fwd = (a.connections || []).find((c) => c.name === b.name)
+    if (!fwd) return false
+    fwd.type = 1
+    fwd.x1 = Math.round(ctrl.x1)
+    fwd.y1 = Math.round(ctrl.y1)
+    fwd.x2 = Math.round(ctrl.x2)
+    fwd.y2 = Math.round(ctrl.y2)
+    if (syncReverse) {
+      const rev = (b.connections || []).find((c) => c.name === a.name)
+      if (rev) {
+        const m = mirrorBezierControls(a.position, b.position, {
+          x1: fwd.x1,
+          y1: fwd.y1,
+          x2: fwd.x2,
+          y2: fwd.y2
+        })
+        rev.type = 1
+        rev.x1 = m.x1
+        rev.y1 = m.y1
+        rev.x2 = m.x2
+        rev.y2 = m.y2
+      }
+    }
+    return true
+  }
+
+  removePathEdge(fromUid: string, toUid: string, bidirectional = true): boolean {
+    const after = cloneObjects(this.objects)
+    const a = after.find((o) => o.uid === fromUid && o.kind === 'path')
+    const b = after.find((o) => o.uid === toUid && o.kind === 'path')
+    if (!a || !b) return false
+    const beforeA = (a.connections || []).length
+    const beforeB = (b.connections || []).length
+    a.connections = (a.connections || []).filter((c) => c.name !== b.name)
+    if (bidirectional) {
+      b.connections = (b.connections || []).filter((c) => c.name !== a.name)
+    }
+    if (a.connections.length === beforeA && (b.connections || []).length === beforeB) return false
+    this.pushObjects(after)
+    return true
   }
 
   beginObjectDrag() {
@@ -478,7 +920,16 @@ export class MapEditorSession {
 
   endObjectDrag() {
     if (!this.dragBefore) return false
-    const after = cloneObjects(this.objects)
+    const beforeByUid = new Map(this.dragBefore.map((o) => [o.uid, o]))
+    const after = cloneObjects(this.objects).map((obj) => {
+      if (obj.kind === 'safety-area' && !obj.modified) {
+        const prev = beforeByUid.get(obj.uid)
+        if (prev && JSON.stringify(prev) !== JSON.stringify(obj)) {
+          obj.modified = true
+        }
+      }
+      return obj
+    })
     const changed = JSON.stringify(after) !== JSON.stringify(this.dragBefore)
     this.objects = this.dragBefore
     this.dragBefore = null
@@ -495,9 +946,27 @@ export class MapEditorSession {
     const handles = this.objects.filter(
       (object) => !object.readonly && object.kind !== 'raw' && allow(object) && nearObject(object, world, tolerance)
     )
-    const precise = handles.filter((object) => object.kind !== 'zone')
-    const zones = handles.filter((object) => object.kind === 'zone').sort((a, b) => area(a) - area(b))
-    const order = [...precise, ...zones]
+    const pathPoints = handles.filter((object) => object.kind === 'path')
+    const otherPoints = handles.filter(
+      (object) =>
+        object.kind !== 'path' &&
+        object.kind !== 'zone' &&
+        object.kind !== 'safety-area' &&
+        object.kind !== 'feature-line'
+    )
+    const lines = handles.filter(
+      (object) =>
+        object.kind === 'feature-line' ||
+        (object.kind === 'safety-area' && !!object.start && !!object.end)
+    )
+    const areas = handles
+      .filter(
+        (object) =>
+          object.kind === 'zone' ||
+          (object.kind === 'safety-area' && !(object.start && object.end))
+      )
+      .sort((a, b) => area(a) - area(b))
+    const order = [...pathPoints, ...otherPoints, ...lines, ...areas]
     if (!order.length) return undefined
     if (!previous) return order[0]
     const index = order.findIndex((object) => object.uid === previous)
@@ -620,6 +1089,37 @@ export function createObject(group: string, uid: string, center: Pt): Sem {
   if (group === 'FeatureLine') {
     return { uid, group, name: '', kind: 'feature-line', start: center, end: { x: center.x + 1000, y: center.y }, source }
   }
+  if (group === 'ForbiddenLine') {
+    return {
+      uid,
+      group,
+      name: '',
+      kind: 'safety-area',
+      readonly: false,
+      modified: true,
+      start: center,
+      end: { x: center.x + 1000, y: center.y },
+      position: { x: center.x + 500, y: center.y },
+      yaw: 0,
+      source
+    }
+  }
+  if (isEditableSafetyAreaGroup(group)) {
+    return {
+      uid,
+      group,
+      name: '',
+      kind: 'safety-area',
+      readonly: false,
+      modified: true,
+      min: { x: center.x - 1000, y: center.y - 1000 },
+      max: { x: center.x + 1000, y: center.y + 1000 },
+      position: center,
+      yaw: 0,
+      ...(group === 'VelLimitArea' ? { vel: 500 } : {}),
+      source
+    }
+  }
   if (group === 'Reflector') return { uid, group, name: '', kind: 'reflector', position: center, yaw: 0, source: { type: 0 } }
   if (group === 'Pole') return { uid, group, name: '', kind: 'pole', position: center, yaw: 0, source: { type: 2 } }
   if (group === 'QrCode') return { uid, group, name: '', kind: 'qr-code', position: center, yaw: 0, source: { type: 3 } }
@@ -640,13 +1140,127 @@ export function createObject(group: string, uid: string, center: Pt): Sem {
 }
 
 export function objectCenter(object: Sem): Pt {
-  if (object.position) return object.position
   if (object.start && object.end) return { x: (object.start.x + object.end.x) / 2, y: (object.start.y + object.end.y) / 2 }
+  if (object.polygon && object.polygon.length >= 3) {
+    let sx = 0
+    let sy = 0
+    for (const p of object.polygon) {
+      sx += p.x
+      sy += p.y
+    }
+    return { x: sx / object.polygon.length, y: sy / object.polygon.length }
+  }
   if (object.min && object.max) return { x: (object.min.x + object.max.x) / 2, y: (object.min.y + object.max.y) / 2 }
+  if (object.position) return object.position
   return { x: 0, y: 0 }
 }
 
 export const ALL_ADD_GROUPS = [...PLACE_GROUPS, ...FEATURE_GROUPS, ...ZONE_GROUPS]
+export const ALL_AREA_GROUPS = [...EDITABLE_SAFETY_AREA_GROUPS, ...ZONE_GROUPS]
+
+export function isBezierConn(conn: Conn): boolean {
+  return (
+    Number(conn.type) === 1 &&
+    ((Number(conn.x1) || 0) !== 0 ||
+      (Number(conn.y1) || 0) !== 0 ||
+      (Number(conn.x2) || 0) !== 0 ||
+      (Number(conn.y2) || 0) !== 0)
+  )
+}
+
+export function computeDefaultBezierControls(
+  fromPos: Pt,
+  toPos: Pt,
+  bendSign: 1 | -1 = 1
+): BezierControls {
+  const dx = toPos.x - fromPos.x
+  const dy = toPos.y - fromPos.y
+  const len = Math.hypot(dx, dy)
+  const nx = len > 1 ? -dy / len : 0
+  const ny = len > 1 ? dx / len : 1
+  const h = Math.max(250, Math.min(2500, len * 0.25)) * bendSign
+  return {
+    x1: Math.round(dx * 0.33 + nx * h),
+    y1: Math.round(dy * 0.33 + ny * h),
+    x2: Math.round(dx * 0.67 + nx * h),
+    y2: Math.round(dy * 0.67 + ny * h)
+  }
+}
+
+export function mirrorBezierControls(
+  fromPos: Pt,
+  toPos: Pt,
+  ctrl: BezierControls
+): BezierControls {
+  return {
+    x1: Math.round(fromPos.x + ctrl.x2 - toPos.x),
+    y1: Math.round(fromPos.y + ctrl.y2 - toPos.y),
+    x2: Math.round(fromPos.x + ctrl.x1 - toPos.x),
+    y2: Math.round(fromPos.y + ctrl.y1 - toPos.y)
+  }
+}
+
+export function sampleCubicBezier(a: Pt, c1: Pt, c2: Pt, b: Pt, steps = 20): Pt[] {
+  const out: Pt[] = []
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps
+    const u = 1 - t
+    const u2 = u * u
+    const u3 = u2 * u
+    const t2 = t * t
+    const t3 = t2 * t
+    out.push({
+      x: u3 * a.x + 3 * u2 * t * c1.x + 3 * u * t2 * c2.x + t3 * b.x,
+      y: u3 * a.y + 3 * u2 * t * c1.y + 3 * u * t2 * c2.y + t3 * b.y
+    })
+  }
+  return out
+}
+
+export function syncPolygonBounds(object: Sem) {
+  if (!object.polygon || object.polygon.length < 3) return
+  const b = computePointsBounds(object.polygon)
+  object.min = b.min
+  object.max = b.max
+  object.position = { x: (b.min.x + b.max.x) / 2, y: (b.min.y + b.max.y) / 2 }
+}
+
+function replacePostureDir(raw: string | undefined, dir: 'F' | 'B' | 'O'): string {
+  const trimmed = (raw || '').trim()
+  if (trimmed && trimmed.includes(':')) {
+    return `${trimmed.slice(0, trimmed.lastIndexOf(':') + 1)}${dir}`
+  }
+  return `::${dir}`
+}
+
+function computePointsBounds(pts: Pt[]): { min: Pt; max: Pt } {
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const p of pts) {
+    if (p.x < minX) minX = p.x
+    if (p.x > maxX) maxX = p.x
+    if (p.y < minY) minY = p.y
+    if (p.y > maxY) maxY = p.y
+  }
+  return { min: { x: minX, y: minY }, max: { x: maxX, y: maxY } }
+}
+
+function pointInPolygon(pt: Pt, poly: Pt[]): boolean {
+  let inside = false
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x
+    const yi = poly[i].y
+    const xj = poly[j].x
+    const yj = poly[j].y
+    const intersect =
+      yi > pt.y !== yj > pt.y &&
+      pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi || 1e-9) + xi
+    if (intersect) inside = !inside
+  }
+  return inside
+}
 
 export function normalizeAngleDeg(deg: number): number {
   if (!Number.isFinite(deg)) return 0
@@ -1005,16 +1619,26 @@ function pathLength(path: Pt[]) {
 }
 
 function nearObject(object: Sem, world: Pt, tolerance: number) {
-  if (object.kind === 'zone' && object.min && object.max) {
-    return (
-      world.x >= object.min.x &&
-      world.x <= object.max.x &&
-      world.y >= object.min.y &&
-      world.y <= object.max.y
-    )
-  }
-  if (object.kind === 'feature-line' && object.start && object.end) {
+  if ((object.kind === 'feature-line' || object.kind === 'safety-area') && object.start && object.end) {
     return Math.sqrt(distToSegmentSq(world, object.start, object.end)) <= tolerance
+  }
+  if (object.kind === 'safety-area' && object.polygon && object.polygon.length >= 3) {
+    if (pointInPolygon(world, object.polygon)) return true
+    for (let i = 0; i < object.polygon.length; i += 1) {
+      const a = object.polygon[i]
+      const b = object.polygon[(i + 1) % object.polygon.length]
+      if (Math.sqrt(distToSegmentSq(world, a, b)) <= tolerance) return true
+    }
+    return false
+  }
+  if ((object.kind === 'zone' || object.kind === 'safety-area') && object.min && object.max) {
+    const pad = tolerance * 0.4
+    return (
+      world.x >= object.min.x - pad &&
+      world.x <= object.max.x + pad &&
+      world.y >= object.min.y - pad &&
+      world.y <= object.max.y + pad
+    )
   }
   if (object.position) return dist(object.position, world) <= tolerance
   return false

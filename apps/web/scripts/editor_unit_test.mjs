@@ -34,9 +34,12 @@ await esbuild.build({
 const {
   MapEditorSession,
   applyRigidPoint,
+  computeDefaultBezierControls,
   computeHullBounds,
   computeLineStraightenDeltaDeg,
+  isBezierConn,
   isQuarterAngleDeg,
+  mirrorBezierControls,
   normalizeAngleDeg,
   originRigidToPivotTransform,
   pivotTransformToOriginRigid
@@ -258,6 +261,116 @@ test('7. 绕中心旋转与支点切换等价换算、拉线摆正及凸包范�
   assert.equal(normalizeAngleDeg(-180), 180)
   assert.equal(isQuarterAngleDeg(-90), true)
   assert.equal(isQuarterAngleDeg(15), false)
+})
+
+test('8. 常用安全/业务区新建（拖框矩形/多边形/禁行线）、编辑限速与未改区域无损保留', () => {
+  const session = new MapEditorSession(umcl3Raw, { txMm: 0, tyMm: 0, yawRad: 0 })
+
+  // 拖框创建避障修正区（AvoidFixArea）与限速区（VelLimitArea）
+  const afUid = session.addRectObject('AvoidFixArea', { x: 1000, y: 1000 }, { x: 4200, y: 3100 })
+  const vlUid = session.addRectObject('VelLimitArea', { x: 5000, y: 1000 }, { x: 7000, y: 2600 })
+  const flUid = session.addLineObject('ForbiddenLine', { x: 0, y: 0 }, { x: 0, y: 3000 })
+  const polyUid = session.addPolygonObject('ForbiddenArea', [
+    { x: 0, y: 5000 },
+    { x: 2000, y: 5000 },
+    { x: 2500, y: 7000 },
+    { x: 500, y: 7200 }
+  ])
+  assert.ok(afUid && vlUid && flUid && polyUid)
+
+  // 修改限速值并验证回写
+  const upd = session.updateObject(vlUid, { name: '慢行通道', vel: 350 })
+  assert.equal(upd.ok, true)
+
+  const out = session.toMap().map
+  assert.equal(out.Objs.AvoidFixArea.length, 1)
+  assert.equal(out.Objs.AvoidFixArea[0].points, '1000 1000 4200 3100')
+  assert.equal(out.Objs.VelLimitArea[0].name, '慢行通道')
+  assert.equal(out.Objs.VelLimitArea[0].vel, 350)
+  assert.equal(out.Objs.ForbiddenLine[0].points, '0 0 0 3000')
+  assert.equal(out.Objs.ForbiddenArea[0].points, '0 5000 2000 5000 2500 7000 500 7200')
+
+  // 原有未编辑的 LaserShrinkArea / IOSheildArea 必须仍字节级一致
+  assert.deepEqual(out.Objs.LaserShrinkArea, umcl3Raw.Objs.LaserShrinkArea)
+  assert.deepEqual(out.Objs.IOSheildArea, umcl3Raw.Objs.IOSheildArea)
+
+  // 多边形内部命中与点位优先于重叠区域
+  const pOver = session.addObject('PathPoint', { x: 1500, y: 6000 }, { name: 'p_over' })
+  assert.ok(pOver)
+  const pickedPoint = session.pick({ x: 1500, y: 6000 }, 200)
+  assert.equal(pickedPoint?.uid, pOver, 'point inside polygon must win over polygon')
+  const pickedPoly = session.pick({ x: 1000, y: 6000 }, 100)
+  assert.equal(pickedPoly?.uid, polyUid, 'clicking inside polygon must pick polygon')
+})
+
+test('9. 路径连线点选、直线↔贝塞尔弯道对称同步、单向反转、实时拖柄与删除', () => {
+  const mini = { Header: 'umcl-map3', MapRes: 50, ObsPoints: [[0, 0]], Objs: {} }
+  const session = new MapEditorSession(mini, { txMm: 0, tyMm: 0, yawRad: 0 })
+  const u1 = session.addObject('PathPoint', { x: 0, y: 0 }, { name: 'p1' })
+  const u2 = session.addObject('PathPoint', { x: 4000, y: 0 }, { name: 'p2' })
+
+  // 自动连线（双向直线）
+  const linkRes = session.ensurePathConnection(u1, u2, { bidirectional: true, postureDir: 'F', curve: false })
+  assert.equal(linkRes.ok, true)
+  assert.equal(linkRes.added, true)
+
+  // 画布点选直线命中
+  const picked = session.pickPathEdge({ x: 2000, y: 50 }, 200)
+  assert.ok(picked)
+  assert.equal(picked.hasReverse, true)
+  assert.equal(isBezierConn(picked.conn), false)
+
+  // 一键转为贝塞尔弯道（双向对称控制点自动生成）
+  const toCurve = session.updatePathEdge(u1, u2, { type: 1 })
+  assert.equal(toCurve.ok, true)
+  const curvedEdge = session.getPathEdge(u1, u2)
+  assert.ok(curvedEdge && isBezierConn(curvedEdge.conn) && curvedEdge.reverseConn && isBezierConn(curvedEdge.reverseConn))
+  const expectedMirror = mirrorBezierControls(
+    { x: 0, y: 0 },
+    { x: 4000, y: 0 },
+    {
+      x1: curvedEdge.conn.x1,
+      y1: curvedEdge.conn.y1,
+      x2: curvedEdge.conn.x2,
+      y2: curvedEdge.conn.y2
+    }
+  )
+  assert.equal(curvedEdge.reverseConn.x1, expectedMirror.x1)
+  assert.equal(curvedEdge.reverseConn.y1, expectedMirror.y1)
+  assert.equal(curvedEdge.reverseConn.x2, expectedMirror.x2)
+  assert.equal(curvedEdge.reverseConn.y2, expectedMirror.y2)
+
+  // 实时拖拽 C1/C2 控制点 + 单次撤销恢复
+  session.beginObjectDrag()
+  const liveCtrl = { x1: 1200, y1: 1500, x2: 2800, y2: 1500 }
+  assert.equal(session.setPathEdgeBezierLive(u1, u2, liveCtrl, true), true)
+  assert.equal(session.endObjectDrag(), true)
+  const afterDrag = session.getPathEdge(u1, u2)
+  assert.equal(afterDrag.conn.y1, 1500)
+  assert.equal(afterDrag.reverseConn.y2, 1500)
+
+  // 贝塞尔弯道中点命中测试（曲线拱顶在 y > 1000 处）
+  const hitCurve = session.pickPathEdge({ x: 2000, y: 1125 }, 180)
+  assert.ok(hitCurve, 'should hit curved Bezier path near arc apex')
+
+  // 切换单向并反转方向
+  assert.equal(session.updatePathEdge(u1, u2, { bidirectional: false }).ok, true)
+  assert.equal(session.getPathEdge(u1, u2).hasReverse, false)
+  const flipped = session.updatePathEdge(u1, u2, { reverseDirection: true })
+  assert.equal(flipped.ok, true)
+  assert.deepEqual(flipped.edge, { fromUid: u2, toUid: u1 })
+  assert.equal(session.getPathEdge(u1, u2), null)
+  assert.ok(session.getPathEdge(u2, u1))
+
+  // 删除连线与撤销
+  assert.equal(session.removePathEdge(u2, u1, true), true)
+  assert.equal(session.getPathEdge(u2, u1), null)
+  assert.equal(session.undo(), true)
+  assert.ok(session.getPathEdge(u2, u1))
+
+  // 默认弯道控制点合理性
+  const defCtrl = computeDefaultBezierControls({ x: 0, y: 0 }, { x: 2000, y: 0 })
+  assert.ok(Math.abs(defCtrl.y1) >= 250 && Math.abs(defCtrl.y2) >= 250)
 })
 
 // 若本机存在真实 28 万点地图 weiron.json，附加一次只读性能与零丢点回归

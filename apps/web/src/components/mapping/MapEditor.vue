@@ -87,7 +87,53 @@
       <nav class="rail" data-testid="toolbar" :class="{ collapsed: !toolbarOpen }">
         <template v-if="toolbarOpen">
           <button
-            v-for="item in tools"
+            type="button"
+            class="rail-btn"
+            data-testid="tool-pointer"
+            :class="{ on: tool === 'pointer' && !pending }"
+            @click="chooseTool('pointer')"
+          >
+            <span class="rail-ico">↖</span>
+            <span class="rail-txt">浏览</span>
+          </button>
+
+          <button
+            type="button"
+            class="rail-btn"
+            data-testid="tool-add-menu"
+            :class="{ on: tool === 'place' || addPanelOpen }"
+            @click="activatePlaceMode"
+          >
+            <span class="rail-ico">＋</span>
+            <span class="rail-txt">{{ tool === 'place' && pending ? shortLabel(pending) : '画点' }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="rail-btn"
+            data-testid="tool-link"
+            :class="{ on: tool === 'link' }"
+            @click="chooseTool('link')"
+          >
+            <span class="rail-ico">⛓</span>
+            <span class="rail-txt">连线</span>
+          </button>
+
+          <button
+            type="button"
+            class="rail-btn"
+            data-testid="tool-area"
+            :class="{ on: tool === 'area' || areaPanelOpen }"
+            @click="activateAreaMode"
+          >
+            <span class="rail-ico">⬒</span>
+            <span class="rail-txt">{{ tool === 'area' && pending ? shortLabel(pending) : '画区' }}</span>
+          </button>
+
+          <div class="rail-sep"></div>
+
+          <button
+            v-for="item in strokeTools"
             :key="item.id"
             type="button"
             class="rail-btn"
@@ -100,17 +146,6 @@
           </button>
 
           <div class="rail-sep"></div>
-
-          <button
-            type="button"
-            class="rail-btn"
-            data-testid="tool-add-menu"
-            :class="{ on: addPanelOpen || !!pending }"
-            @click="toggleAddPanel"
-          >
-            <span class="rail-ico">＋</span>
-            <span class="rail-txt">{{ pending ? shortLabel(pending) : '添点' }}</span>
-          </button>
 
           <button
             type="button"
@@ -148,8 +183,8 @@
             type="button"
             class="rail-btn danger-ghost"
             data-testid="tool-delete"
-            :disabled="!selected || selected.readonly"
-            @click="removeSelected"
+            :disabled="(!selected || selected.readonly) && !selectedEdgeInfo"
+            @click="removeSelectedOrEdge"
           >
             <span class="rail-ico">✕</span>
             <span class="rail-txt">删除</span>
@@ -188,6 +223,7 @@
           @pointermove="onMove"
           @pointerup="onUp"
           @pointercancel="onUp"
+          @dblclick="onDblClick"
           @wheel.prevent="onWheel"
           @contextmenu.prevent
         ></canvas>
@@ -205,14 +241,89 @@
         <!-- 顶部浮动操作提示条 -->
         <div v-if="modeHint" class="hint-banner" :class="{ shifted: drawerVisible }" data-testid="editor-hint">
           <span>{{ modeHint }}</span>
-          <div v-if="tool === 'link'" class="link-opts">
+          <div v-if="tool === 'place' && pending" class="link-opts">
             <button
               type="button"
               class="chip-btn"
+              data-testid="place-continuous-toggle"
+              :class="{ on: placeContinuous }"
+              @click="placeContinuous = !placeContinuous"
+            >
+              {{ placeContinuous ? '连续打点' : '单次打点' }}
+            </button>
+            <button
+              type="button"
+              class="chip-btn"
+              data-testid="place-snap-toggle"
+              :class="{ on: placeSnapAlign }"
+              @click="placeSnapAlign = !placeSnapAlign; scheduleDraw()"
+            >
+              对齐吸附
+            </button>
+            <template v-if="pending === 'PathPoint'">
+              <button
+                type="button"
+                class="chip-btn"
+                data-testid="place-autolink-toggle"
+                :class="{ on: placeAutoLink }"
+                @click="placeAutoLink = !placeAutoLink; scheduleDraw()"
+              >
+                自动连线
+              </button>
+              <button
+                v-if="placeAutoLink"
+                type="button"
+                class="chip-btn"
+                :class="{ on: linkBidirectional }"
+                @click="linkBidirectional = !linkBidirectional"
+              >
+                {{ linkBidirectional ? '双向' : '单向' }}
+              </button>
+              <button
+                v-if="placeAutoLink"
+                type="button"
+                class="chip-btn"
+                :class="{ on: linkCurveMode }"
+                @click="linkCurveMode = !linkCurveMode; scheduleDraw()"
+              >
+                {{ linkCurveMode ? '弯道' : '直线' }}
+              </button>
+              <button
+                v-if="placeAutoLink && placeChainFromUid"
+                type="button"
+                class="chip-btn"
+                data-testid="place-break-chain"
+                @click="placeChainFromUid = ''; scheduleDraw()"
+              >
+                断开链
+              </button>
+            </template>
+            <button
+              type="button"
+              class="chip-btn"
+              :class="{ on: addPanelOpen }"
+              @click="addPanelOpen = !addPanelOpen"
+            >
+              类型
+            </button>
+            <button
+              type="button"
+              class="chip-btn"
+              data-testid="place-done"
+              @click="exitAuthoringMode"
+            >
+              完成
+            </button>
+          </div>
+          <div v-else-if="tool === 'link'" class="link-opts">
+            <button
+              type="button"
+              class="chip-btn"
+              data-testid="link-bidirectional-toggle"
               :class="{ on: linkBidirectional }"
               @click="linkBidirectional = !linkBidirectional"
             >
-              {{ linkBidirectional ? '双向连线' : '单向连线' }}
+              {{ linkBidirectional ? '双向' : '单向' }}
             </button>
             <button
               type="button"
@@ -231,6 +342,31 @@
               倒车 B
             </button>
             <button
+              type="button"
+              class="chip-btn"
+              :class="{ on: linkPosture === 'O' }"
+              @click="linkPosture = 'O'"
+            >
+              任意 O
+            </button>
+            <button
+              type="button"
+              class="chip-btn"
+              data-testid="link-curve-toggle"
+              :class="{ on: linkCurveMode }"
+              @click="linkCurveMode = !linkCurveMode; scheduleDraw()"
+            >
+              {{ linkCurveMode ? '弯道曲线' : '直线' }}
+            </button>
+            <button
+              type="button"
+              class="chip-btn"
+              :class="{ on: linkChainMode }"
+              @click="linkChainMode = !linkChainMode"
+            >
+              连续链
+            </button>
+            <button
               v-if="linkFromUid"
               type="button"
               class="chip-btn"
@@ -239,7 +375,79 @@
               取消起点
             </button>
           </div>
-          <div v-if="sidePanel === 'transform'" class="link-opts">
+          <div v-else-if="tool === 'area' && pending" class="link-opts">
+            <template v-if="isPolygonCapableGroup(pending)">
+              <button
+                type="button"
+                class="chip-btn"
+                data-testid="area-shape-rect"
+                :class="{ on: areaDrawShape === 'rect' }"
+                @click="setAreaDrawShape('rect')"
+              >
+                拖框矩形
+              </button>
+              <button
+                type="button"
+                class="chip-btn"
+                data-testid="area-shape-polygon"
+                :class="{ on: areaDrawShape === 'polygon' }"
+                @click="setAreaDrawShape('polygon')"
+              >
+                多边形
+              </button>
+            </template>
+            <template v-if="areaDrawShape === 'polygon' && areaPolyPoints.length">
+              <button
+                type="button"
+                class="chip-btn"
+                data-testid="area-poly-undo"
+                @click="popPolygonVertex"
+              >
+                退一点
+              </button>
+              <button
+                v-if="areaPolyPoints.length >= 3"
+                type="button"
+                class="chip-btn on"
+                data-testid="area-poly-finish"
+                @click="finishPolygonArea"
+              >
+                完成封闭({{ areaPolyPoints.length }})
+              </button>
+              <button
+                type="button"
+                class="chip-btn"
+                @click="areaPolyPoints = []; scheduleDraw()"
+              >
+                清空点
+              </button>
+            </template>
+            <button
+              type="button"
+              class="chip-btn"
+              :class="{ on: placeContinuous }"
+              @click="placeContinuous = !placeContinuous"
+            >
+              {{ placeContinuous ? '连续画区' : '单次画区' }}
+            </button>
+            <button
+              type="button"
+              class="chip-btn"
+              :class="{ on: areaPanelOpen }"
+              @click="areaPanelOpen = !areaPanelOpen"
+            >
+              类型
+            </button>
+            <button
+              type="button"
+              class="chip-btn"
+              data-testid="area-done"
+              @click="exitAuthoringMode"
+            >
+              完成
+            </button>
+          </div>
+          <div v-else-if="sidePanel === 'transform'" class="link-opts">
             <button
               v-if="!straightenMode"
               type="button"
@@ -271,14 +479,6 @@
               {{ straightenMode ? '取消拉线' : '拉线摆正' }}
             </button>
           </div>
-          <button
-            v-if="pending"
-            type="button"
-            class="chip-btn"
-            @click="pending = ''; addPanelOpen = false"
-          >
-            取消放置
-          </button>
         </div>
 
         <!-- 浮动消息条 -->
@@ -325,8 +525,12 @@
           </label>
         </div>
 
-        <!-- 底部浮动：添加对象选择器 -->
-        <div v-if="addPanelOpen" class="float-bar add-bar" data-testid="add-panel">
+        <!-- 底部浮动：画点对象选择器 -->
+        <div v-if="addPanelOpen" class="float-bar add-bar" :class="{ shifted: drawerVisible }" data-testid="add-panel">
+          <div class="bar-head">
+            <span class="bar-label">选择点位 / 地标类型（选完可直接在画布连续点击）</span>
+            <button type="button" class="bar-close" title="收起面板" @click="addPanelOpen = false">×</button>
+          </div>
           <div class="add-group">
             <span class="bar-label">业务点位</span>
             <div class="add-chips">
@@ -336,8 +540,8 @@
                 type="button"
                 class="chip-btn"
                 :data-testid="`add-${group}`"
-                :class="{ on: pending === group }"
-                @click="pickPendingGroup(group)"
+                :class="{ on: tool === 'place' && pending === group }"
+                @click="pickPlaceGroup(group)"
               >
                 {{ label(group) }}
               </button>
@@ -352,15 +556,40 @@
                 type="button"
                 class="chip-btn"
                 :data-testid="`add-${group}`"
-                :class="{ on: pending === group }"
-                @click="pickPendingGroup(group)"
+                :class="{ on: tool === 'place' && pending === group }"
+                @click="pickPlaceGroup(group)"
               >
                 {{ label(group) }}
               </button>
             </div>
           </div>
+        </div>
+
+        <!-- 底部浮动：画区域类型选择器 -->
+        <div v-if="areaPanelOpen" class="float-bar add-bar" :class="{ shifted: drawerVisible }" data-testid="area-panel">
+          <div class="bar-head">
+            <span class="bar-label">选择区域类型（在画布上按住拖拽拉框，或切换多边形逐点描边）</span>
+            <button type="button" class="bar-close" title="收起面板" @click="areaPanelOpen = false">×</button>
+          </div>
           <div class="add-group">
-            <span class="bar-label">定位区域</span>
+            <span class="bar-label">常用安全 / 业务区</span>
+            <div class="add-chips">
+              <button
+                v-for="group in EDITABLE_SAFETY_AREA_GROUPS"
+                :key="group"
+                type="button"
+                class="chip-btn"
+                :data-testid="`add-${group}`"
+                :class="{ on: tool === 'area' && pending === group }"
+                @click="pickAreaGroup(group)"
+              >
+                <span class="swatch-dot" :style="{ background: areaGroupColor(group) }"></span>
+                {{ label(group) }}
+              </button>
+            </div>
+          </div>
+          <div class="add-group">
+            <span class="bar-label">定位功能区</span>
             <div class="add-chips">
               <button
                 v-for="group in ZONE_GROUPS"
@@ -368,9 +597,10 @@
                 type="button"
                 class="chip-btn"
                 :data-testid="`add-${group}`"
-                :class="{ on: pending === group }"
-                @click="pickPendingGroup(group)"
+                :class="{ on: tool === 'area' && pending === group }"
+                @click="pickAreaGroup(group)"
               >
+                <span class="swatch-dot" style="background: #38bdf8"></span>
                 {{ label(group) }}
               </button>
             </div>
@@ -421,7 +651,7 @@
               :checked="showSafetyAreas"
               @change="showSafetyAreas = ($event.target as HTMLInputElement).checked; scheduleDraw()"
             />
-            <span>车端安全区（只读保护，{{ safetyAreaCount }}）</span>
+            <span>车端安全/业务区（{{ safetyAreaCount }}）</span>
           </label>
           <label class="layer-item">
             <input
@@ -608,6 +838,143 @@
           </div>
         </form>
 
+        <!-- 路径连线 / 贝塞尔弯道属性面板 -->
+        <section
+          v-else-if="selectedEdgeInfo"
+          class="drawer-body"
+          data-testid="edge-property-panel"
+        >
+          <div class="drawer-head">
+            <strong>
+              连线 {{ selectedEdgeInfo.fromName }} {{ selectedEdgeInfo.hasReverse ? '⇄' : '→' }} {{ selectedEdgeInfo.toName }}
+            </strong>
+            <button type="button" class="icon-close" @click="selectedEdge = null; scheduleDraw()">×</button>
+          </div>
+
+          <div class="bounds-card">
+            <div class="bounds-head">
+              <span class="bounds-title">线型与长度</span>
+              <span class="quad-pill ok">{{ selectedEdgeIsBezier ? '贝塞尔弯道' : '直线' }} · {{ selectedEdgeLengthText }}</span>
+            </div>
+          </div>
+
+          <div class="field">
+            <span>路径线型</span>
+            <div class="seg-group">
+              <button
+                type="button"
+                class="seg-btn"
+                data-testid="edge-type-straight"
+                :class="{ on: !selectedEdgeIsBezier }"
+                @click="applyEdgePatch({ type: 0 })"
+              >
+                直线
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                data-testid="edge-type-bezier"
+                :class="{ on: selectedEdgeIsBezier }"
+                @click="applyEdgePatch({ type: 1 })"
+              >
+                贝塞尔弯道
+              </button>
+            </div>
+          </div>
+
+          <div class="field">
+            <span>通行方向</span>
+            <div class="seg-group">
+              <button
+                type="button"
+                class="seg-btn"
+                data-testid="edge-bidirectional-on"
+                :class="{ on: selectedEdgeInfo.hasReverse }"
+                @click="applyEdgePatch({ bidirectional: true })"
+              >
+                双向 ⇄
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                data-testid="edge-bidirectional-off"
+                :class="{ on: !selectedEdgeInfo.hasReverse }"
+                @click="applyEdgePatch({ bidirectional: false })"
+              >
+                单向 →
+              </button>
+            </div>
+          </div>
+
+          <button
+            v-if="!selectedEdgeInfo.hasReverse"
+            type="button"
+            class="mini-btn full"
+            data-testid="edge-reverse"
+            @click="applyEdgePatch({ reverseDirection: true })"
+          >
+            ⇄ 反转单向箭头
+          </button>
+
+          <div class="field">
+            <span>车辆行驶姿态</span>
+            <div class="btn-row">
+              <button
+                type="button"
+                class="mini-btn"
+                :class="{ on: selectedEdgePostureDir === 'F' }"
+                @click="applyEdgePatch({ postureDir: 'F' })"
+              >
+                前进 F
+              </button>
+              <button
+                type="button"
+                class="mini-btn"
+                :class="{ on: selectedEdgePostureDir === 'B' }"
+                @click="applyEdgePatch({ postureDir: 'B' })"
+              >
+                倒车 B
+              </button>
+              <button
+                type="button"
+                class="mini-btn"
+                :class="{ on: selectedEdgePostureDir === 'O' }"
+                @click="applyEdgePatch({ postureDir: 'O' })"
+              >
+                任意 O
+              </button>
+            </div>
+          </div>
+
+          <div v-if="selectedEdgeIsBezier" class="bounds-card">
+            <p class="drawer-note">
+              拖动主画布上的橙色 <strong>C1 / C2</strong> 圆柄即可实时拉弯弧度（双向线自动同步对称弯道）。
+            </p>
+            <button
+              type="button"
+              class="mini-btn full"
+              data-testid="edge-reset-curve"
+              @click="applyEdgePatch({ resetCurve: true })"
+            >
+              重置默认平滑弧度
+            </button>
+          </div>
+
+          <div class="drawer-foot">
+            <button
+              type="button"
+              class="act-btn danger-btn"
+              data-testid="edge-delete"
+              @click="removeSelectedEdge"
+            >
+              删除连线
+            </button>
+            <button type="button" class="act-btn ghost" @click="selectedEdge = null; scheduleDraw()">
+              关闭
+            </button>
+          </div>
+        </section>
+
         <!-- 对象属性面板 -->
         <form
           v-else-if="selected"
@@ -625,29 +992,56 @@
             <input data-testid="prop-name" v-model="draft.name" />
           </label>
 
-          <div class="field-grid">
-            <label class="field">
-              <span>{{ selected.kind === 'zone' ? '角点1 X' : 'X (mm)' }}</span>
-              <input data-testid="prop-x" v-model="draft.x" inputmode="decimal" />
-            </label>
-            <label class="field">
-              <span>{{ selected.kind === 'zone' ? '角点1 Y' : 'Y (mm)' }}</span>
-              <input data-testid="prop-y" v-model="draft.y" inputmode="decimal" />
-            </label>
+          <!-- 尺寸/顶点数快捷信息卡 -->
+          <div v-if="selectedSizeSummary" class="bounds-card" data-testid="prop-size-summary">
+            <div class="bounds-head">
+              <span class="bounds-title">{{ selectedIsPolygon ? '多边形区域' : selectedIsLine ? '线段长度' : '区域尺寸' }}</span>
+              <span class="quad-pill ok">{{ selectedSizeSummary }}</span>
+            </div>
+            <p v-if="selectedIsPolygon" class="drawer-note">
+              拖蓝色顶点改形状 · 点边中点「+」插顶点 · 右键顶点删除
+            </p>
           </div>
 
-          <div v-if="selected.kind === 'zone'" class="field-grid">
-            <label class="field">
-              <span>角点2 X</span>
-              <input data-testid="prop-x2" v-model="draft.x2" inputmode="decimal" />
-            </label>
-            <label class="field">
-              <span>角点2 Y</span>
-              <input data-testid="prop-y2" v-model="draft.y2" inputmode="decimal" />
-            </label>
-          </div>
+          <template v-if="!selectedIsPolygon">
+            <div class="field-grid">
+              <label class="field">
+                <span>{{ selectedIsLine ? '起点 X' : selectedIsRectArea ? '角点1 X' : 'X (mm)' }}</span>
+                <input data-testid="prop-x" v-model="draft.x" inputmode="decimal" />
+              </label>
+              <label class="field">
+                <span>{{ selectedIsLine ? '起点 Y' : selectedIsRectArea ? '角点1 Y' : 'Y (mm)' }}</span>
+                <input data-testid="prop-y" v-model="draft.y" inputmode="decimal" />
+              </label>
+            </div>
 
-          <template v-if="selected.kind !== 'feature-line' && selected.kind !== 'zone'">
+            <div v-if="selectedIsRectArea || selectedIsLine" class="field-grid">
+              <label class="field">
+                <span>{{ selectedIsLine ? '终点 X' : '角点2 X' }}</span>
+                <input data-testid="prop-x2" v-model="draft.x2" inputmode="decimal" />
+              </label>
+              <label class="field">
+                <span>{{ selectedIsLine ? '终点 Y' : '角点2 Y' }}</span>
+                <input data-testid="prop-y2" v-model="draft.y2" inputmode="decimal" />
+              </label>
+            </div>
+          </template>
+
+          <!-- 限速区速度设置 -->
+          <template v-if="selected.group === 'VelLimitArea'">
+            <label class="field">
+              <span>限速值 (mm/s)</span>
+              <input data-testid="prop-vel" v-model="draft.vel" inputmode="decimal" placeholder="例如 500" />
+            </label>
+            <div class="btn-row">
+              <button type="button" class="mini-btn" @click="setQuickVel(300)">0.3 m/s</button>
+              <button type="button" class="mini-btn" @click="setQuickVel(500)">0.5 m/s</button>
+              <button type="button" class="mini-btn" @click="setQuickVel(800)">0.8 m/s</button>
+              <button type="button" class="mini-btn" @click="setQuickVel(1000)">1.0 m/s</button>
+            </div>
+          </template>
+
+          <template v-if="!selectedIsLine && !selectedIsRectArea && !selectedIsPolygon">
             <label class="field">
               <span>朝向 (°) · 可拖画布圆柄旋转</span>
               <input
@@ -676,7 +1070,7 @@
             <span>堆高库位（LiftWarehouse）</span>
           </label>
 
-          <!-- 路径点连接：默认简洁视图，高级贝塞尔参数折叠 -->
+          <!-- 路径点连接：默认简洁视图，可一键进入画布弯道/属性编辑 -->
           <div v-if="selected.kind === 'path'" class="conn-section" data-testid="connections">
             <div class="conn-head">
               <span>路径连接（{{ draft.connections.length }}）</span>
@@ -693,6 +1087,14 @@
                   <option value="B">倒车 B</option>
                   <option value="O">任意 O</option>
                 </select>
+                <button
+                  type="button"
+                  class="mini-btn"
+                  title="在画布选中该连线调弯道/方向"
+                  @click="focusEdgeFromSelected(conn.name)"
+                >
+                  调线
+                </button>
                 <button type="button" class="mini-btn danger" @click="draft.connections.splice(index, 1)">删</button>
               </div>
               <details class="conn-adv">
@@ -816,10 +1218,13 @@ import { activateVehicleMap, saveVehicleMap, saveVehicleMapAs } from '@/hmi/api/
 import { useHmiStore } from '@/hmi/stores/hmi'
 import { useRobotStore } from '@/stores/robot'
 import {
+  EDITABLE_SAFETY_AREA_GROUPS,
   FEATURE_GROUPS,
   PLACE_GROUPS,
   ZONE_GROUPS,
   groupLabel,
+  isLineGroup,
+  isPolygonCapableGroup,
   type Pt,
   type Sem
 } from '@/editor/umclObjects'
@@ -828,14 +1233,18 @@ import {
   DEFAULT_FIRST_QUADRANT_MARGIN_MM,
   MapEditorSession,
   applyRigidPoint,
+  computeDefaultBezierControls,
   computeHullBounds,
   computeLineStraightenDeltaDeg,
+  isBezierConn,
   isQuarterAngleDeg,
   normalizeAngleDeg,
   objectCenter,
   originRigidToPivotTransform,
   pivotTransformToOriginRigid,
   rotatePoint,
+  syncPolygonBounds,
+  type EdgeRef,
   type Rigid
 } from '@/editor/mapEditorSession'
 
@@ -878,20 +1287,36 @@ const currentVehicleMapName = ref('')
 const currentDisplayName = ref('')
 const currentIsActive = ref(false)
 
-const tool = ref<'pointer' | 'link' | 'eraser' | 'brush' | 'line' | 'box'>('pointer')
+const tool = ref<'pointer' | 'place' | 'link' | 'area' | 'eraser' | 'brush' | 'line' | 'box'>('pointer')
 const toolbarOpen = ref(true)
 const sidePanel = ref<'' | 'layers' | 'transform'>('')
 const addPanelOpen = ref(false)
+const areaPanelOpen = ref(false)
 const pending = ref('')
+const lastPlaceGroup = ref<string>('PathPoint')
+const lastAreaGroup = ref<string>('ForbiddenArea')
 const diameter = ref(600)
 const layers = reactive<Record<string, boolean>>({})
 const showSafetyAreas = ref(true)
 const showGrid = ref(true)
 const showVehicleOverlay = ref(false)
 const selectedId = ref('')
+const selectedEdge = ref<EdgeRef | null>(null)
 const linkFromUid = ref('')
 const linkBidirectional = ref(true)
-const linkPosture = ref<'F' | 'B'>('F')
+const linkPosture = ref<'F' | 'B' | 'O'>('F')
+const linkCurveMode = ref(false)
+const linkChainMode = ref(true)
+const placeContinuous = ref(true)
+const placeAutoLink = ref(true)
+const placeSnapAlign = ref(true)
+const placeChainFromUid = ref('')
+const areaDrawShape = ref<'rect' | 'polygon'>('rect')
+const areaPolyPoints = ref<Pt[]>([])
+const hoverPathUid = ref('')
+const hoverEdge = ref<EdgeRef | null>(null)
+const hoverHandleKind = ref('')
+const snapGuides = ref<{ x?: number; y?: number; refX?: Pt; refY?: Pt }>({})
 
 const hoverText = ref('')
 const hoverAt = reactive({ x: 0, y: 0 })
@@ -941,15 +1366,14 @@ const draft = reactive({
   yaw: '',
   x2: '',
   y2: '',
+  vel: '',
   pass: false,
   liftWarehouse: false,
   connections: [] as DraftConn[]
 })
 
 const BRUSH_PRESETS = [100, 300, 600, 1000]
-const tools = [
-  { id: 'pointer' as const, icon: '↖', label: '浏览' },
-  { id: 'link' as const, icon: '⛓', label: '连线' },
+const strokeTools = [
   { id: 'eraser' as const, icon: '⌫', label: '橡皮' },
   { id: 'brush' as const, icon: '✎', label: '障碍' },
   { id: 'line' as const, icon: '╱', label: '画墙' },
@@ -980,7 +1404,61 @@ const selected = computed(() => {
   void sessionTick.value
   return session.value?.objects.find((object) => object.uid === selectedId.value)
 })
-const drawerVisible = computed(() => !!sidePanel.value || !!selected.value)
+const selectedEdgeInfo = computed(() => {
+  void sessionTick.value
+  if (!selectedEdge.value || !session.value) return null
+  return session.value.getPathEdge(selectedEdge.value.fromUid, selectedEdge.value.toUid)
+})
+const selectedEdgeIsBezier = computed(() =>
+  selectedEdgeInfo.value ? isBezierConn(selectedEdgeInfo.value.conn) : false
+)
+const selectedEdgePostureDir = computed<'F' | 'B' | 'O'>(() => {
+  const raw = selectedEdgeInfo.value?.conn.posture || ''
+  const suf = raw.includes(':') ? raw.split(':').pop() : ''
+  return suf === 'B' ? 'B' : suf === 'O' ? 'O' : 'F'
+})
+const selectedEdgeLengthText = computed(() => {
+  const info = selectedEdgeInfo.value
+  if (!info || !session.value) return ''
+  const a = session.value.objects.find((o) => o.uid === info.fromUid)?.position
+  const b = session.value.objects.find((o) => o.uid === info.toUid)?.position
+  if (!a || !b) return ''
+  return `${(Math.hypot(b.x - a.x, b.y - a.y) / 1000).toFixed(2)} m`
+})
+const selectedIsLine = computed(() => {
+  const o = selected.value
+  return !!o && (o.kind === 'feature-line' || (o.kind === 'safety-area' && !!o.start && !!o.end))
+})
+const selectedIsPolygon = computed(() => {
+  const o = selected.value
+  return !!o && o.kind === 'safety-area' && Array.isArray(o.polygon) && o.polygon.length >= 3
+})
+const selectedIsRectArea = computed(() => {
+  const o = selected.value
+  return (
+    !!o &&
+    (o.kind === 'zone' || (o.kind === 'safety-area' && !selectedIsLine.value && !selectedIsPolygon.value && !!o.min && !!o.max))
+  )
+})
+const selectedSizeSummary = computed(() => {
+  const o = selected.value
+  if (!o) return ''
+  if (o.start && o.end) {
+    return `${(Math.hypot(o.end.x - o.start.x, o.end.y - o.start.y) / 1000).toFixed(2)} m`
+  }
+  if (o.polygon && o.polygon.length >= 3 && o.min && o.max) {
+    const w = ((o.max.x - o.min.x) / 1000).toFixed(2)
+    const h = ((o.max.y - o.min.y) / 1000).toFixed(2)
+    return `${o.polygon.length} 顶点 · ${w}×${h} m`
+  }
+  if ((o.kind === 'zone' || o.kind === 'safety-area') && o.min && o.max) {
+    const w = ((o.max.x - o.min.x) / 1000).toFixed(2)
+    const h = ((o.max.y - o.min.y) / 1000).toFixed(2)
+    return `${w} m × ${h} m`
+  }
+  return ''
+})
+const drawerVisible = computed(() => !!sidePanel.value || !!selected.value || !!selectedEdgeInfo.value)
 const canUndo = computed(() => {
   void sessionTick.value
   return !!session.value?.canUndo
@@ -1021,14 +1499,38 @@ const modeHint = computed(() => {
       ? '整图变换（浏览画布）：拖动平移视口'
       : '整图变换：框内拖动平移 · 拖黄环旋转 · 拖红/绿箭单轴移动'
   }
-  if (pending.value) return `点击画布放置「${label(pending.value)}」`
+  if (tool.value === 'place' && pending.value) {
+    if (isLineGroup(pending.value)) {
+      return `画「${label(pending.value)}」：按住拖出线段 · 空格/右键拖画布`
+    }
+    if (pending.value === 'PathPoint' && placeAutoLink.value && placeChainFromUid.value) {
+      const prev = session.value?.objects.find((o) => o.uid === placeChainFromUid.value)
+      return `画路径点（接「${prev?.name || ''}」）：点放点 · 拖定朝向 · 右键断链`
+    }
+    return `画「${label(pending.value)}」：单击放点 · 按住拖出朝向 · Esc 结束`
+  }
+  if (tool.value === 'area' && pending.value) {
+    if (isLineGroup(pending.value)) {
+      return `画「${label(pending.value)}」：按住从起点拖到终点 · Esc 结束`
+    }
+    if (areaDrawShape.value === 'polygon' && isPolygonCapableGroup(pending.value)) {
+      if (!areaPolyPoints.value.length) {
+        return `多边形「${label(pending.value)}」：依次点击添加顶点（≥3点后点起点或按 Enter 封闭）`
+      }
+      return `多边形「${label(pending.value)}」：已选 ${areaPolyPoints.value.length} 点 · 点绿环/双击/Enter 封闭 · 右键退点`
+    }
+    return `画「${label(pending.value)}」：按住拖拽拉出矩形 · 空格/右键拖画布`
+  }
   if (tool.value === 'link') {
-    if (!linkFromUid.value) return '连线模式：点击第 1 个路径点作为起点'
+    if (!linkFromUid.value) return '连线模式：点起点路径点（或直接点已有连线调弯道）'
     const fromObj = session.value?.objects.find((o) => o.uid === linkFromUid.value)
-    return `起点「${fromObj?.name || '未命名'}」已选，点击第 2 个路径点完成连接/断开`
+    return `起点「${fromObj?.name || '未命名'}」：点目标点连接/断开 · 右键或点空白取消`
   }
   if (tool.value === 'box') return '框删模式：拖动矩形区域以清除框内障碍点'
   if (tool.value === 'line') return '画墙模式：从起点拖到终点绘制直线障碍墙'
+  if (selectedEdgeInfo.value && selectedEdgeIsBezier.value) {
+    return `弯道编辑：拖橙色 C1/C2 圆柄调弧度 · Delete 删除`
+  }
   return ''
 })
 
@@ -1108,16 +1610,28 @@ const previewInFirstQuadrant = computed(() => {
   return b.minX >= -0.5 && b.minY >= -0.5
 })
 const canvasCursor = computed(() => {
+  if (spacePressed.value) return 'grab'
   if (sidePanel.value === 'transform') {
     if (straightenMode.value) return 'crosshair'
-    if (spacePressed.value || transformCanvasMode.value === 'pan') return 'grab'
+    if (transformCanvasMode.value === 'pan') return 'grab'
     if (transformHoverPart.value === 'rotate') return 'grab'
     if (transformHoverPart.value === 'move-x') return 'ew-resize'
     if (transformHoverPart.value === 'move-y') return 'ns-resize'
     if (transformHoverPart.value === 'move') return 'move'
     return 'grab'
   }
-  if (pending.value || tool.value === 'box' || tool.value === 'line') return 'crosshair'
+  if (tool.value === 'place' || tool.value === 'area' || tool.value === 'box' || tool.value === 'line') {
+    return 'crosshair'
+  }
+  if (tool.value === 'link') {
+    return hoverPathUid.value || hoverEdge.value || hoverHandleKind.value ? 'pointer' : 'crosshair'
+  }
+  if (hoverHandleKind.value === 'nw' || hoverHandleKind.value === 'se') return 'nwse-resize'
+  if (hoverHandleKind.value === 'ne' || hoverHandleKind.value === 'sw') return 'nesw-resize'
+  if (hoverHandleKind.value === 'n' || hoverHandleKind.value === 's') return 'ns-resize'
+  if (hoverHandleKind.value === 'e' || hoverHandleKind.value === 'w') return 'ew-resize'
+  if (hoverHandleKind.value) return 'grab'
+  if (hoverEdge.value) return 'pointer'
   return 'default'
 })
 
@@ -1165,6 +1679,10 @@ let drag: {
   pivotWorld?: Pt
   startAngleDeg?: number
   straightenDragged?: boolean
+  candidateUid?: string
+  rightPan?: boolean
+  placeYaw?: number
+  placeHasYawDrag?: boolean
 } | null = null
 let cursorWorld: Pt | null = null
 let lastPick = ''
@@ -1178,29 +1696,154 @@ function shortLabel(group: string) {
   return full.length > 3 ? full.slice(0, 3) : full
 }
 
-function chooseTool(id: 'pointer' | 'link' | 'eraser' | 'brush' | 'line' | 'box') {
+function areaGroupColor(group: string): string {
+  if (group === 'ForbiddenArea' || group === 'ForbiddenLine') return '#ef4444'
+  if (group === 'VelLimitArea') return '#f59e0b'
+  if (group === 'Door') return '#22c55e'
+  if (group === 'LaserShrinkArea' || group === 'NoTaskArea') return '#a855f7'
+  return '#ea580c'
+}
+
+function areaGroupFill(group: string, isSelected: boolean): string {
+  const alpha = isSelected ? 0.22 : 0.12
+  if (group === 'ForbiddenArea' || group === 'ForbiddenLine') return `rgba(239, 68, 68, ${alpha})`
+  if (group === 'VelLimitArea') return `rgba(245, 158, 11, ${alpha})`
+  if (group === 'Door') return `rgba(34, 197, 94, ${alpha})`
+  if (group === 'LaserShrinkArea' || group === 'NoTaskArea') return `rgba(168, 85, 247, ${alpha})`
+  return `rgba(234, 88, 12, ${alpha})`
+}
+
+function chooseTool(id: 'pointer' | 'place' | 'link' | 'area' | 'eraser' | 'brush' | 'line' | 'box') {
   if (sidePanel.value === 'transform') closeTransformPanel(true)
   tool.value = id
-  pending.value = ''
-  addPanelOpen.value = false
-  if (id !== 'link') linkFromUid.value = ''
+  if (id !== 'place' && id !== 'area') {
+    pending.value = ''
+    addPanelOpen.value = false
+    areaPanelOpen.value = false
+    areaPolyPoints.value = []
+    placeChainFromUid.value = ''
+    snapGuides.value = {}
+  }
+  if (id !== 'link') {
+    linkFromUid.value = ''
+    hoverPathUid.value = ''
+  }
+  if (id !== 'pointer' && id !== 'link') {
+    selectedEdge.value = null
+  }
   scheduleDraw()
 }
 
-function toggleAddPanel() {
+function activatePlaceMode() {
   if (sidePanel.value === 'transform') closeTransformPanel(true)
-  addPanelOpen.value = !addPanelOpen.value
-  if (addPanelOpen.value) {
-    tool.value = 'pointer'
-    linkFromUid.value = ''
+  if (tool.value === 'place' && pending.value) {
+    addPanelOpen.value = !addPanelOpen.value
+    scheduleDraw()
+    return
   }
+  tool.value = 'place'
+  pending.value = lastPlaceGroup.value || 'PathPoint'
+  addPanelOpen.value = true
+  areaPanelOpen.value = false
+  areaPolyPoints.value = []
+  linkFromUid.value = ''
+  selectedId.value = ''
+  selectedEdge.value = null
+  sidePanel.value = ''
+  scheduleDraw()
 }
 
-function pickPendingGroup(group: string) {
+function activateAreaMode() {
   if (sidePanel.value === 'transform') closeTransformPanel(true)
-  pending.value = pending.value === group ? '' : group
-  tool.value = 'pointer'
+  if (tool.value === 'area' && pending.value) {
+    areaPanelOpen.value = !areaPanelOpen.value
+    scheduleDraw()
+    return
+  }
+  tool.value = 'area'
+  pending.value = lastAreaGroup.value || 'ForbiddenArea'
+  if (!isPolygonCapableGroup(pending.value)) {
+    areaDrawShape.value = 'rect'
+  }
+  areaPanelOpen.value = true
   addPanelOpen.value = false
+  areaPolyPoints.value = []
+  linkFromUid.value = ''
+  placeChainFromUid.value = ''
+  selectedId.value = ''
+  selectedEdge.value = null
+  sidePanel.value = ''
+  scheduleDraw()
+}
+
+function pickPlaceGroup(group: string) {
+  if (sidePanel.value === 'transform') closeTransformPanel(true)
+  tool.value = 'place'
+  pending.value = group
+  lastPlaceGroup.value = group
+  addPanelOpen.value = false
+  areaPanelOpen.value = false
+  areaPolyPoints.value = []
+  placeChainFromUid.value = ''
+  selectedId.value = ''
+  selectedEdge.value = null
+  scheduleDraw()
+}
+
+function pickAreaGroup(group: string) {
+  if (sidePanel.value === 'transform') closeTransformPanel(true)
+  tool.value = 'area'
+  pending.value = group
+  lastAreaGroup.value = group
+  if (!isPolygonCapableGroup(group)) {
+    areaDrawShape.value = 'rect'
+  }
+  areaPanelOpen.value = false
+  addPanelOpen.value = false
+  areaPolyPoints.value = []
+  selectedId.value = ''
+  selectedEdge.value = null
+  scheduleDraw()
+}
+
+function setAreaDrawShape(shape: 'rect' | 'polygon') {
+  areaDrawShape.value = shape
+  areaPolyPoints.value = []
+  scheduleDraw()
+}
+
+function popPolygonVertex() {
+  if (!areaPolyPoints.value.length) return
+  areaPolyPoints.value = areaPolyPoints.value.slice(0, -1)
+  scheduleDraw()
+}
+
+function finishPolygonArea() {
+  if (!session.value || !pending.value || areaPolyPoints.value.length < 3) return
+  const uid = session.value.addPolygonObject(pending.value, areaPolyPoints.value)
+  areaPolyPoints.value = []
+  if (!uid) return
+  bumpTick()
+  const created = session.value.objects.find((o) => o.uid === uid)
+  message.value = `已创建多边形${label(pending.value)}「${created?.name || ''}」`
+  if (!placeContinuous.value) {
+    selectedId.value = uid
+    pending.value = ''
+    tool.value = 'pointer'
+    areaPanelOpen.value = false
+    syncDraft()
+  }
+  scheduleDraw()
+}
+
+function exitAuthoringMode() {
+  tool.value = 'pointer'
+  pending.value = ''
+  addPanelOpen.value = false
+  areaPanelOpen.value = false
+  areaPolyPoints.value = []
+  placeChainFromUid.value = ''
+  snapGuides.value = {}
   scheduleDraw()
 }
 
@@ -1248,7 +1891,11 @@ function openTransform() {
   tool.value = 'pointer'
   pending.value = ''
   addPanelOpen.value = false
+  areaPanelOpen.value = false
+  areaPolyPoints.value = []
+  placeChainFromUid.value = ''
   selectedId.value = ''
+  selectedEdge.value = null
   linkFromUid.value = ''
   sidePanel.value = 'transform'
   tx.value = '0'
@@ -1342,6 +1989,9 @@ function collapse() {
   toolbarOpen.value = false
   tool.value = 'pointer'
   addPanelOpen.value = false
+  areaPanelOpen.value = false
+  areaPolyPoints.value = []
+  placeChainFromUid.value = ''
   pending.value = ''
   linkFromUid.value = ''
   scheduleDraw()
@@ -1409,7 +2059,14 @@ function pinchState() {
 }
 
 function abortGesture() {
-  if (drag && (drag.kind === 'move' || drag.kind === 'handle' || drag.kind === 'yaw')) {
+  if (
+    drag &&
+    (drag.kind === 'move' ||
+      drag.kind === 'handle' ||
+      drag.kind === 'yaw' ||
+      drag.kind === 'bezier-c1' ||
+      drag.kind === 'bezier-c2')
+  ) {
     session.value?.endObjectDrag()
   }
   drag = null
@@ -1442,12 +2099,73 @@ function centerOnRobot() {
   scheduleDraw()
 }
 
+function snapPlaceWorld(world: Pt): { pt: Pt; xGuide?: number; yGuide?: number; refX?: Pt; refY?: Pt } {
+  if (!placeSnapAlign.value || !session.value) return { pt: world }
+  const tolWorld = (touchUi.value ? 16 : 12) / view.scale
+  let bestDx = tolWorld
+  let bestDy = tolWorld
+  let snapX: number | undefined
+  let snapY: number | undefined
+  let refX: Pt | undefined
+  let refY: Pt | undefined
+
+  for (const obj of session.value.objects) {
+    if (!visible(obj) || !obj.position) continue
+    if (obj.kind === 'zone' || obj.kind === 'safety-area' || obj.kind === 'raw') continue
+    const dx = Math.abs(obj.position.x - world.x)
+    const dy = Math.abs(obj.position.y - world.y)
+    if (dx <= bestDx) {
+      bestDx = dx
+      snapX = obj.position.x
+      refX = obj.position
+    }
+    if (dy <= bestDy) {
+      bestDy = dy
+      snapY = obj.position.y
+      refY = obj.position
+    }
+  }
+  return {
+    pt: { x: snapX ?? world.x, y: snapY ?? world.y },
+    xGuide: snapX,
+    yGuide: snapY,
+    refX,
+    refY
+  }
+}
+
+function getSelectedEdgeBezierWorld(): { a: Pt; b: Pt; c1: Pt; c2: Pt } | null {
+  const info = selectedEdgeInfo.value
+  if (!info || !session.value || !isBezierConn(info.conn)) return null
+  const a = session.value.objects.find((o) => o.uid === info.fromUid)?.position
+  const b = session.value.objects.find((o) => o.uid === info.toUid)?.position
+  if (!a || !b) return null
+  return {
+    a,
+    b,
+    c1: { x: a.x + (Number(info.conn.x1) || 0), y: a.y + (Number(info.conn.y1) || 0) },
+    c2: { x: a.x + (Number(info.conn.x2) || 0), y: a.y + (Number(info.conn.y2) || 0) }
+  }
+}
+
+function hitBezierHandle(world: Pt): '' | 'bezier-c1' | 'bezier-c2' {
+  const bz = getSelectedEdgeBezierWorld()
+  if (!bz) return ''
+  const tol = (touchUi.value ? 24 : 15) / view.scale
+  if (Math.hypot(world.x - bz.c1.x, world.y - bz.c1.y) <= tol) return 'bezier-c1'
+  if (Math.hypot(world.x - bz.c2.x, world.y - bz.c2.y) <= tol) return 'bezier-c2'
+  return ''
+}
+
 function yawHandleWorld(object: Sem): Pt | null {
   if (
     !object.position ||
     object.readonly ||
     object.kind === 'reflector' ||
-    object.kind === 'pole'
+    object.kind === 'pole' ||
+    object.kind === 'zone' ||
+    object.kind === 'safety-area' ||
+    object.kind === 'feature-line'
   ) {
     return null
   }
@@ -1460,22 +2178,42 @@ function yawHandleWorld(object: Sem): Pt | null {
 }
 
 function hitHandle(world: Pt): string {
+  const bzHit = hitBezierHandle(world)
+  if (bzHit) return bzHit
+
   const obj = selected.value
   if (!obj || obj.readonly) return ''
   const tol = (touchUi.value ? 22 : 14) / view.scale
 
-  if (obj.kind === 'feature-line' && obj.start && obj.end) {
+  if ((obj.kind === 'feature-line' || obj.kind === 'safety-area') && obj.start && obj.end) {
     if (Math.hypot(world.x - obj.start.x, world.y - obj.start.y) <= tol) return 'start'
     if (Math.hypot(world.x - obj.end.x, world.y - obj.end.y) <= tol) return 'end'
   }
-  if (obj.kind === 'zone' && obj.min && obj.max) {
-    const corners: [string, Pt][] = [
+  if (obj.kind === 'safety-area' && obj.polygon && obj.polygon.length >= 3) {
+    for (let i = 0; i < obj.polygon.length; i += 1) {
+      const pt = obj.polygon[i]
+      if (Math.hypot(world.x - pt.x, world.y - pt.y) <= tol) return `poly-v-${i}`
+    }
+    for (let i = 0; i < obj.polygon.length; i += 1) {
+      const a = obj.polygon[i]
+      const b = obj.polygon[(i + 1) % obj.polygon.length]
+      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+      if (Math.hypot(world.x - mid.x, world.y - mid.y) <= tol * 0.85) return `poly-ins-${i}`
+    }
+  } else if ((obj.kind === 'zone' || obj.kind === 'safety-area') && obj.min && obj.max) {
+    const midX = (obj.min.x + obj.max.x) / 2
+    const midY = (obj.min.y + obj.max.y) / 2
+    const handles: [string, Pt][] = [
       ['nw', { x: obj.min.x, y: obj.max.y }],
       ['ne', { x: obj.max.x, y: obj.max.y }],
       ['sw', { x: obj.min.x, y: obj.min.y }],
-      ['se', { x: obj.max.x, y: obj.min.y }]
+      ['se', { x: obj.max.x, y: obj.min.y }],
+      ['n', { x: midX, y: obj.max.y }],
+      ['s', { x: midX, y: obj.min.y }],
+      ['w', { x: obj.min.x, y: midY }],
+      ['e', { x: obj.max.x, y: midY }]
     ]
-    for (const [id, pt] of corners) {
+    for (const [id, pt] of handles) {
       if (Math.hypot(world.x - pt.x, world.y - pt.y) <= tol) return id
     }
   }
@@ -1673,18 +2411,112 @@ function onDown(ev: PointerEvent) {
     return
   }
 
-  // 连线工具：双击两个 PathPoint 直接连接或断开
+  // 通用：中键 / 空格键在任意模式下强制平移视口
+  if (ev.button === 1 || spacePressed.value) {
+    drag = { kind: 'pan', start: world, last: world, path: [world] }
+    scheduleDraw()
+    return
+  }
+
+  // 右键：若点中多边形顶点则删除该顶点；否则支持拖拽平移，单击右键用于断链/退点
+  if (ev.button === 2) {
+    if (tool.value === 'pointer' && selectedIsPolygon.value && selected.value?.polygon && selected.value.polygon.length > 3) {
+      const h = hitHandle(world)
+      if (h.startsWith('poly-v-')) {
+        const idx = Number(h.slice(7))
+        if (Number.isInteger(idx) && idx >= 0 && idx < selected.value.polygon.length) {
+          const nextPoly = selected.value.polygon.filter((_, i) => i !== idx)
+          session.value?.updateObject(selected.value.uid, { polygon: nextPoly })
+          bumpTick()
+          syncDraft()
+          message.value = '已删除多边形顶点'
+          scheduleDraw()
+          return
+        }
+      }
+    }
+    drag = { kind: 'pan', start: world, last: world, path: [world], rightPan: true, moved: false }
+    scheduleDraw()
+    return
+  }
+
+  // 画点模式（支持连续打点、对齐吸附、按下拖出朝向、自动连线、特征线拖拽）
+  if (tool.value === 'place' && pending.value) {
+    if (isLineGroup(pending.value)) {
+      drag = { kind: 'draw-line', start: world, last: world, path: [world] }
+      scheduleDraw()
+      return
+    }
+    const snapped = snapPlaceWorld(world)
+    snapGuides.value = { x: snapped.xGuide, y: snapped.yGuide, refX: snapped.refX, refY: snapped.refY }
+    drag = {
+      kind: 'place-point',
+      start: snapped.pt,
+      last: snapped.pt,
+      path: [snapped.pt],
+      moved: false,
+      placeYaw: 0,
+      placeHasYawDrag: false
+    }
+    scheduleDraw()
+    return
+  }
+
+  // 画区域模式（拖框矩形 / 多边形逐点描边 / 禁行线拖拽）
+  if (tool.value === 'area' && pending.value) {
+    if (isLineGroup(pending.value)) {
+      drag = { kind: 'draw-line', start: world, last: world, path: [world] }
+      scheduleDraw()
+      return
+    }
+    if (areaDrawShape.value === 'polygon' && isPolygonCapableGroup(pending.value)) {
+      const closeTol = (touchUi.value ? 24 : 16) / view.scale
+      if (
+        areaPolyPoints.value.length >= 3 &&
+        Math.hypot(world.x - areaPolyPoints.value[0].x, world.y - areaPolyPoints.value[0].y) <= closeTol
+      ) {
+        finishPolygonArea()
+        return
+      }
+      areaPolyPoints.value = areaPolyPoints.value.concat({ x: Math.round(world.x), y: Math.round(world.y) })
+      scheduleDraw()
+      return
+    }
+    drag = { kind: 'draw-rect', start: world, last: world, path: [world] }
+    scheduleDraw()
+    return
+  }
+
+  // 连线工具：支持拖拽贝塞尔手柄、点击路径点连/断线、点选已有连线、空白处点击清起点/拖拽平移
   if (tool.value === 'link') {
-    const hit = session.value?.pickPathPoint(world, pickTol)
+    const bzHit = hitBezierHandle(world)
+    if (bzHit) {
+      drag = { kind: bzHit, start: world, last: world, path: [world], moved: true }
+      session.value?.beginObjectDrag()
+      scheduleDraw()
+      return
+    }
+
+    const linkTol = (touchUi.value ? 28 : 20) / view.scale
+    const hit = session.value?.pickPathPoint(world, linkTol)
     if (!hit) {
-      // 空白处可平滑平移地图
-      drag = { kind: 'pan', start: world, last: world, path: [world] }
+      if (!linkFromUid.value) {
+        const edgeHit = session.value?.pickPathEdge(world, (touchUi.value ? 18 : 12) / view.scale, visible)
+        if (edgeHit) {
+          selectedEdge.value = { fromUid: edgeHit.fromUid, toUid: edgeHit.toUid }
+          selectedId.value = ''
+          sidePanel.value = ''
+          scheduleDraw()
+          return
+        }
+      }
+      drag = { kind: 'pan-or-clear-link', start: world, last: world, path: [world], moved: false }
       return
     }
     if (!linkFromUid.value) {
       linkFromUid.value = hit.uid
-      selectedId.value = hit.uid
-      syncDraft()
+      selectedId.value = ''
+      selectedEdge.value = null
       scheduleDraw()
       return
     }
@@ -1693,17 +2525,31 @@ function onDown(ev: PointerEvent) {
       scheduleDraw()
       return
     }
-    const res = session.value?.togglePathConnection(linkFromUid.value, hit.uid, {
+    const prevFrom = linkFromUid.value
+    const res = session.value?.togglePathConnection(prevFrom, hit.uid, {
       bidirectional: linkBidirectional.value,
-      postureDir: linkPosture.value
+      postureDir: linkPosture.value,
+      curve: linkCurveMode.value
     })
     if (res) {
       message.value = res.message
       if (res.ok) {
         bumpTick()
-        selectedId.value = hit.uid
-        linkFromUid.value = hit.uid
-        syncDraft()
+        if (res.action === 'added') {
+          if (linkCurveMode.value) {
+            selectedEdge.value = { fromUid: prevFrom, toUid: hit.uid }
+          }
+          linkFromUid.value = linkChainMode.value ? hit.uid : ''
+        } else {
+          if (
+            selectedEdge.value &&
+            ((selectedEdge.value.fromUid === prevFrom && selectedEdge.value.toUid === hit.uid) ||
+              (selectedEdge.value.fromUid === hit.uid && selectedEdge.value.toUid === prevFrom))
+          ) {
+            selectedEdge.value = null
+          }
+          linkFromUid.value = ''
+        }
       }
     }
     scheduleDraw()
@@ -1724,25 +2570,39 @@ function onDown(ev: PointerEvent) {
   }
 
   if (tool.value === 'pointer') {
-    if (pending.value) {
-      const uid = session.value?.addObject(pending.value, world) || ''
-      selectedId.value = uid
-      pending.value = ''
-      sidePanel.value = ''
-      bumpTick()
-      syncDraft()
+    const handle = hitHandle(world)
+    if (handle === 'bezier-c1' || handle === 'bezier-c2') {
+      drag.kind = handle
+      drag.moved = true
+      session.value?.beginObjectDrag()
       scheduleDraw()
       return
     }
-
-    const handle = hitHandle(world)
-    const found = session.value?.pick(world, pickTol, lastPick, visible)
     if (handle === 'yaw') {
       drag.kind = 'yaw'
       session.value?.beginObjectDrag()
       scheduleDraw()
       return
     }
+    if (handle.startsWith('poly-ins-') && selected.value?.polygon) {
+      const idx = Number(handle.slice(9))
+      if (Number.isInteger(idx) && idx >= 0 && idx < selected.value.polygon.length) {
+        session.value?.beginObjectDrag()
+        const a = selected.value.polygon[idx]
+        const b = selected.value.polygon[(idx + 1) % selected.value.polygon.length]
+        const mid = { x: Math.round((a.x + b.x) / 2), y: Math.round((a.y + b.y) / 2) }
+        selected.value.polygon.splice(idx + 1, 0, mid)
+        syncPolygonBounds(selected.value)
+        drag.kind = 'handle'
+        drag.handle = `poly-v-${idx + 1}`
+        drag.moved = true
+        syncDraft()
+        scheduleDraw()
+        return
+      }
+    }
+
+    const found = session.value?.pick(world, pickTol, lastPick, visible)
     if (handle && (!found || found.uid === selectedId.value)) {
       drag.kind = 'handle'
       drag.handle = handle
@@ -1750,16 +2610,65 @@ function onDown(ev: PointerEvent) {
       scheduleDraw()
       return
     }
-    lastPick = found?.uid || ''
-    selectedId.value = found?.uid || ''
-    if (found) {
+
+    // 点位优先于连线，连线优先于区域（保证点击路径点/充电桩绝不被边或区域抢走）
+    const isFoundPoint =
+      !!found &&
+      found.kind !== 'zone' &&
+      found.kind !== 'safety-area' &&
+      found.kind !== 'feature-line'
+
+    if (isFoundPoint && found) {
+      lastPick = found.uid
+      selectedId.value = found.uid
+      selectedEdge.value = null
       sidePanel.value = ''
       drag.kind = 'move'
       session.value?.beginObjectDrag()
-    } else {
-      drag.kind = 'pan'
+      syncDraft()
+      scheduleDraw()
+      return
     }
-    syncDraft()
+
+    const edgeHit = session.value?.pickPathEdge(world, (touchUi.value ? 18 : 11) / view.scale, visible)
+    if (edgeHit) {
+      lastPick = ''
+      selectedId.value = ''
+      selectedEdge.value = { fromUid: edgeHit.fromUid, toUid: edgeHit.toUid }
+      sidePanel.value = ''
+      drag = null
+      scheduleDraw()
+      return
+    }
+
+    if (found) {
+      const isArea =
+        found.kind === 'zone' ||
+        (found.kind === 'safety-area' && !(found.start && found.end))
+      if (isArea && found.uid !== selectedId.value) {
+        // 防误拖保护：未选中的区域上拖拽优先平移画布，轻点松开才选中该区域
+        drag = {
+          kind: 'pan-or-select',
+          start: world,
+          last: world,
+          path: [world],
+          candidateUid: found.uid,
+          moved: false
+        }
+        scheduleDraw()
+        return
+      }
+      lastPick = found.uid
+      selectedId.value = found.uid
+      selectedEdge.value = null
+      sidePanel.value = ''
+      drag.kind = 'move'
+      session.value?.beginObjectDrag()
+      syncDraft()
+    } else {
+      lastPick = ''
+      drag = { kind: 'pan-or-deselect', start: world, last: world, path: [world], moved: false }
+    }
   }
 
   scheduleDraw()
@@ -1819,17 +2728,79 @@ function onMove(ev: PointerEvent) {
     return
   }
 
-  if (tool.value === 'pointer' && !drag) {
-    const found = session.value?.pick(world, 14 / view.scale, undefined, visible)
-    hoverText.value = found ? `${label(found.group)} ${found.name}` : ''
-  } else {
-    hoverText.value = ''
-  }
-
-  if (!drag || !session.value) {
+  // 悬停反馈（无拖拽时）
+  if (!drag && session.value) {
+    if (tool.value === 'place' && pending.value && !isLineGroup(pending.value)) {
+      const snapped = snapPlaceWorld(world)
+      snapGuides.value = { x: snapped.xGuide, y: snapped.yGuide, refX: snapped.refX, refY: snapped.refY }
+      hoverText.value = ''
+      scheduleDraw()
+      return
+    }
+    if (tool.value === 'area' && pending.value) {
+      hoverText.value = ''
+      scheduleDraw()
+      return
+    }
+    if (tool.value === 'link') {
+      const linkTol = (touchUi.value ? 28 : 20) / view.scale
+      const hitPt = session.value.pickPathPoint(world, linkTol)
+      const nextUid = hitPt?.uid || ''
+      hoverPathUid.value = nextUid
+      hoverHandleKind.value = hitBezierHandle(world)
+      const eHit = !nextUid && !linkFromUid.value ? session.value.pickPathEdge(world, 12 / view.scale, visible) : null
+      hoverEdge.value = eHit ? { fromUid: eHit.fromUid, toUid: eHit.toUid } : null
+      hoverText.value = hitPt ? `路径点 ${hitPt.name}` : eHit ? `连线 ${eHit.fromName} → ${eHit.toName}` : ''
+      scheduleDraw()
+      return
+    }
+    if (tool.value === 'pointer') {
+      const h = hitHandle(world)
+      hoverHandleKind.value = h
+      if (h) {
+        hoverEdge.value = null
+        hoverText.value =
+          h === 'bezier-c1'
+            ? '弯道控制点 C1'
+            : h === 'bezier-c2'
+              ? '弯道控制点 C2'
+              : h.startsWith('poly-ins-')
+                ? '点击插入顶点'
+                : h.startsWith('poly-v-')
+                  ? '拖动顶点 · 右键删除'
+                  : ''
+      } else {
+        const found = session.value.pick(world, 14 / view.scale, undefined, visible)
+        const isPt = found && found.kind !== 'zone' && found.kind !== 'safety-area' && found.kind !== 'feature-line'
+        if (isPt) {
+          hoverEdge.value = null
+          hoverText.value = `${label(found.group)} ${found.name}`
+        } else {
+          const eHit = session.value.pickPathEdge(world, 11 / view.scale, visible)
+          if (eHit) {
+            hoverEdge.value = { fromUid: eHit.fromUid, toUid: eHit.toUid }
+            hoverText.value = `连线 ${eHit.fromName} ${eHit.hasReverse ? '⇄' : '→'} ${eHit.toName}（点击编辑）`
+            scheduleDraw()
+            return
+          }
+          if (hoverEdge.value) {
+            hoverEdge.value = null
+            scheduleDraw()
+          }
+          hoverText.value = found ? `${label(found.group)} ${found.name}` : ''
+        }
+      }
+    } else {
+      hoverText.value = ''
+      hoverEdge.value = null
+      hoverHandleKind.value = ''
+    }
     if (isStrokeTool.value) scheduleDraw()
     return
   }
+
+  hoverText.value = ''
+  if (!drag || !session.value) return
 
   // 修复：使用 clientX/clientY 增量替代在触屏下失效的 ev.movementX/Y
   const dxScreen = ev.clientX - lastScreen.x
@@ -1837,13 +2808,79 @@ function onMove(ev: PointerEvent) {
   lastScreen = { x: ev.clientX, y: ev.clientY }
 
   const totalDragPx = Math.hypot(ev.clientX - downScreen.x, ev.clientY - downScreen.y)
-  if ((drag.kind === 'move' || drag.kind === 'handle' || drag.kind === 'yaw') && !drag.moved) {
-    // 10 寸触屏 8px 拖拽启动死区：单击选中绝不误拖点位
+  if (
+    (drag.kind === 'move' ||
+      drag.kind === 'handle' ||
+      drag.kind === 'yaw' ||
+      drag.kind === 'pan-or-select' ||
+      drag.kind === 'pan-or-deselect' ||
+      drag.kind === 'pan-or-clear-link') &&
+    !drag.moved
+  ) {
+    // 10 寸触屏 8px 拖拽启动死区：单击选中绝不误拖点位/区域
     if (totalDragPx < 8) {
       return
     }
     drag.moved = true
     drag.last = world
+  }
+
+  if (drag.kind === 'pan' && drag.rightPan && totalDragPx >= 6) {
+    drag.moved = true
+  }
+
+  if (drag.kind === 'place-point') {
+    const canOrient =
+      pending.value === 'PathPoint' ||
+      pending.value === 'GoalWithHeading' ||
+      pending.value === 'Dock' ||
+      pending.value === 'ChargingPoint'
+    if (canOrient && totalDragPx >= 12) {
+      drag.moved = true
+      drag.placeHasYawDrag = true
+      let deg = (Math.atan2(world.y - drag.start.y, world.x - drag.start.x) * 180) / Math.PI
+      const snapped45 = Math.round(deg / 45) * 45
+      if (Math.abs(deg - snapped45) <= 4) deg = snapped45
+      drag.placeYaw = Math.round(deg * 10) / 10
+    }
+    drag.last = world
+    scheduleDraw()
+    return
+  }
+
+  if (drag.kind === 'draw-rect' || drag.kind === 'draw-line') {
+    drag.last = world
+    scheduleDraw()
+    return
+  }
+
+  if ((drag.kind === 'bezier-c1' || drag.kind === 'bezier-c2') && selectedEdgeInfo.value) {
+    const a = session.value.objects.find((o) => o.uid === selectedEdgeInfo.value!.fromUid)?.position
+    if (a) {
+      const conn = selectedEdgeInfo.value.conn
+      const cur = {
+        x1: Number(conn.x1) || 0,
+        y1: Number(conn.y1) || 0,
+        x2: Number(conn.x2) || 0,
+        y2: Number(conn.y2) || 0
+      }
+      if (drag.kind === 'bezier-c1') {
+        cur.x1 = Math.round(world.x - a.x)
+        cur.y1 = Math.round(world.y - a.y)
+      } else {
+        cur.x2 = Math.round(world.x - a.x)
+        cur.y2 = Math.round(world.y - a.y)
+      }
+      session.value.setPathEdgeBezierLive(
+        selectedEdgeInfo.value.fromUid,
+        selectedEdgeInfo.value.toUid,
+        cur,
+        true
+      )
+    }
+    drag.last = world
+    scheduleDraw()
+    return
   }
 
   if (drag.kind === 'xform-straighten') {
@@ -1893,7 +2930,13 @@ function onMove(ev: PointerEvent) {
     return
   }
 
-  if (drag.kind === 'pan' || drag.kind === 'pointer') {
+  if (
+    drag.kind === 'pan' ||
+    drag.kind === 'pointer' ||
+    drag.kind === 'pan-or-select' ||
+    drag.kind === 'pan-or-deselect' ||
+    drag.kind === 'pan-or-clear-link'
+  ) {
     view.cx -= dxScreen / view.scale
     view.cy += dyScreen / view.scale
   } else if (drag.kind === 'yaw' && selected.value?.position) {
@@ -1931,6 +2974,116 @@ function onUp(ev: PointerEvent) {
   const current = drag
   drag = null
 
+  // 右键无拖拽：用于断链 / 退点 / 取消起点
+  if (current.kind === 'pan' && current.rightPan && !current.moved) {
+    if (tool.value === 'area' && areaDrawShape.value === 'polygon' && areaPolyPoints.value.length) {
+      popPolygonVertex()
+    } else if (tool.value === 'place' && placeChainFromUid.value) {
+      placeChainFromUid.value = ''
+      message.value = '已断开连续连线，下一点将开启新路径段'
+    } else if (tool.value === 'link' && linkFromUid.value) {
+      linkFromUid.value = ''
+    }
+    scheduleDraw()
+    return
+  }
+
+  if (current.kind === 'pan-or-select') {
+    if (!current.moved && current.candidateUid) {
+      lastPick = current.candidateUid
+      selectedId.value = current.candidateUid
+      selectedEdge.value = null
+      sidePanel.value = ''
+      syncDraft()
+    }
+    scheduleDraw()
+    return
+  }
+
+  if (current.kind === 'pan-or-deselect') {
+    if (!current.moved) {
+      selectedId.value = ''
+      selectedEdge.value = null
+    }
+    scheduleDraw()
+    return
+  }
+
+  if (current.kind === 'pan-or-clear-link') {
+    if (!current.moved) {
+      linkFromUid.value = ''
+      selectedEdge.value = null
+    }
+    scheduleDraw()
+    return
+  }
+
+  if (current.kind === 'place-point' && pending.value) {
+    const yaw = current.placeHasYawDrag ? current.placeYaw || 0 : 0
+    const uid = session.value.addObject(pending.value, current.start, { yaw })
+    const created = session.value.objects.find((o) => o.uid === uid)
+    let linkedNote = ''
+    if (pending.value === 'PathPoint') {
+      if (placeAutoLink.value && placeChainFromUid.value) {
+        const linkRes = session.value.ensurePathConnection(placeChainFromUid.value, uid, {
+          bidirectional: linkBidirectional.value,
+          postureDir: linkPosture.value,
+          curve: linkCurveMode.value
+        })
+        if (linkRes.added) linkedNote = `，${linkRes.message}`
+      }
+      placeChainFromUid.value = uid
+    }
+    bumpTick()
+    message.value = `已添加${label(pending.value)}「${created?.name || ''}」${linkedNote}`
+    if (!placeContinuous.value) {
+      selectedId.value = uid
+      pending.value = ''
+      tool.value = 'pointer'
+      addPanelOpen.value = false
+      syncDraft()
+    }
+    scheduleDraw()
+    return
+  }
+
+  if (current.kind === 'draw-rect' && pending.value) {
+    const uid = session.value.addRectObject(pending.value, current.start, current.last)
+    const created = session.value.objects.find((o) => o.uid === uid)
+    bumpTick()
+    if (created?.min && created?.max) {
+      const w = ((created.max.x - created.min.x) / 1000).toFixed(2)
+      const h = ((created.max.y - created.min.y) / 1000).toFixed(2)
+      message.value = `已绘制${label(pending.value)}「${created.name}」（${w}m × ${h}m）`
+    }
+    if (!placeContinuous.value) {
+      selectedId.value = uid
+      pending.value = ''
+      tool.value = 'pointer'
+      areaPanelOpen.value = false
+      syncDraft()
+    }
+    scheduleDraw()
+    return
+  }
+
+  if (current.kind === 'draw-line' && pending.value) {
+    const uid = session.value.addLineObject(pending.value, current.start, current.last)
+    const created = session.value.objects.find((o) => o.uid === uid)
+    bumpTick()
+    message.value = `已绘制${label(pending.value)}「${created?.name || ''}」`
+    if (!placeContinuous.value) {
+      selectedId.value = uid
+      pending.value = ''
+      tool.value = 'pointer'
+      addPanelOpen.value = false
+      areaPanelOpen.value = false
+      syncDraft()
+    }
+    scheduleDraw()
+    return
+  }
+
   if (current.kind === 'xform-straighten') {
     if (current.straightenDragged && straightenStart.value) {
       applyStraightenLine(straightenStart.value, current.last)
@@ -1962,10 +3115,30 @@ function onUp(ev: PointerEvent) {
     const res = session.value.paint([current.start, current.last], diameter.value / 2, 'line')
     if (res.message) message.value = res.message
     if (res.ok) bumpTick()
-  } else if (current.kind === 'move' || current.kind === 'handle' || current.kind === 'yaw') {
+  } else if (
+    current.kind === 'move' ||
+    current.kind === 'handle' ||
+    current.kind === 'yaw' ||
+    current.kind === 'bezier-c1' ||
+    current.kind === 'bezier-c2'
+  ) {
     if (session.value.endObjectDrag()) bumpTick()
   }
   scheduleDraw()
+}
+
+function onDblClick() {
+  if (tool.value === 'area' && areaDrawShape.value === 'polygon' && areaPolyPoints.value.length >= 3) {
+    // 双击会先触发一次多余的 pointerdown 顶点，若与上一点重合则去掉重复点再封闭
+    if (areaPolyPoints.value.length >= 4) {
+      const a = areaPolyPoints.value[areaPolyPoints.value.length - 1]
+      const b = areaPolyPoints.value[areaPolyPoints.value.length - 2]
+      if (Math.hypot(a.x - b.x, a.y - b.y) <= 10 / view.scale) {
+        areaPolyPoints.value = areaPolyPoints.value.slice(0, -1)
+      }
+    }
+    finishPolygonArea()
+  }
 }
 
 function onWheel(ev: WheelEvent) {
@@ -1973,8 +3146,8 @@ function onWheel(ev: WheelEvent) {
 }
 
 function onKey(ev: KeyboardEvent) {
-  if ((ev.target as HTMLElement)?.tagName === 'INPUT') return
-  if (ev.code === 'Space' && sidePanel.value === 'transform') {
+  if ((ev.target as HTMLElement)?.tagName === 'INPUT' || (ev.target as HTMLElement)?.tagName === 'SELECT') return
+  if (ev.code === 'Space') {
     ev.preventDefault()
     spacePressed.value = true
     return
@@ -2025,7 +3198,36 @@ function onKey(ev: KeyboardEvent) {
       return
     }
   }
-  if (ev.key === 'Delete' || ev.key === 'Backspace') removeSelected()
+  if (ev.key === 'Escape') {
+    ev.preventDefault()
+    if (areaPolyPoints.value.length) {
+      areaPolyPoints.value = []
+      scheduleDraw()
+    } else if (linkFromUid.value) {
+      linkFromUid.value = ''
+      scheduleDraw()
+    } else if (tool.value === 'place' || tool.value === 'area') {
+      exitAuthoringMode()
+    } else if (selectedEdge.value || selectedId.value) {
+      selectedEdge.value = null
+      selectedId.value = ''
+      scheduleDraw()
+    }
+    return
+  }
+  if (ev.key === 'Enter' && tool.value === 'area' && areaDrawShape.value === 'polygon' && areaPolyPoints.value.length >= 3) {
+    ev.preventDefault()
+    finishPolygonArea()
+    return
+  }
+  if (ev.key === 'Delete' || ev.key === 'Backspace') {
+    if (tool.value === 'area' && areaDrawShape.value === 'polygon' && areaPolyPoints.value.length) {
+      ev.preventDefault()
+      popPolygonVertex()
+      return
+    }
+    removeSelectedOrEdge()
+  }
   if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
     ev.preventDefault()
     run(() => (ev.shiftKey ? session.value?.redo() : session.value?.undo()))
@@ -2043,6 +3245,11 @@ function onWindowKeyUp(ev: KeyboardEvent) {
 }
 
 function moveObject(object: Sem, dx: number, dy: number) {
+  if (object.polygon && object.polygon.length >= 3) {
+    object.polygon = object.polygon.map((pt) => ({ x: pt.x + dx, y: pt.y + dy }))
+    syncPolygonBounds(object)
+    return
+  }
   if (object.position) {
     object.position = { x: object.position.x + dx, y: object.position.y + dy }
   }
@@ -2057,18 +3264,38 @@ function moveObject(object: Sem, dx: number, dy: number) {
 }
 
 function resizeObject(object: Sem, handle: string, world: Pt) {
-  if (object.kind === 'feature-line' && object.start && object.end) {
+  if ((object.kind === 'feature-line' || object.kind === 'safety-area') && object.start && object.end) {
     if (handle === 'start') object.start = { ...world }
-    else object.end = { ...world }
+    else if (handle === 'end') object.end = { ...world }
+    if (object.kind === 'safety-area') {
+      object.position = {
+        x: (object.start.x + object.end.x) / 2,
+        y: (object.start.y + object.end.y) / 2
+      }
+    }
     return
   }
-  if (object.kind === 'zone' && object.min && object.max) {
+  if (object.kind === 'safety-area' && object.polygon && handle.startsWith('poly-v-')) {
+    const idx = Number(handle.slice(7))
+    if (Number.isInteger(idx) && idx >= 0 && idx < object.polygon.length) {
+      object.polygon[idx] = { x: Math.round(world.x), y: Math.round(world.y) }
+      syncPolygonBounds(object)
+    }
+    return
+  }
+  if ((object.kind === 'zone' || object.kind === 'safety-area') && object.min && object.max) {
     const x1 = handle.includes('w') ? world.x : object.min.x
     const x2 = handle.includes('e') ? world.x : object.max.x
     const y1 = handle.includes('s') ? world.y : object.min.y
     const y2 = handle.includes('n') ? world.y : object.max.y
     object.min = { x: Math.min(x1, x2), y: Math.min(y1, y2) }
     object.max = { x: Math.max(x1, x2), y: Math.max(y1, y2) }
+    if (object.kind === 'safety-area') {
+      object.position = {
+        x: (object.min.x + object.max.x) / 2,
+        y: (object.min.y + object.max.y) / 2
+      }
+    }
   }
 }
 
@@ -2076,12 +3303,14 @@ function syncDraft() {
   const object = selected.value
   if (!object) return
   draft.name = object.name
-  const pos = object.position || object.start || object.min || { x: 0, y: 0 }
+  const pos = object.start || object.min || object.position || { x: 0, y: 0 }
   draft.x = String(Math.round(pos.x))
   draft.y = String(Math.round(pos.y))
   draft.yaw = String(Math.round((object.yaw || 0) * 100) / 100)
-  draft.x2 = object.max ? String(Math.round(object.max.x)) : ''
-  draft.y2 = object.max ? String(Math.round(object.max.y)) : ''
+  const p2 = object.end || object.max
+  draft.x2 = p2 ? String(Math.round(p2.x)) : ''
+  draft.y2 = p2 ? String(Math.round(p2.y)) : ''
+  draft.vel = object.vel !== undefined ? String(Math.round(object.vel)) : ''
   draft.pass = !!object.allowPassingThrough
   draft.liftWarehouse = !!object.liftWarehouse
   draft.connections = (object.connections || []).map((conn) => {
@@ -2108,6 +3337,11 @@ function setQuickYaw(deg: number) {
   applyProps()
 }
 
+function setQuickVel(vel: number) {
+  draft.vel = String(vel)
+  applyProps()
+}
+
 function nudgeYaw(delta: number) {
   let next = (Number(draft.yaw) || 0) + delta
   while (next > 180) next -= 360
@@ -2120,28 +3354,94 @@ function startVisualLinkFromSelected() {
   if (!selected.value || selected.value.kind !== 'path') return
   tool.value = 'link'
   linkFromUid.value = selected.value.uid
+  selectedId.value = ''
+  selectedEdge.value = null
   scheduleDraw()
+}
+
+function focusEdgeFromSelected(targetName: string) {
+  if (!selected.value || !session.value || !targetName.trim()) return
+  const target = session.value.objects.find((o) => o.kind === 'path' && o.name === targetName.trim())
+  if (!target) {
+    message.value = `找不到路径点「${targetName}」`
+    return
+  }
+  const edge = session.value.getPathEdge(selected.value.uid, target.uid)
+  if (!edge) {
+    message.value = '请先点击「更新属性」保存该手动连接'
+    return
+  }
+  selectedId.value = ''
+  selectedEdge.value = { fromUid: edge.fromUid, toUid: edge.toUid }
+  scheduleDraw()
+}
+
+function applyEdgePatch(patch: Parameters<MapEditorSession['updatePathEdge']>[2]) {
+  if (!selectedEdge.value || !session.value) return
+  const res = session.value.updatePathEdge(selectedEdge.value.fromUid, selectedEdge.value.toUid, patch)
+  if (!res.ok) return
+  if (res.edge) selectedEdge.value = res.edge
+  if (res.message) message.value = res.message
+  bumpTick()
+  scheduleDraw()
+}
+
+function removeSelectedEdge() {
+  if (!selectedEdge.value || !session.value) return
+  const info = selectedEdgeInfo.value
+  const ok = session.value.removePathEdge(selectedEdge.value.fromUid, selectedEdge.value.toUid, true)
+  if (ok) {
+    selectedEdge.value = null
+    bumpTick()
+    if (info) message.value = `已删除连线 ${info.fromName} ${info.hasReverse ? '⇄' : '→'} ${info.toName}`
+    scheduleDraw()
+  }
+}
+
+function removeSelectedOrEdge() {
+  if (selectedEdgeInfo.value) {
+    removeSelectedEdge()
+    return
+  }
+  removeSelected()
 }
 
 function applyProps() {
   const object = selected.value
   if (!object || !session.value || object.readonly) return
-  const x = Number(draft.x)
-  const y = Number(draft.y)
-  const yaw = Number(draft.yaw)
-  if (!Number.isFinite(x) || !Number.isFinite(y)) return
   const patch: Partial<Sem> = { name: draft.name.trim() }
 
-  if (object.kind === 'feature-line' && object.start && object.end) {
-    patch.start = { x, y }
-    patch.end = { x: object.end.x + (x - object.start.x), y: object.end.y + (y - object.start.y) }
-  } else if (object.kind === 'zone') {
+  if (object.group === 'VelLimitArea' && draft.vel.trim() !== '') {
+    const v = Number(draft.vel)
+    if (Number.isFinite(v) && v > 0) patch.vel = Math.round(v)
+  }
+
+  if (object.kind === 'safety-area' && object.polygon && object.polygon.length >= 3) {
+    // 多边形区域直接改名称/限速，顶点通过画布拖拽维护
+  } else if ((object.kind === 'feature-line' || object.kind === 'safety-area') && object.start && object.end) {
+    const x = Number(draft.x)
+    const y = Number(draft.y)
     const x2 = Number(draft.x2)
     const y2 = Number(draft.y2)
-    if (!Number.isFinite(x2) || !Number.isFinite(y2)) return
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
+    patch.start = { x, y }
+    patch.end =
+      Number.isFinite(x2) && Number.isFinite(y2)
+        ? { x: x2, y: y2 }
+        : { x: object.end.x + (x - object.start.x), y: object.end.y + (y - object.start.y) }
+  } else if (object.kind === 'zone' || (object.kind === 'safety-area' && object.min && object.max)) {
+    const x = Number(draft.x)
+    const y = Number(draft.y)
+    const x2 = Number(draft.x2)
+    const y2 = Number(draft.y2)
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(x2) || !Number.isFinite(y2)) return
     patch.min = { x: Math.min(x, x2), y: Math.min(y, y2) }
     patch.max = { x: Math.max(x, x2), y: Math.max(y, y2) }
   } else {
+    const x = Number(draft.x)
+    const y = Number(draft.y)
+    const yaw = Number(draft.yaw)
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
     patch.position = { x, y }
     if (object.kind !== 'reflector' && object.kind !== 'pole' && Number.isFinite(yaw)) {
       patch.yaw = yaw
@@ -2675,15 +3975,16 @@ function draw() {
     }
   }
 
-  // 3. 车端安全区（只读叠加）与定位功能区
+  // 3. 车端安全/业务区与定位功能区
   for (const obj of current.objects) {
     if (!visible(obj)) continue
-    if (obj.kind === 'safety-area') drawSafetyArea(ctx, obj, width, height, light, activeRigid)
+    if (obj.kind === 'safety-area')
+      drawSafetyArea(ctx, obj, width, height, obj.uid === selectedId.value, light, activeRigid)
     else if (obj.kind === 'zone')
       drawZone(ctx, obj, width, height, obj.uid === selectedId.value, light, activeRigid)
   }
 
-  // 4. PathPoint 路网连线（支持直线与贝塞尔曲线 + 方向箭头）
+  // 4. PathPoint 路网连线（支持直线与贝塞尔曲线 + 方向箭头 + 选中弯道控制柄）
   drawPathEdges(ctx, current.objects, width, height, light, activeRigid)
 
   // 5. 点位与特征线对象（充电桩/停靠点后置绘制，避免被同坐标路径点遮挡）
@@ -2704,7 +4005,7 @@ function draw() {
       width,
       height,
       obj.uid === selectedId.value,
-      obj.uid === linkFromUid.value,
+      obj.uid === linkFromUid.value || obj.uid === placeChainFromUid.value,
       light,
       false,
       activeRigid,
@@ -2724,7 +4025,7 @@ function draw() {
       width,
       height,
       obj.uid === selectedId.value,
-      obj.uid === linkFromUid.value,
+      obj.uid === linkFromUid.value || obj.uid === placeChainFromUid.value,
       light,
       labelBelow,
       activeRigid,
@@ -2766,7 +4067,12 @@ function draw() {
     drawTransformGizmo(ctx, width, height, light)
   }
 
-  // 9. 实时笔刷 / 橡皮 / 画墙 / 框删预览
+  // 9. 画点 / 连线 / 弯道手柄 / 画区域 实时直操交互叠加层
+  if (sidePanel.value !== 'transform') {
+    drawAuthoringOverlay(ctx, width, height, light)
+  }
+
+  // 10. 实时笔刷 / 橡皮 / 画墙 / 框删预览
   drawStrokePreview(ctx, width, height, light)
 
   ctx.restore()
@@ -2892,44 +4198,105 @@ function drawGrid(ctx: CanvasRenderingContext2D, width: number, height: number, 
   ctx.restore()
 }
 
+function drawRectResizeHandles(
+  ctx: CanvasRenderingContext2D,
+  minPt: Pt,
+  maxPt: Pt,
+  width: number,
+  height: number
+) {
+  const midX = (minPt.x + maxPt.x) / 2
+  const midY = (minPt.y + maxPt.y) / 2
+  const corners: Pt[] = [
+    { x: minPt.x, y: maxPt.y },
+    { x: maxPt.x, y: maxPt.y },
+    { x: maxPt.x, y: minPt.y },
+    { x: minPt.x, y: minPt.y }
+  ]
+  const edges: Pt[] = [
+    { x: midX, y: maxPt.y },
+    { x: midX, y: minPt.y },
+    { x: minPt.x, y: midY },
+    { x: maxPt.x, y: midY }
+  ]
+  const half = touchUi.value ? 6 : 5
+  ctx.save()
+  ctx.setLineDash([])
+  // 四角实心橙柄
+  for (const pt of corners) {
+    const [cx, cy] = screenFromWorld(pt.x, pt.y, width, height)
+    ctx.fillStyle = '#f59e0b'
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = 1.6
+    ctx.fillRect(cx - half, cy - half, half * 2, half * 2)
+    ctx.strokeRect(cx - half, cy - half, half * 2, half * 2)
+  }
+  // 四边中点圆柄
+  for (const pt of edges) {
+    const [cx, cy] = screenFromWorld(pt.x, pt.y, width, height)
+    ctx.fillStyle = '#ffffff'
+    ctx.strokeStyle = '#f59e0b'
+    ctx.lineWidth = 2
+    ctx.beginPath()
+    ctx.arc(cx, cy, touchUi.value ? 5.5 : 4.5, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+
 function drawSafetyArea(
   ctx: CanvasRenderingContext2D,
   obj: Sem,
   width: number,
   height: number,
+  isSelected: boolean,
   light: boolean,
   rigid: Rigid | null = null
 ) {
-  const isDanger = obj.group === 'ForbiddenArea' || obj.group === 'ForbiddenLine'
-  const isSpeed = obj.group === 'VelLimitArea'
-  const stroke = isDanger ? '#ef4444' : isSpeed ? '#f59e0b' : '#ea580c'
-  const fill = isDanger
-    ? 'rgba(239, 68, 68, 0.12)'
-    : isSpeed
-      ? 'rgba(245, 158, 11, 0.12)'
-      : 'rgba(234, 88, 12, 0.10)'
+  const stroke = isSelected ? '#f59e0b' : areaGroupColor(obj.group)
+  const fill = areaGroupFill(obj.group, isSelected)
+  const titleText =
+    obj.group === 'VelLimitArea' && obj.vel !== undefined
+      ? `${obj.name || groupLabel(obj.group)} ${(obj.vel / 1000).toFixed(1)}m/s`
+      : obj.name || groupLabel(obj.group)
 
   ctx.save()
   ctx.strokeStyle = stroke
   ctx.fillStyle = fill
-  ctx.lineWidth = 1.6
-  ctx.setLineDash([6, 4])
+  ctx.lineWidth = isSelected ? 2.6 : 1.7
+  ctx.setLineDash(isSelected ? [] : [6, 4])
 
   if (obj.start && obj.end) {
     const [x1, y1] = mapScreenPoint(obj.start.x, obj.start.y, width, height, rigid)
     const [x2, y2] = mapScreenPoint(obj.end.x, obj.end.y, width, height, rigid)
+    ctx.lineWidth = isSelected ? 3.6 : 2.6
     ctx.beginPath()
     ctx.moveTo(x1, y1)
     ctx.lineTo(x2, y2)
     ctx.stroke()
+    if (isSelected && !rigid && !obj.readonly) {
+      ctx.setLineDash([])
+      ctx.fillStyle = '#f59e0b'
+      ctx.strokeStyle = '#ffffff'
+      ctx.lineWidth = 2
+      for (const [ex, ey] of [[x1, y1], [x2, y2]]) {
+        ctx.beginPath()
+        ctx.arc(ex, ey, touchUi.value ? 8 : 6, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.stroke()
+      }
+    }
   } else if (obj.polygon && obj.polygon.length >= 3) {
     let minSx = Infinity
     let maxSx = -Infinity
     let minSy = Infinity
     let maxSy = -Infinity
+    const screenPts: [number, number][] = []
     ctx.beginPath()
     obj.polygon.forEach((pt, idx) => {
       const [px, py] = mapScreenPoint(pt.x, pt.y, width, height, rigid)
+      screenPts.push([px, py])
       if (px < minSx) minSx = px
       if (px > maxSx) maxSx = px
       if (py < minSy) minSy = py
@@ -2940,11 +4307,44 @@ function drawSafetyArea(
     ctx.closePath()
     ctx.fill()
     ctx.stroke()
-    if (maxSx - minSx > 48 && maxSy - minSy > 22) {
+    if (maxSx - minSx > 44 && maxSy - minSy > 20) {
       ctx.setLineDash([])
       ctx.font = '600 11px sans-serif'
       ctx.fillStyle = light ? '#9a3412' : '#fdba74'
-      ctx.fillText(obj.name || groupLabel(obj.group), minSx + 6, minSy + 14)
+      ctx.fillText(titleText, minSx + 6, minSy + 14)
+    }
+    if (isSelected && !rigid && !obj.readonly) {
+      ctx.setLineDash([])
+      // 边中点加点按钮（+）
+      for (let i = 0; i < screenPts.length; i += 1) {
+        const [ax, ay] = screenPts[i]
+        const [bx, by] = screenPts[(i + 1) % screenPts.length]
+        if (Math.hypot(bx - ax, by - ay) < 28) continue
+        const mx = (ax + bx) / 2
+        const my = (ay + by) / 2
+        ctx.fillStyle = light ? '#ffffff' : '#0f172a'
+        ctx.strokeStyle = '#38bdf8'
+        ctx.lineWidth = 1.6
+        ctx.beginPath()
+        ctx.arc(mx, my, 6, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.stroke()
+        ctx.fillStyle = '#38bdf8'
+        ctx.font = '700 10px sans-serif'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText('+', mx, my + 0.5)
+      }
+      // 顶点圆柄
+      for (const [vx, vy] of screenPts) {
+        ctx.fillStyle = '#f59e0b'
+        ctx.strokeStyle = '#ffffff'
+        ctx.lineWidth = 2
+        ctx.beginPath()
+        ctx.arc(vx, vy, touchUi.value ? 8 : 6, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.stroke()
+      }
     }
   } else if (obj.min && obj.max) {
     const corners: [number, number][] = [
@@ -2967,11 +4367,14 @@ function drawSafetyArea(
     const maxSx = Math.max(...xs)
     const minSy = Math.min(...ys)
     const maxSy = Math.max(...ys)
-    if (maxSx - minSx > 48 && maxSy - minSy > 22) {
+    if (maxSx - minSx > 44 && maxSy - minSy > 20) {
       ctx.setLineDash([])
       ctx.font = '600 11px sans-serif'
       ctx.fillStyle = light ? '#9a3412' : '#fdba74'
-      ctx.fillText(obj.name || groupLabel(obj.group), minSx + 6, minSy + 14)
+      ctx.fillText(titleText, minSx + 6, minSy + 14)
+    }
+    if (isSelected && !rigid && !obj.readonly) {
+      drawRectResizeHandles(ctx, obj.min, obj.max, width, height)
     }
   } else if (obj.position) {
     const [px, py] = mapScreenPoint(obj.position.x, obj.position.y, width, height, rigid)
@@ -2982,7 +4385,7 @@ function drawSafetyArea(
     ctx.stroke()
     ctx.font = '600 11px sans-serif'
     ctx.fillStyle = light ? '#9a3412' : '#fdba74'
-    ctx.fillText(obj.name || groupLabel(obj.group), px + 10, py + 4)
+    ctx.fillText(titleText, px + 10, py + 4)
   }
   ctx.restore()
 }
@@ -3026,10 +4429,7 @@ function drawZone(
     ctx.fillText(obj.name || groupLabel(obj.group), minSx + 6, minSy + 14)
   }
   if (isSelected && !rigid) {
-    ctx.fillStyle = '#f59e0b'
-    for (const [cx, cy] of corners) {
-      ctx.fillRect(cx - 5, cy - 5, 10, 10)
-    }
+    drawRectResizeHandles(ctx, obj.min, obj.max, width, height)
   }
   ctx.restore()
 }
@@ -3050,8 +4450,10 @@ function drawPathEdges(
   }
   if (!byName.size) return
 
+  const sel = selectedEdge.value
+  const hov = hoverEdge.value
+
   ctx.save()
-  ctx.lineWidth = 2
   for (const obj of byName.values()) {
     const a = obj.position!
     const aWorld = rigid ? applyRigidPoint(a, rigid) : a
@@ -3062,20 +4464,32 @@ function drawPathEdges(
       const b = target.position
       const [bx, by] = mapScreenPoint(b.x, b.y, width, height, rigid)
       const isBack = (conn.posture || '').endsWith(':B')
-      ctx.strokeStyle = isBack
-        ? light
-          ? 'rgba(217, 119, 6, 0.78)'
-          : 'rgba(251, 191, 36, 0.75)'
-        : light
-          ? 'rgba(2, 132, 199, 0.72)'
-          : 'rgba(56, 189, 248, 0.72)'
+      const isEdgeSelected =
+        !rigid &&
+        !!sel &&
+        ((sel.fromUid === obj.uid && sel.toUid === target.uid) ||
+          (sel.fromUid === target.uid && sel.toUid === obj.uid))
+      const isEdgeHovered =
+        !rigid &&
+        !isEdgeSelected &&
+        !!hov &&
+        ((hov.fromUid === obj.uid && hov.toUid === target.uid) ||
+          (hov.fromUid === target.uid && hov.toUid === obj.uid))
 
-      const isBezier =
-        Number(conn.type) === 1 &&
-        ((Number(conn.x1) || 0) !== 0 ||
-          (Number(conn.y1) || 0) !== 0 ||
-          (Number(conn.x2) || 0) !== 0 ||
-          (Number(conn.y2) || 0) !== 0)
+      ctx.lineWidth = isEdgeSelected ? 3.8 : isEdgeHovered ? 3.2 : 2
+      ctx.strokeStyle = isEdgeSelected
+        ? '#f59e0b'
+        : isEdgeHovered
+          ? '#38bdf8'
+          : isBack
+            ? light
+              ? 'rgba(217, 119, 6, 0.78)'
+              : 'rgba(251, 191, 36, 0.75)'
+            : light
+              ? 'rgba(2, 132, 199, 0.72)'
+              : 'rgba(56, 189, 248, 0.72)'
+
+      const isBezier = isBezierConn(conn)
 
       ctx.beginPath()
       ctx.moveTo(ax, ay)
@@ -3106,9 +4520,9 @@ function drawPathEdges(
         const ang = Math.atan2(tyDir, txDir)
         ctx.fillStyle = ctx.strokeStyle
         ctx.beginPath()
-        ctx.moveTo(mx + Math.cos(ang) * 6, my + Math.sin(ang) * 6)
-        ctx.lineTo(mx + Math.cos(ang + 2.5) * 5, my + Math.sin(ang + 2.5) * 5)
-        ctx.lineTo(mx + Math.cos(ang - 2.5) * 5, my + Math.sin(ang - 2.5) * 5)
+        ctx.moveTo(mx + Math.cos(ang) * 7, my + Math.sin(ang) * 7)
+        ctx.lineTo(mx + Math.cos(ang + 2.5) * 5.5, my + Math.sin(ang + 2.5) * 5.5)
+        ctx.lineTo(mx + Math.cos(ang - 2.5) * 5.5, my + Math.sin(ang - 2.5) * 5.5)
         ctx.closePath()
         ctx.fill()
       }
@@ -3540,6 +4954,313 @@ function drawTransformGizmo(
   }
 }
 
+function drawAuthoringOverlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  light: boolean
+) {
+  const current = session.value
+  if (!current) return
+
+  // 1. 选中贝塞尔弯道的交互控制手柄（C1 / C2 + 切线虚线）
+  const bz = getSelectedEdgeBezierWorld()
+  if (bz) {
+    const [ax, ay] = screenFromWorld(bz.a.x, bz.a.y, width, height)
+    const [bx, by] = screenFromWorld(bz.b.x, bz.b.y, width, height)
+    const [c1x, c1y] = screenFromWorld(bz.c1.x, bz.c1.y, width, height)
+    const [c2x, c2y] = screenFromWorld(bz.c2.x, bz.c2.y, width, height)
+    ctx.save()
+    ctx.strokeStyle = light ? 'rgba(217, 119, 6, 0.7)' : 'rgba(251, 191, 36, 0.75)'
+    ctx.lineWidth = 1.6
+    ctx.setLineDash([5, 4])
+    ctx.beginPath()
+    ctx.moveTo(ax, ay)
+    ctx.lineTo(c1x, c1y)
+    ctx.moveTo(bx, by)
+    ctx.lineTo(c2x, c2y)
+    ctx.stroke()
+    ctx.setLineDash([])
+
+    const r = touchUi.value ? 12 : 9
+    for (const [labelTxt, hx, hy, active] of [
+      ['1', c1x, c1y, drag?.kind === 'bezier-c1' || hoverHandleKind.value === 'bezier-c1'],
+      ['2', c2x, c2y, drag?.kind === 'bezier-c2' || hoverHandleKind.value === 'bezier-c2']
+    ] as [string, number, number, boolean][]) {
+      ctx.fillStyle = active ? '#f59e0b' : light ? '#ffffff' : '#0f172a'
+      ctx.strokeStyle = '#f59e0b'
+      ctx.lineWidth = 2.4
+      ctx.beginPath()
+      ctx.arc(hx, hy, r, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
+      ctx.fillStyle = active ? '#0f172a' : '#f59e0b'
+      ctx.font = '700 11px sans-serif'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(labelTxt, hx, hy + 0.5)
+    }
+    ctx.restore()
+  }
+
+  // 2. 正在缩放区域或线段时的实时尺寸标牌
+  if (drag?.kind === 'handle' && selected.value) {
+    const o = selected.value
+    if (o.start && o.end) {
+      const [x1, y1] = screenFromWorld(o.start.x, o.start.y, width, height)
+      const [x2, y2] = screenFromWorld(o.end.x, o.end.y, width, height)
+      const lenM = (Math.hypot(o.end.x - o.start.x, o.end.y - o.start.y) / 1000).toFixed(2)
+      drawFloatingPill(ctx, (x1 + x2) / 2, (y1 + y2) / 2 - 20, `长 ${lenM} m`, '#f59e0b', '#0f172a')
+    } else if (o.min && o.max) {
+      const [cx, cy] = screenFromWorld((o.min.x + o.max.x) / 2, o.max.y, width, height)
+      const wM = ((o.max.x - o.min.x) / 1000).toFixed(2)
+      const hM = ((o.max.y - o.min.y) / 1000).toFixed(2)
+      drawFloatingPill(ctx, cx, cy - 20, `${wM} m × ${hM} m`, '#f59e0b', '#0f172a')
+    }
+  }
+
+  // 3. 画点模式：对齐吸附参考线 + 落点虚影 + 自动连线预览 + 拖拽定朝向箭头
+  if (tool.value === 'place' && pending.value && !isLineGroup(pending.value)) {
+    const activePt =
+      drag?.kind === 'place-point'
+        ? drag.start
+        : cursorWorld
+          ? snapPlaceWorld(cursorWorld).pt
+          : null
+
+    if (activePt) {
+      const [px, py] = screenFromWorld(activePt.x, activePt.y, width, height)
+      ctx.save()
+
+      // X/Y 对齐辅助虚线
+      if (snapGuides.value.x !== undefined) {
+        const [gx] = screenFromWorld(snapGuides.value.x, activePt.y, width, height)
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)'
+        ctx.lineWidth = 1.2
+        ctx.setLineDash([4, 4])
+        ctx.beginPath()
+        ctx.moveTo(gx, 0)
+        ctx.lineTo(gx, height)
+        ctx.stroke()
+      }
+      if (snapGuides.value.y !== undefined) {
+        const [, gy] = screenFromWorld(activePt.x, snapGuides.value.y, width, height)
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)'
+        ctx.lineWidth = 1.2
+        ctx.setLineDash([4, 4])
+        ctx.beginPath()
+        ctx.moveTo(0, gy)
+        ctx.lineTo(width, gy)
+        ctx.stroke()
+      }
+      ctx.setLineDash([])
+
+      // PathPoint 自动连线预览
+      if (pending.value === 'PathPoint' && placeAutoLink.value && placeChainFromUid.value) {
+        const prev = current.objects.find((o) => o.uid === placeChainFromUid.value)?.position
+        if (prev) {
+          const [ax, ay] = screenFromWorld(prev.x, prev.y, width, height)
+          ctx.strokeStyle = '#38bdf8'
+          ctx.lineWidth = 2.2
+          ctx.setLineDash([6, 4])
+          ctx.beginPath()
+          ctx.moveTo(ax, ay)
+          if (linkCurveMode.value) {
+            const ctrl = computeDefaultBezierControls(prev, activePt)
+            const [c1x, c1y] = screenFromWorld(prev.x + ctrl.x1, prev.y + ctrl.y1, width, height)
+            const [c2x, c2y] = screenFromWorld(prev.x + ctrl.x2, prev.y + ctrl.y2, width, height)
+            ctx.bezierCurveTo(c1x, c1y, c2x, c2y, px, py)
+          } else {
+            ctx.lineTo(px, py)
+          }
+          ctx.stroke()
+          ctx.setLineDash([])
+          const distM = (Math.hypot(activePt.x - prev.x, activePt.y - prev.y) / 1000).toFixed(2)
+          drawFloatingPill(ctx, (ax + px) / 2, (ay + py) / 2 - 16, `${distM} m`, 'rgba(15, 23, 42, 0.88)', '#7dd3fc')
+        }
+      }
+
+      // 落点虚影
+      ctx.fillStyle = 'rgba(45, 212, 191, 0.35)'
+      ctx.strokeStyle = '#2dd4bf'
+      ctx.lineWidth = 2
+      ctx.beginPath()
+      ctx.arc(px, py, 8, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
+
+      // 按下拖动定朝向箭头与角度浮标
+      if (drag?.kind === 'place-point' && drag.placeHasYawDrag) {
+        const yawVal = drag.placeYaw || 0
+        const rad = (yawVal * Math.PI) / 180
+        const len = 48
+        const ax = px + Math.cos(rad) * len
+        const ay = py - Math.sin(rad) * len
+        ctx.strokeStyle = '#f59e0b'
+        ctx.lineWidth = 3
+        ctx.beginPath()
+        ctx.moveTo(px, py)
+        ctx.lineTo(ax, ay)
+        ctx.stroke()
+        ctx.fillStyle = '#f59e0b'
+        ctx.beginPath()
+        ctx.arc(ax, ay, 6, 0, Math.PI * 2)
+        ctx.fill()
+        drawFloatingPill(ctx, ax, ay - 22, `朝向 ${yawVal}°`, '#f59e0b', '#0f172a')
+      }
+      ctx.restore()
+    }
+  }
+
+  // 4. 连线模式：橡皮筋连线/弯道预览 + 目标路径点高亮吸附环
+  if (tool.value === 'link') {
+    const hoverObj = hoverPathUid.value
+      ? current.objects.find((o) => o.uid === hoverPathUid.value)
+      : null
+    if (hoverObj?.position) {
+      const [hx, hy] = screenFromWorld(hoverObj.position.x, hoverObj.position.y, width, height)
+      ctx.save()
+      ctx.strokeStyle = '#a3e635'
+      ctx.lineWidth = 2.6
+      ctx.beginPath()
+      ctx.arc(hx, hy, 15, 0, Math.PI * 2)
+      ctx.stroke()
+      ctx.restore()
+    }
+    if (linkFromUid.value) {
+      const fromObj = current.objects.find((o) => o.uid === linkFromUid.value)
+      const targetPt = hoverObj?.position || cursorWorld
+      if (fromObj?.position && targetPt) {
+        const [ax, ay] = screenFromWorld(fromObj.position.x, fromObj.position.y, width, height)
+        const [bx, by] = screenFromWorld(targetPt.x, targetPt.y, width, height)
+        const alreadyLinked =
+          !!hoverObj && (fromObj.connections || []).some((c) => c.name === hoverObj.name)
+        ctx.save()
+        ctx.strokeStyle = alreadyLinked ? '#ef4444' : linkCurveMode.value ? '#f59e0b' : '#38bdf8'
+        ctx.lineWidth = 2.8
+        ctx.setLineDash([7, 5])
+        ctx.beginPath()
+        ctx.moveTo(ax, ay)
+        if (linkCurveMode.value && !alreadyLinked) {
+          const ctrl = computeDefaultBezierControls(fromObj.position, targetPt)
+          const [c1x, c1y] = screenFromWorld(fromObj.position.x + ctrl.x1, fromObj.position.y + ctrl.y1, width, height)
+          const [c2x, c2y] = screenFromWorld(fromObj.position.x + ctrl.x2, fromObj.position.y + ctrl.y2, width, height)
+          ctx.bezierCurveTo(c1x, c1y, c2x, c2y, bx, by)
+        } else {
+          ctx.lineTo(bx, by)
+        }
+        ctx.stroke()
+        ctx.setLineDash([])
+        const distM = (Math.hypot(targetPt.x - fromObj.position.x, targetPt.y - fromObj.position.y) / 1000).toFixed(2)
+        const tag = hoverObj
+          ? alreadyLinked
+            ? `点击断开 ${fromObj.name} ✕ ${hoverObj.name}`
+            : `${distM} m · 点击${linkCurveMode.value ? '弯道' : ''}连接 ${hoverObj.name}`
+          : `${distM} m`
+        drawFloatingPill(
+          ctx,
+          (ax + bx) / 2,
+          (ay + by) / 2 - 18,
+          tag,
+          alreadyLinked ? '#ef4444' : 'rgba(15, 23, 42, 0.92)',
+          alreadyLinked ? '#ffffff' : '#f8fafc'
+        )
+        ctx.restore()
+      }
+    }
+  }
+
+  // 5. 画区域/画线段预览（拖框矩形 / 拖线段 / 多边形逐点预览）
+  if (drag?.kind === 'draw-rect' && pending.value) {
+    const [x1, y1] = screenFromWorld(drag.start.x, drag.start.y, width, height)
+    const [x2, y2] = screenFromWorld(drag.last.x, drag.last.y, width, height)
+    const isZone = ZONE_GROUPS.includes(pending.value as any)
+    const stroke = isZone ? '#38bdf8' : areaGroupColor(pending.value)
+    const fill = isZone ? 'rgba(56, 189, 248, 0.16)' : areaGroupFill(pending.value, true)
+    ctx.save()
+    ctx.fillStyle = fill
+    ctx.strokeStyle = stroke
+    ctx.lineWidth = 2.4
+    ctx.setLineDash([6, 4])
+    ctx.fillRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1))
+    ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1))
+    ctx.setLineDash([])
+    const wM = (Math.abs(drag.last.x - drag.start.x) / 1000).toFixed(2)
+    const hM = (Math.abs(drag.last.y - drag.start.y) / 1000).toFixed(2)
+    drawFloatingPill(
+      ctx,
+      (x1 + x2) / 2,
+      Math.min(y1, y2) - 18,
+      `${label(pending.value)} ${wM} m × ${hM} m`,
+      'rgba(15, 23, 42, 0.92)',
+      '#f8fafc'
+    )
+    ctx.restore()
+  }
+
+  if (drag?.kind === 'draw-line' && pending.value) {
+    const [x1, y1] = screenFromWorld(drag.start.x, drag.start.y, width, height)
+    const [x2, y2] = screenFromWorld(drag.last.x, drag.last.y, width, height)
+    ctx.save()
+    ctx.strokeStyle = pending.value === 'ForbiddenLine' ? '#ef4444' : '#c084fc'
+    ctx.lineWidth = 3
+    ctx.setLineDash([6, 4])
+    ctx.beginPath()
+    ctx.moveTo(x1, y1)
+    ctx.lineTo(x2, y2)
+    ctx.stroke()
+    ctx.setLineDash([])
+    const lenM = (Math.hypot(drag.last.x - drag.start.x, drag.last.y - drag.start.y) / 1000).toFixed(2)
+    drawFloatingPill(ctx, (x1 + x2) / 2, (y1 + y2) / 2 - 18, `${label(pending.value)} ${lenM} m`, 'rgba(15, 23, 42, 0.92)', '#f8fafc')
+    ctx.restore()
+  }
+
+  if (tool.value === 'area' && areaDrawShape.value === 'polygon' && areaPolyPoints.value.length && pending.value) {
+    const pts = areaPolyPoints.value
+    const stroke = areaGroupColor(pending.value)
+    const fill = areaGroupFill(pending.value, true)
+    const closeTol = (touchUi.value ? 24 : 16) / view.scale
+    const nearStart =
+      pts.length >= 3 &&
+      !!cursorWorld &&
+      Math.hypot(cursorWorld.x - pts[0].x, cursorWorld.y - pts[0].y) <= closeTol
+
+    ctx.save()
+    ctx.fillStyle = fill
+    ctx.strokeStyle = stroke
+    ctx.lineWidth = 2.2
+    ctx.beginPath()
+    pts.forEach((pt, idx) => {
+      const [sx, sy] = screenFromWorld(pt.x, pt.y, width, height)
+      if (idx === 0) ctx.moveTo(sx, sy)
+      else ctx.lineTo(sx, sy)
+    })
+    if (cursorWorld && !nearStart) {
+      const [cx, cy] = screenFromWorld(cursorWorld.x, cursorWorld.y, width, height)
+      ctx.lineTo(cx, cy)
+    }
+    if (pts.length >= 2) ctx.closePath()
+    ctx.fill()
+    ctx.stroke()
+
+    pts.forEach((pt, idx) => {
+      const [sx, sy] = screenFromWorld(pt.x, pt.y, width, height)
+      ctx.fillStyle = idx === 0 && nearStart ? '#22c55e' : '#f59e0b'
+      ctx.strokeStyle = '#ffffff'
+      ctx.lineWidth = 2
+      ctx.beginPath()
+      ctx.arc(sx, sy, idx === 0 && nearStart ? 10 : 6, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
+    })
+    if (nearStart) {
+      const [s0x, s0y] = screenFromWorld(pts[0].x, pts[0].y, width, height)
+      drawFloatingPill(ctx, s0x, s0y - 24, '点击封闭区域', '#22c55e', '#0f172a')
+    }
+    ctx.restore()
+  }
+}
+
 function drawStrokePreview(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -3612,7 +5333,14 @@ function initSession() {
   showVehicleOverlay.value = props.mode === 'vehicle' && !!props.isActiveMap
   diameter.value = Math.max(session.value.resolution, Math.min(2000, 600))
   selectedId.value = ''
+  selectedEdge.value = null
   linkFromUid.value = ''
+  placeChainFromUid.value = ''
+  areaPolyPoints.value = []
+  addPanelOpen.value = false
+  areaPanelOpen.value = false
+  pending.value = ''
+  tool.value = 'pointer'
   sidePanel.value = ''
   tx.value = '0'
   ty.value = '0'
@@ -3997,6 +5725,39 @@ onBeforeUnmount(() => {
   padding: 10px 14px;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.25);
   z-index: 5;
+}
+
+.float-bar.shifted {
+  left: calc((100% - 320px) / 2);
+  max-width: calc(100% - 344px);
+}
+
+.bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bar-close {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--ed-line);
+  background: var(--ed-card);
+  color: var(--ed-text);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.swatch-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  margin-right: 5px;
+  vertical-align: middle;
 }
 
 .brush-bar {
@@ -4508,8 +6269,8 @@ onBeforeUnmount(() => {
 
 .conn-top {
   display: grid;
-  grid-template-columns: 1fr 86px 40px;
-  gap: 6px;
+  grid-template-columns: 1fr 78px 46px 36px;
+  gap: 5px;
 }
 
 .conn-top input {

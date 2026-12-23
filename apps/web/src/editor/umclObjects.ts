@@ -37,6 +37,8 @@ export type Sem = {
   min?: Pt
   max?: Pt
   polygon?: Pt[]
+  vel?: number
+  modified?: boolean
   transformed?: boolean
   allowPassingThrough?: boolean
   liftWarehouse?: boolean
@@ -54,6 +56,17 @@ export const ZONE_GROUPS = [
   'LaserIgnoreZone',
   'StableSector',
   'LocalizationMapExcludeZone'
+] as const
+
+export const EDITABLE_SAFETY_AREA_GROUPS = [
+  'ForbiddenArea',
+  'ForbiddenLine',
+  'AvoidArea',
+  'AvoidFixArea',
+  'VelLimitArea',
+  'LaserShrinkArea',
+  'NoTaskArea',
+  'Door'
 ] as const
 
 export const SAFETY_AREA_GROUPS = [
@@ -89,6 +102,7 @@ export const PLACE_GROUPS = ['PathPoint', 'GoalWithHeading', 'Dock', 'ChargingPo
 const POINT_GROUPS = new Set(['Reflector', 'Pole', 'QrCode', 'Dock', 'ChargingPoint', 'GoalWithHeading', 'PathPoint'])
 const ZONE_SET = new Set<string>(ZONE_GROUPS)
 const SAFETY_AREA_SET = new Set<string>(SAFETY_AREA_GROUPS)
+const EDITABLE_SAFETY_AREA_SET = new Set<string>(EDITABLE_SAFETY_AREA_GROUPS)
 
 export function resolutionMm(mapRes: number): number {
   return mapRes < 1 ? mapRes * 1000 : mapRes
@@ -96,6 +110,22 @@ export function resolutionMm(mapRes: number): number {
 
 export function isSafetyAreaGroup(group: string): boolean {
   return SAFETY_AREA_SET.has(group)
+}
+
+export function isEditableSafetyAreaGroup(group: string): boolean {
+  return EDITABLE_SAFETY_AREA_SET.has(group)
+}
+
+export function isZoneGroup(group: string): boolean {
+  return ZONE_SET.has(group)
+}
+
+export function isLineGroup(group: string): boolean {
+  return group === 'FeatureLine' || group === 'ForbiddenLine'
+}
+
+export function isPolygonCapableGroup(group: string): boolean {
+  return EDITABLE_SAFETY_AREA_SET.has(group) && group !== 'ForbiddenLine'
 }
 
 export function groupLabel(group: string): string {
@@ -266,15 +296,18 @@ function parseEntry(group: string, entry: any): Sem | null {
     }
   }
 
-  // 车端安全/业务区域：解析几何用于可视化叠加，只读保护且无损回写全部字段
+  // 车端安全/业务区域：常用组开放编辑（未修改时仍 100% 原样无损回写），其余硬件 IO 组保持只读保护
   if (SAFETY_AREA_SET.has(group)) {
     const pts = pointList(entry.points)
     const poseCenter = posePoint(entry.pose) || undefined
+    const readonly = !EDITABLE_SAFETY_AREA_SET.has(group)
+    const velNum = Number(entry.vel)
+    const velPart = group === 'VelLimitArea' && Number.isFinite(velNum) ? { vel: velNum } : {}
     if (group === 'ForbiddenLine' && pts.length === 2) {
       return {
         ...base,
         kind: 'safety-area',
-        readonly: true,
+        readonly,
         start: pts[0],
         end: pts[1],
         position: poseCenter,
@@ -295,12 +328,13 @@ function parseEntry(group: string, entry: any): Sem | null {
       return {
         ...base,
         kind: 'safety-area',
-        readonly: true,
+        readonly,
         min: { x: minX, y: minY },
         max: { x: maxX, y: maxY },
-        polygon: pts,
+        ...(pts.length >= 3 ? { polygon: pts } : {}),
         position: poseCenter,
-        yaw: poseYaw(entry.pose)
+        yaw: poseYaw(entry.pose),
+        ...velPart
       }
     }
     if (poseCenter) {
@@ -309,7 +343,8 @@ function parseEntry(group: string, entry: any): Sem | null {
         kind: 'safety-area',
         readonly: true,
         position: poseCenter,
-        yaw: poseYaw(entry.pose)
+        yaw: poseYaw(entry.pose),
+        ...velPart
       }
     }
     return { ...base, kind: 'raw', readonly: true }
@@ -360,39 +395,57 @@ function serializeObject(
     return deepClonePlain(object.source)
   }
 
-  // 车端安全区域：未发生整图变换时 100% 原样返回 source；仅在刚体变换后同步更新所有顶点与 pose
+  // 车端安全区域：未发生编辑或整图变换时 100% 原样返回 source；编辑/变换后保留全部未知字段并同步几何与参数
   if (object.kind === 'safety-area') {
     const result = deepClonePlain(object.source)
-    if (!object.transformed) {
+    if (!object.transformed && !object.modified) {
       return result
+    }
+    if (object.modified) {
+      result.name = object.name
+      if (object.group === 'VelLimitArea' && object.vel !== undefined && Number.isFinite(object.vel)) {
+        result.vel = Math.round(object.vel)
+      }
     }
     if (object.start && object.end) {
       result.points = fmtPoints([object.start.x, object.start.y, object.end.x, object.end.y])
-      if ('pose' in result) {
-        const cx = object.position ? object.position.x : (object.start.x + object.end.x) / 2
-        const cy = object.position ? object.position.y : (object.start.y + object.end.y) / 2
-        result.pose = fmtPose(cx, cy, object.yaw || 0)
+      if (object.modified || 'pose' in result) {
+        const cx = !object.modified && object.position ? object.position.x : (object.start.x + object.end.x) / 2
+        const cy = !object.modified && object.position ? object.position.y : (object.start.y + object.end.y) / 2
+        const lineYaw = object.modified
+          ? (Math.atan2(object.end.y - object.start.y, object.end.x - object.start.x) * 180) / Math.PI
+          : object.yaw || 0
+        result.pose = fmtPose(cx, cy, lineYaw)
       }
-    } else if (object.polygon && object.polygon.length >= 2) {
+    } else if (object.polygon && object.polygon.length >= 3) {
       const flat: number[] = []
+      let sumX = 0
+      let sumY = 0
       for (const pt of object.polygon) {
         flat.push(pt.x, pt.y)
+        sumX += pt.x
+        sumY += pt.y
       }
       result.points = fmtPoints(flat)
-      if ('pose' in result) {
-        const cx = object.position
-          ? object.position.x
-          : object.min && object.max
-            ? (object.min.x + object.max.x) / 2
-            : object.polygon[0].x
-        const cy = object.position
-          ? object.position.y
-          : object.min && object.max
-            ? (object.min.y + object.max.y) / 2
-            : object.polygon[0].y
+      if (object.modified || 'pose' in result) {
+        const cx =
+          !object.modified && object.position
+            ? object.position.x
+            : sumX / object.polygon.length
+        const cy =
+          !object.modified && object.position
+            ? object.position.y
+            : sumY / object.polygon.length
         result.pose = fmtPose(cx, cy, object.yaw || 0)
       }
-    } else if (object.position && 'pose' in result) {
+    } else if (object.min && object.max) {
+      result.points = fmtPoints([object.min.x, object.min.y, object.max.x, object.max.y])
+      if (object.modified || 'pose' in result) {
+        const cx = !object.modified && object.position ? object.position.x : (object.min.x + object.max.x) / 2
+        const cy = !object.modified && object.position ? object.position.y : (object.min.y + object.max.y) / 2
+        result.pose = fmtPose(cx, cy, object.yaw || 0)
+      }
+    } else if (object.position && (object.modified || 'pose' in result)) {
       result.pose = fmtPose(object.position.x, object.position.y, object.yaw || 0)
     }
     return result
