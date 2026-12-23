@@ -18,13 +18,22 @@ test('用例15：快速下发与自定义任务', async ({ page, request }) => {
   await expect(page.getByTestId('hmi-home')).toBeVisible({ timeout: 30_000 })
 
   await page.getByRole('button', { name: '自定义任务' }).click()
-  await page.getByRole('button', { name: '加一步' }).click()
-  await page.getByRole('button', { name: 'p1', exact: true }).click()
-  await page.getByRole('button', { name: '加一步' }).click()
-  await page.locator('.step').nth(1).getByRole('button', { name: 'p2', exact: true }).click()
+  await expect(page.getByTestId('hmi-task-editor')).toBeVisible()
+  await page.locator('.palette').getByRole('button', { name: '前往点位' }).click()
+  await page.locator('.node-panel .el-form-item', { hasText: 'goal_name' }).locator('input').first().fill('p1')
+  await page.locator('.palette').getByRole('button', { name: '前往点位' }).click()
+  await page.locator('.node-panel .el-form-item', { hasText: 'goal_name' }).locator('input').first().fill('p2')
+  await expect(page.locator('.task-node')).toHaveCount(2)
+  await expect(page.locator('.vue-flow__edge')).toHaveCount(1)
   const taskName = `屏上演示${Date.now() % 100000}`
-  await page.getByRole('textbox').fill(taskName)
-  await page.getByRole('button', { name: '保存' }).click()
+  await page.getByPlaceholder('流程名（支持中文）').fill(taskName)
+  await page.locator('.topbar').getByRole('button', { name: '保存', exact: true }).click()
+  await expect(page.locator('.el-message--success', { hasText: '已保存' })).toBeVisible()
+
+  // 返回首页 -> 进入任务清单 -> 执行刚才保存的任务流
+  await page.locator('.back-btn').click()
+  await expect(page.getByTestId('hmi-home')).toBeVisible()
+  await page.getByRole('button', { name: '任务清单' }).click()
   await expect(page.getByRole('heading', { name: taskName })).toBeVisible()
 
   await page.locator('.card', { hasText: taskName }).getByRole('button', { name: '执行' }).click()

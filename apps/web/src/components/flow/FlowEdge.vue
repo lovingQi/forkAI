@@ -4,6 +4,7 @@
     <div
       class="flow-edge-label nodrag nopan"
       :class="{
+        'is-hmi': isHmi,
         'is-fail': isFail,
         'is-loop': isLoopBack,
         'is-drop': isDropTarget,
@@ -48,6 +49,7 @@ import { BaseEdge, EdgeLabelRenderer, getBezierPath, type EdgeProps } from '@vue
 
 const props = defineProps<
   EdgeProps & {
+    themeVariant?: 'web' | 'hmi'
     isLoopBack?: boolean
     dropTarget?: boolean
     disabled?: boolean
@@ -59,6 +61,7 @@ const emit = defineEmits<{
   (e: 'delete', edgeId: string): void
 }>()
 
+const isHmi = computed(() => props.themeVariant === 'hmi')
 const isFail = computed(() => props.data?.on === 'fail')
 const isLoopBack = computed(() => !!props.isLoopBack)
 const isDropTarget = computed(() => !!props.dropTarget)
@@ -107,28 +110,36 @@ const labelY = computed(() => pathInfo.value.labelY)
 const edgeStyle = computed(() => {
   if (isDropTarget.value) {
     return {
-      stroke: '#38f8ff',
+      stroke: isHmi.value ? '#2563eb' : '#38f8ff',
       strokeWidth: 4,
-      filter: 'drop-shadow(0 0 6px rgba(56, 248, 255, 0.85))'
+      filter: isHmi.value
+        ? 'drop-shadow(0 0 6px rgba(37, 99, 235, 0.55))'
+        : 'drop-shadow(0 0 6px rgba(56, 248, 255, 0.85))'
     }
   }
   if (isLoopBack.value) {
     return {
-      stroke: isFail.value ? '#ff7a45' : '#38bdf8',
-      strokeWidth: props.selected ? 3 : 2.2,
+      stroke: isFail.value ? (isHmi.value ? '#ea580c' : '#ff7a45') : (isHmi.value ? '#0284c7' : '#38bdf8'),
+      strokeWidth: props.selected ? 3 : 2.4,
       strokeDasharray: '7 4'
     }
   }
   if (isFail.value) {
     return {
-      stroke: '#ff4d4f',
-      strokeWidth: props.selected ? 3 : 2,
+      stroke: isHmi.value ? '#dc2626' : '#ff4d4f',
+      strokeWidth: props.selected ? 3 : 2.2,
       strokeDasharray: '6 3'
     }
   }
   return {
-    stroke: props.selected ? '#b6ff3b' : '#7ee787',
-    strokeWidth: props.selected ? 3 : 2
+    stroke: isHmi.value
+      ? props.selected
+        ? '#1d4ed8'
+        : '#059669'
+      : props.selected
+        ? '#b6ff3b'
+        : '#7ee787',
+    strokeWidth: props.selected ? 3 : 2.2
   }
 })
 
@@ -224,6 +235,54 @@ function onDelete() {
 }
 .del-btn:hover {
   background: #ff4d4f;
+  color: #fff;
+}
+
+/* 车载屏 HMI 主题与触控放大 */
+.flow-edge-label.is-hmi {
+  background: var(--hmi-surface-2);
+  border: 1.5px solid var(--hmi-ok);
+  padding: 3px 7px;
+  gap: 5px;
+  box-shadow: var(--hmi-shadow);
+}
+.flow-edge-label.is-hmi.is-fail {
+  border-color: var(--hmi-danger);
+}
+.flow-edge-label.is-hmi.is-loop {
+  border-color: var(--hmi-accent);
+  background: var(--hmi-surface-2);
+}
+.flow-edge-label.is-hmi.is-drop {
+  border-color: var(--hmi-accent);
+  background: var(--hmi-accent);
+  padding: 5px 12px;
+}
+.flow-edge-label.is-hmi .drop-pill {
+  color: var(--hmi-accent-text);
+  font-size: 12px;
+}
+.flow-edge-label.is-hmi .branch-btn {
+  color: var(--hmi-ok);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 5px;
+}
+.flow-edge-label.is-hmi.is-fail .branch-btn {
+  color: var(--hmi-danger);
+}
+.flow-edge-label.is-hmi.is-loop .branch-btn {
+  color: var(--hmi-accent);
+}
+.flow-edge-label.is-hmi .del-btn {
+  width: 22px;
+  height: 22px;
+  font-size: 15px;
+  background: var(--hmi-danger-soft);
+  color: var(--hmi-danger);
+}
+.flow-edge-label.is-hmi .del-btn:hover {
+  background: var(--hmi-danger);
   color: #fff;
 }
 </style>

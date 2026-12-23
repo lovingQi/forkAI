@@ -1,5 +1,5 @@
 <template>
-  <div class="node-panel">
+  <div class="node-panel" :class="{ 'is-hmi': isHmi }">
     <template v-if="node">
       <div class="head">
         <div class="head-left">
@@ -75,7 +75,7 @@
         </div>
       </div>
 
-      <el-form label-position="top" size="small" :disabled="disabled">
+      <el-form label-position="top" :size="isHmi ? 'default' : 'small'" :disabled="disabled">
         <el-form-item v-for="[key, spec] in primaryEntries" :key="key">
           <template #label>
             <span class="param-label">
@@ -92,6 +92,7 @@
                 </template>
                 <span class="key-hover">{{ key }}</span>
               </el-tooltip>
+              <span v-if="isHmi && helpOf(key).zh !== key" class="zh-inline">{{ helpOf(key).zh }}</span>
               <span v-if="helpOf(key).unit" class="unit-tag">{{ helpOf(key).unit }}</span>
               <el-tag v-if="spec.safety" type="warning" size="small" class="safety">安全关键</el-tag>
             </span>
@@ -161,6 +162,7 @@
                     </template>
                     <span class="key-hover">{{ key }}</span>
                   </el-tooltip>
+                  <span v-if="isHmi && helpOf(key).zh !== key" class="zh-inline">{{ helpOf(key).zh }}</span>
                   <span v-if="helpOf(key).unit" class="unit-tag">{{ helpOf(key).unit }}</span>
                   <el-tag v-if="spec.safety" type="warning" size="small" class="safety">安全关键</el-tag>
                 </span>
@@ -190,10 +192,10 @@
         </div>
       </el-form>
     </template>
-    <el-empty v-else description="选中节点编辑参数（悬停英文键名看中文说明）" :image-size="56" />
+    <el-empty v-else :description="isHmi ? '点选画布节点编辑参数' : '选中节点编辑参数（悬停英文键名看中文说明）'" :image-size="56" />
 
     <el-dialog v-model="mapPickerOpen" title="在地图上点击选择点位" width="700px" destroy-on-close>
-      <div class="map-dialog-wrap">
+      <div :class="isHmi ? 'map-dialog-hmi' : 'map-dialog-wrap'">
         <HmiMiniMap
           :selected="mapPickerKey ? strValue(mapPickerKey) : ''"
           @select="onMapPicked"
@@ -212,6 +214,7 @@ import HmiMiniMap from '@/hmi/components/HmiMiniMap.vue'
 import { getParamHelp, NODE_TYPE_LABELS, type LimitsRange } from './flowParamMeta'
 
 const props = defineProps<{
+  themeVariant?: 'web' | 'hmi'
   node: any | null
   schemas: Record<string, NodeSchema>
   disabled: boolean
@@ -222,6 +225,8 @@ const props = defineProps<{
   warnings?: string[]
   failure?: FlowFailure | null
 }>()
+
+const isHmi = computed(() => props.themeVariant === 'hmi')
 
 const emit = defineEmits<{
   (e: 'update-params', nodeId: string, params: Record<string, any>): void
@@ -517,5 +522,75 @@ function onMapPicked(pointName: string) {
   --hmi-accent-border: rgba(182, 255, 59, 0.45);
   --hmi-ok: #7ee787;
   --hmi-warn: #f59e0b;
+}
+.zh-inline {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--hmi-text-2);
+}
+
+/* 车载屏 HMI 主题适配 */
+.node-panel.is-hmi {
+  padding: 12px;
+  font-size: 13px;
+  color: var(--hmi-text);
+}
+.node-panel.is-hmi .title {
+  font-size: 16px;
+  color: var(--hmi-text);
+}
+.node-panel.is-hmi .nid {
+  color: var(--hmi-muted);
+}
+.node-panel.is-hmi .warn-box {
+  border-radius: 10px;
+  background: var(--hmi-warn-soft);
+  border: 1px solid var(--hmi-warn);
+  color: var(--hmi-warn);
+  font-size: 12px;
+  padding: 8px 10px;
+}
+.node-panel.is-hmi .fail-box {
+  border-radius: 10px;
+  background: var(--hmi-danger-soft);
+  border: 1px solid var(--hmi-danger);
+  color: var(--hmi-danger);
+  font-size: 12px;
+  padding: 8px 10px;
+}
+.node-panel.is-hmi .fail-title,
+.node-panel.is-hmi .fail-detail,
+.node-panel.is-hmi .fail-advice {
+  color: var(--hmi-danger);
+}
+.node-panel.is-hmi .teach-box {
+  border-radius: 10px;
+  background: var(--hmi-accent-soft);
+  border: 1px solid var(--hmi-accent-border);
+  padding: 9px;
+}
+.node-panel.is-hmi .teach-head {
+  color: var(--hmi-accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+.node-panel.is-hmi .key-hover {
+  border-bottom-color: var(--hmi-accent-border);
+  color: var(--hmi-text);
+}
+.node-panel.is-hmi .unit-tag,
+.node-panel.is-hmi .ask {
+  color: var(--hmi-muted);
+}
+.node-panel.is-hmi .adv-section {
+  border-top-color: var(--hmi-line);
+}
+.node-panel.is-hmi .adv-toggle {
+  border-radius: 8px;
+  background: var(--hmi-surface-1);
+  border: 1px solid var(--hmi-line);
+  color: var(--hmi-text-2);
+  font-size: 12px;
+  padding: 7px 10px;
 }
 </style>

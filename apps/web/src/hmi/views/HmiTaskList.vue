@@ -3,7 +3,7 @@
     <div class="toolbar">
       <div class="summary hmi-num">
         <span class="count-pill">共 {{ flows.length }} 条任务</span>
-        <span class="hint">车载屏创建的任务支持直接编辑；后台任务仅支持执行</span>
+        <span class="hint">车载屏与后台创建的任务流均支持直接编辑与执行</span>
       </div>
       <button type="button" class="hmi-btn primary new-btn" @click="router.push('/hmi/tasks/new')">
         <HmiIcon name="plus" :size="20" />
@@ -12,11 +12,11 @@
     </div>
 
     <div v-if="flows.length" class="list">
-      <article v-for="flow in flows" :key="flow.id" class="card" :class="editable(flow) ? 'is-hmi' : 'is-web'">
+      <article v-for="flow in flows" :key="flow.id" class="card" :class="isHmiSource(flow) ? 'is-hmi' : 'is-web'">
         <div class="card-main">
           <div class="title-row">
             <h2>{{ flow.name }}</h2>
-            <span class="src-badge" :class="editable(flow) ? 'accent' : 'muted'">{{ sourceOf(flow) }}</span>
+            <span class="src-badge" :class="isHmiSource(flow) ? 'accent' : 'muted'">{{ sourceOf(flow) }}</span>
           </div>
           <div class="meta-row hmi-num">
             <span>{{ stepText(flow) }}</span>
@@ -29,7 +29,7 @@
             <HmiIcon name="play" :size="18" />
             <span>执行</span>
           </button>
-          <button class="hmi-btn" type="button" :disabled="!editable(flow)" @click="edit(flow)">
+          <button class="hmi-btn" type="button" @click="edit(flow)">
             <HmiIcon name="edit" :size="18" />
             <span>编辑</span>
           </button>
@@ -68,16 +68,21 @@ const robot = useRobotStore()
 const box = { confirmButtonText: '确定', cancelButtonText: '取消' }
 const flows = ref<FlowSummary[]>([])
 
-function sourceOf(flow: FlowSummary) {
-  return flow.meta?.source === 'hmi' ? '车载屏' : '后台'
+function isHmiSource(flow: FlowSummary) {
+  return flow.meta?.source === 'hmi'
 }
-function editable(flow: FlowSummary) {
-  return flow.meta?.source === 'hmi' && Array.isArray(flow.meta?.steps)
+function sourceOf(flow: FlowSummary) {
+  return isHmiSource(flow) ? '车载屏' : '后台'
 }
 function stepText(flow: FlowSummary) {
-  const steps = Array.isArray(flow.meta?.steps) ? flow.meta.steps.length : flow.nodes
-  const loops = flow.meta?.loops || 1
-  return `${steps} 步 · 循环 ${loops} 次`
+  const base = `${flow.nodes} 个节点`
+  if (flow.meta?.isLoop) {
+    const maxIter = Number(flow.meta?.maxIterations || 0)
+    return maxIter > 0 ? `${base} · 循环 ${maxIter} 轮` : `${base} · 无限循环`
+  }
+  const legacyLoops = Number(flow.meta?.loops || 0)
+  if (legacyLoops > 1) return `${base} · 循环 ${legacyLoops} 次`
+  return base
 }
 function timeText(ts?: number) {
   if (!ts) return ''

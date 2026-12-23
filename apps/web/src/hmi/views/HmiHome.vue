@@ -170,7 +170,7 @@
       <HmiEntryTile
         icon="flow"
         label="自定义任务"
-        subtitle="按点位序列编排多步动作与循环"
+        subtitle="可视化节点连线编排动作与循环"
         :meta="customTaskMeta"
         to="/hmi/tasks/new"
       />
@@ -508,9 +508,9 @@ const taskListMeta = computed(() => {
 })
 
 const customTaskMeta = computed(() => {
-  if (savedFlows.value === null) return '多点位 · 可循环'
+  if (savedFlows.value === null) return '节点编排 · 支持循环'
   const hmiCount = savedFlows.value.filter((f) => f.meta?.source === 'hmi').length
-  return hmiCount > 0 ? `车载自建 ${hmiCount} 条` : '多点位 · 可循环'
+  return hmiCount > 0 ? `车载自建 ${hmiCount} 条` : '节点编排 · 支持循环'
 })
 
 onMounted(async () => {

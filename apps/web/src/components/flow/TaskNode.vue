@@ -1,5 +1,5 @@
 <template>
-  <div class="task-node" :class="[`st-${effectiveStatus}`, { 'is-selected': selected }]">
+  <div class="task-node" :class="[`st-${effectiveStatus}`, { 'is-selected': selected, 'is-hmi': themeVariant === 'hmi' }]">
     <Handle type="target" :position="Position.Left" />
     <div v-if="isEntry" class="entry-pill" title="流程起点">起点</div>
     <el-tooltip
@@ -46,6 +46,7 @@ const props = defineProps<{
   warnings?: string[]
   liveStatus?: string
   failure?: FlowFailure | null
+  themeVariant?: 'web' | 'hmi'
 }>()
 
 const effectiveStatus = computed(() => props.liveStatus || props.data?.status || 'pending')
@@ -246,5 +247,67 @@ const failureTooltip = computed(() => {
   letter-spacing: 0.06em;
   color: #b6ff3b;
   flex-shrink: 0;
+}
+
+/* 车载屏 HMI 主题适配 */
+.task-node.is-hmi {
+  min-width: 192px;
+  max-width: 240px;
+  font-size: 13px;
+}
+.task-node.is-hmi .shell,
+.task-node.is-hmi .inner {
+  clip-path: none;
+  border-radius: 12px;
+}
+.task-node.is-hmi .shell {
+  background: var(--hmi-line-strong);
+  padding: 2px;
+  box-shadow: var(--hmi-shadow);
+}
+.task-node.is-hmi.is-selected .shell {
+  background: var(--hmi-accent);
+  box-shadow: 0 0 0 3px var(--hmi-accent-soft), var(--hmi-shadow);
+}
+.task-node.is-hmi .inner {
+  padding: 10px 12px;
+  background: var(--hmi-surface-2);
+}
+.task-node.is-hmi .icon {
+  font-size: 19px;
+  color: var(--hmi-accent);
+}
+.task-node.is-hmi .label {
+  color: var(--hmi-text);
+}
+.task-node.is-hmi .summary {
+  color: var(--hmi-muted);
+  font-size: 12px;
+}
+.task-node.is-hmi .badge {
+  color: var(--hmi-accent);
+  font-size: 10px;
+  font-weight: 700;
+}
+.task-node.is-hmi.st-pending .shell {
+  background: var(--hmi-line-strong);
+}
+.task-node.is-hmi.st-running .shell {
+  background: var(--hmi-accent);
+  box-shadow: 0 0 0 3px var(--hmi-accent-glow);
+}
+.task-node.is-hmi.st-succeeded .shell {
+  background: var(--hmi-ok);
+}
+.task-node.is-hmi.st-failed .shell {
+  background: var(--hmi-danger);
+}
+.task-node.is-hmi.st-paused .shell {
+  background: var(--hmi-warn);
+}
+.task-node.is-hmi .fail-bar {
+  border-radius: 0 0 10px 10px;
+  background: var(--hmi-danger-soft);
+  color: var(--hmi-danger);
 }
 </style>

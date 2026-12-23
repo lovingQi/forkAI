@@ -97,7 +97,7 @@ test('用例20：任务流插齿伸缩、连线删除、拖拽插入与首尾循
   await expect(page.locator('.topbar .el-tag', { hasText: 'succeeded' })).toBeVisible({ timeout: 30_000 })
 })
 
-test('用例20b：车载屏自定义任务支持插齿伸缩到点动作', async ({ page, request }) => {
+test('用例20b：车载屏自定义任务与后台任务流一致并支持插齿伸缩与编辑互通', async ({ page, request }) => {
   test.setTimeout(60_000)
   await releaseEstopViaKiosk(request)
   await ensureSetupCompleted(request)
@@ -105,22 +105,29 @@ test('用例20b：车载屏自定义任务支持插齿伸缩到点动作', async
   await expect(page.getByTestId('hmi-home')).toBeVisible({ timeout: 20_000 })
 
   await page.getByRole('button', { name: '自定义任务' }).click()
-  await page.getByRole('button', { name: '加一步' }).click()
-  await page.getByRole('button', { name: 'p1', exact: true }).click()
-  await page.getByRole('button', { name: '插齿伸缩' }).click()
-  await page.getByRole('button', { name: /半伸/ }).click()
+  await expect(page.getByTestId('hmi-task-editor')).toBeVisible()
+  await page.locator('.palette').getByRole('button', { name: '前往点位' }).click()
+  await page.locator('.node-panel .el-form-item', { hasText: 'goal_name' }).locator('input').first().fill('p1')
+  await page.locator('.palette').getByRole('button', { name: '插齿伸缩' }).click()
+  await page.locator('.node-panel').getByRole('button', { name: /半伸/ }).click()
+  await expect(page.locator('.task-node')).toHaveCount(2)
+  await expect(page.locator('.vue-flow__edge')).toHaveCount(1)
 
   const taskName = `屏上插齿${Date.now() % 100000}`
-  await page.getByRole('textbox').fill(taskName)
-  await page.getByRole('button', { name: '保存' }).click()
-  // 若超过 confirmThreshold 会弹确认框，兼容处理
-  const confirmBtn = page.locator('.el-message-box').getByRole('button', { name: '确定' })
-  if (await confirmBtn.isVisible({ timeout: 1500 }).catch(() => false)) {
-    await confirmBtn.click()
-  }
-  await expect(page.getByRole('heading', { name: taskName })).toBeVisible({ timeout: 10_000 })
+  await page.getByPlaceholder('流程名（支持中文）').fill(taskName)
+  await page.locator('.topbar').getByRole('button', { name: '保存', exact: true }).click()
+  await expect(page.locator('.el-message--success', { hasText: '已保存' })).toBeVisible()
 
-  // 清理测试任务
+  // 返回首页 -> 任务清单 -> 校验可见且可点编辑重新载入画布 -> 清理测试任务
+  await page.locator('.back-btn').click()
+  await expect(page.getByTestId('hmi-home')).toBeVisible()
+  await page.getByRole('button', { name: '任务清单' }).click()
+  await expect(page.getByRole('heading', { name: taskName })).toBeVisible({ timeout: 10_000 })
+  await page.locator('.card', { hasText: taskName }).getByRole('button', { name: '编辑' }).click()
+  await expect(page.getByTestId('hmi-task-editor')).toBeVisible()
+  await expect(page.locator('.task-node')).toHaveCount(2)
+  await page.locator('.back-btn').click()
+
   await page.locator('.card', { hasText: taskName }).getByRole('button', { name: '删除' }).click()
   await page.locator('.el-message-box').getByRole('button', { name: '确定' }).click()
 })
