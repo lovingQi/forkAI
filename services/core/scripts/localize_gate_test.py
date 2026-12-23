@@ -31,6 +31,12 @@ def main() -> int:
     ok &= check("idle empty", localize_block_reason("idle", ""), None)
     ok &= check("idle default", localize_block_reason("idle", "TEMP_DEFAULT"), None)
     ok &= check("route busy", localize_block_reason("idle", "goto-1"), "route_busy")
+    ok &= check("ActiveMode Stop zero vel", localize_block_reason("idle", "ActiveMode", mode="Stop", vel="0.00,0.00,0.00"), None)
+    ok &= check("ActiveMode Idle list zero vel", localize_block_reason("idle", "ActiveMode", mode="Idle", vel=[0, 0, 0]), None)
+    ok &= check("ActiveMode AutoDrive blocked", localize_block_reason("idle", "ActiveMode", mode="ModeAutoDrive", vel="0.00,0.00,0.00"), "route_busy")
+    ok &= check("ActiveMode Stop moving blocked", localize_block_reason("idle", "ActiveMode", mode="Stop", vel="250.0,0.0,0.0"), "route_busy")
+    ok &= check("ActiveMode Stop rotating blocked", localize_block_reason("idle", "ActiveMode", mode="Stop", vel="0.0,5.0,0.0"), "route_busy")
+    ok &= check("ActiveMode Stop missing vel blocked", localize_block_reason("idle", "ActiveMode", mode="Stop", vel=None), "route_busy")
     ok &= check("route missing", localize_block_reason("idle", None), "route_unknown")
     ok &= check("succeeded flow", localize_block_reason("succeeded", "TEMP_DEFAULT"), None)
     ok &= check(

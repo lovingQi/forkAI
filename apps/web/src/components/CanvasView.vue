@@ -211,7 +211,11 @@ function motionBlock(action: string): string {
   if (!store.routesKnown) return '暂时无法确认车是不是在跑路线'
   const routes = store.currentRoutes?.routes
   const modeLow = String(store.mode || '').trim().toLowerCase()
-  const activeModeIdle = routes === 'ActiveMode' && (modeLow === 'idle' || modeLow === 'stop' || modeLow === 'stopped')
+  const velStill = Math.abs(store.vel[0]) <= 10 && Math.abs(store.vel[1]) <= 1 && Math.abs(store.vel[2]) <= 10
+  const activeModeIdle =
+    routes === 'ActiveMode' &&
+    (modeLow === 'idle' || modeLow === 'stop' || modeLow === 'stopped') &&
+    velStill
   if (routes !== '' && routes !== 'TEMP_DEFAULT' && !activeModeIdle) return `车端正在跑路线，不能${action}`
   return ''
 }

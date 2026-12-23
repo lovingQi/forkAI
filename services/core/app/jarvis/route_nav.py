@@ -7,8 +7,13 @@
 from .localize import localize_block_reason
 
 
-def route_nav_block_reason(flow_status: str, routes: str | None) -> str | None:
-    return localize_block_reason(flow_status, routes)
+def route_nav_block_reason(
+    flow_status: str,
+    routes: str | None,
+    mode: str = "",
+    vel=None,
+) -> str | None:
+    return localize_block_reason(flow_status, routes, mode=mode, vel=vel)
 
 
 def route_nav_payload(body: dict) -> dict | None:

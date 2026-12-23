@@ -209,7 +209,11 @@ const blockReason = computed(() => {
   if (!robot.routesKnown) return '暂时无法确认车端路线状态'
   const routes = robot.currentRoutes?.routes
   const modeLow = String(robot.mode || '').trim().toLowerCase()
-  const activeModeIdle = routes === 'ActiveMode' && (modeLow === 'idle' || modeLow === 'stop' || modeLow === 'stopped')
+  const velStill = Math.abs(robot.vel[0]) <= 10 && Math.abs(robot.vel[1]) <= 1 && Math.abs(robot.vel[2]) <= 10
+  const activeModeIdle =
+    routes === 'ActiveMode' &&
+    (modeLow === 'idle' || modeLow === 'stop' || modeLow === 'stopped') &&
+    velStill
   if (routes !== '' && routes !== 'TEMP_DEFAULT' && !activeModeIdle) return '车端正在执行路线，禁止自动定位'
   if (locSummary.value.blockAutoLocalizeReason) return locSummary.value.blockAutoLocalizeReason
   return ''

@@ -28,6 +28,9 @@ def main() -> int:
     ok &= check("running", route_nav_block_reason("running", ""), "flow_running")
     ok &= check("idle", route_nav_block_reason("idle", "TEMP_DEFAULT"), None)
     ok &= check("busy", route_nav_block_reason("idle", "route_nav"), "route_busy")
+    ok &= check("ActiveMode Stop zero vel", route_nav_block_reason("idle", "ActiveMode", mode="Stop", vel="0.00,0.00,0.00"), None)
+    ok &= check("ActiveMode moving blocked", route_nav_block_reason("idle", "ActiveMode", mode="Stop", vel="120,0,0"), "route_busy")
+    ok &= check("ActiveMode ModeAutoDrive blocked", route_nav_block_reason("idle", "ActiveMode", mode="ModeAutoDrive", vel="0,0,0"), "route_busy")
     ok &= check(
         "pose",
         route_nav_payload({"target": "pose", "poseX": 10.2, "poseY": 20.6, "poseTh": -1.2}),

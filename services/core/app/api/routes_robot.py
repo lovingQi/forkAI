@@ -65,7 +65,9 @@ async def _route_gate(request: Request, block_reason):
     routes = current.get("routes") if isinstance(current, dict) else None
     if not isinstance(routes, str):
         routes = None
-    reason = block_reason("idle", routes)
+    mode = str(state.get("mode") or "") if isinstance(state, dict) else ""
+    vel = state.get("vel") if isinstance(state, dict) else None
+    reason = block_reason("idle", routes, mode=mode, vel=vel)
     if reason:
         return _reject(409, reason)
     return None
