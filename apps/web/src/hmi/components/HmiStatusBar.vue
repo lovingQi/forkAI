@@ -162,7 +162,7 @@ const batteryTone = computed(() => {
 
 const holder = computed(() => {
   if (session.iAmHolder) return '本屏控制'
-  if (session.siteHolderId) return '手机控制'
+  if (session.siteHolderId) return '调试屏控制'
   return '无人控制'
 })
 const holderTone = computed(() => {

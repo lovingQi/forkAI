@@ -82,12 +82,13 @@ test('用例19：手机/PC 端统一车端地图管理、2D/3D 定位模式切�
     await page.getByRole('link', { name: '主页' }).click()
     await expect(page.locator('.status-panel')).toContainText(asset3d, { timeout: 10_000 })
 
-    // 5a-2. 用独立页面验证车载屏首页「当前地图」卡片同样显示 3D 目录名（asset3d）而非 project.json 内部名
+    // 5a-2. 用独立页面验证车载屏首页「当前地图」卡片同样显示 3D 目录名（asset3d），且顶栏显示「调试屏控制」
     const hmiPage = await page.context().newPage()
     try {
       await hmiPage.goto(`/?kiosk=${encodeURIComponent(kioskToken())}`)
       await expect(hmiPage.getByTestId('hmi-home')).toBeVisible({ timeout: 15_000 })
       await expect(hmiPage.getByTestId('hmi-home-map')).toContainText(asset3d, { timeout: 10_000 })
+      await expect(hmiPage.getByTestId('hmi-status-bar')).toContainText('调试屏控制', { timeout: 10_000 })
     } finally {
       await hmiPage.close()
     }
