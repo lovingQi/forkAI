@@ -18,6 +18,7 @@ const GRID_CELL_MM = 1000
 export const DEFAULT_FIRST_QUADRANT_MARGIN_MM = 1000
 
 export type Rigid = { txMm: number; tyMm: number; yawRad: number }
+export type MapBounds = { minX: number; maxX: number; minY: number; maxY: number; center: Pt }
 
 type Command =
   | { kind: 'points'; undo: () => void; redo: () => void }
@@ -240,6 +241,25 @@ export class MapEditorSession {
     }
     this.applyTransform({ txMm, tyMm, yawRad }, after)
     return { ok: true, message: '' }
+  }
+
+  transformAround(txMm: number, tyMm: number, yawDeg: number, pivot: Pt) {
+    if (![txMm, tyMm, yawDeg, pivot.x, pivot.y].every(Number.isFinite)) {
+      return { ok: false, message: '请输入平移或旋转' }
+    }
+    const origin = pivotTransformToOriginRigid(txMm, tyMm, yawDeg, pivot)
+    if (Math.abs(origin.txMm) < 1e-6 && Math.abs(origin.tyMm) < 1e-6 && Math.abs(origin.yawRad) < 1e-9) {
+      return { ok: false, message: '请输入平移或旋转' }
+    }
+    return this.transformBy(origin.txMm, origin.tyMm, yawDeg)
+  }
+
+  getContentBounds(): MapBounds | null {
+    return computeContentBounds(this.points, this.objects)
+  }
+
+  getContentHull(): Pt[] {
+    return computeContentHull(this.points, this.objects)
   }
 
   align(): {
@@ -627,6 +647,170 @@ export function objectCenter(object: Sem): Pt {
 }
 
 export const ALL_ADD_GROUPS = [...PLACE_GROUPS, ...FEATURE_GROUPS, ...ZONE_GROUPS]
+
+export function normalizeAngleDeg(deg: number): number {
+  if (!Number.isFinite(deg)) return 0
+  let normalized = ((deg + 180) % 360 + 360) % 360 - 180
+  if (normalized <= -180 + 1e-9) normalized = 180
+  if (Math.abs(normalized) < 1e-9) normalized = 0
+  return normalized
+}
+
+export function isQuarterAngleDeg(deg: number): boolean {
+  if (!Number.isFinite(deg)) return false
+  const turns = deg / 90
+  return Math.abs(turns - Math.round(turns)) <= 1e-4
+}
+
+export function pivotTransformToOriginRigid(
+  txMm: number,
+  tyMm: number,
+  yawDeg: number,
+  pivot: Pt
+): Rigid {
+  const yawRad = (yawDeg * Math.PI) / 180
+  const cos = Math.cos(yawRad)
+  const sin = Math.sin(yawRad)
+  const rotPx = pivot.x * cos - pivot.y * sin
+  const rotPy = pivot.x * sin + pivot.y * cos
+  return {
+    txMm: pivot.x - rotPx + txMm,
+    tyMm: pivot.y - rotPy + tyMm,
+    yawRad
+  }
+}
+
+export function originRigidToPivotTransform(
+  rigid: Rigid,
+  pivot: Pt
+): { txMm: number; tyMm: number; yawDeg: number } {
+  const cos = Math.cos(rigid.yawRad)
+  const sin = Math.sin(rigid.yawRad)
+  const rotPx = pivot.x * cos - pivot.y * sin
+  const rotPy = pivot.x * sin + pivot.y * cos
+  return {
+    txMm: rigid.txMm - (pivot.x - rotPx),
+    tyMm: rigid.tyMm - (pivot.y - rotPy),
+    yawDeg: normalizeAngleDeg((rigid.yawRad * 180) / Math.PI)
+  }
+}
+
+export function computeLineStraightenDeltaDeg(start: Pt, end: Pt): number {
+  const dx = end.x - start.x
+  const dy = end.y - start.y
+  if (Math.hypot(dx, dy) < 1e-6) return 0
+  const lineAngle = (Math.atan2(dy, dx) * 180) / Math.PI
+  const nearestAxis = Math.round(lineAngle / 90) * 90
+  return normalizeAngleDeg(nearestAxis - lineAngle)
+}
+
+export function applyRigidPoint(point: Pt, rigid: Rigid): Pt {
+  return applyRigid(point, rigid)
+}
+
+export function rotatePoint(point: Pt, yawRad: number): Pt {
+  return rotate(point, yawRad)
+}
+
+export function computeHullBounds(hull: Pt[], rigid?: Rigid): MapBounds | null {
+  if (!hull.length) return null
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  for (let i = 0; i < hull.length; i += 1) {
+    const p = rigid ? applyRigid(hull[i], rigid) : hull[i]
+    if (p.x < minX) minX = p.x
+    if (p.x > maxX) maxX = p.x
+    if (p.y < minY) minY = p.y
+    if (p.y > maxY) maxY = p.y
+  }
+  if (!Number.isFinite(minX)) return null
+  return {
+    minX,
+    maxX,
+    minY,
+    maxY,
+    center: { x: (minX + maxX) / 2, y: (minY + maxY) / 2 }
+  }
+}
+
+function collectObjectVertices(objects: Sem[]): Pt[] {
+  const pts: Pt[] = []
+  for (let i = 0; i < objects.length; i += 1) {
+    const obj = objects[i]
+    if (obj.kind === 'raw') continue
+    if (obj.position) pts.push(obj.position)
+    if (obj.start) pts.push(obj.start)
+    if (obj.end) pts.push(obj.end)
+    if (obj.polygon && obj.polygon.length) {
+      for (let j = 0; j < obj.polygon.length; j += 1) pts.push(obj.polygon[j])
+    } else if (obj.min && obj.max) {
+      pts.push(
+        obj.min,
+        { x: obj.min.x, y: obj.max.y },
+        { x: obj.max.x, y: obj.min.y },
+        obj.max
+      )
+    }
+  }
+  return pts
+}
+
+function computeContentBounds(points: Pt[], objects: Sem[]): MapBounds | null {
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  for (let i = 0; i < points.length; i += 1) {
+    const p = points[i]
+    if (p.x < minX) minX = p.x
+    if (p.x > maxX) maxX = p.x
+    if (p.y < minY) minY = p.y
+    if (p.y > maxY) maxY = p.y
+  }
+  const objPts = collectObjectVertices(objects)
+  for (let i = 0; i < objPts.length; i += 1) {
+    const p = objPts[i]
+    if (p.x < minX) minX = p.x
+    if (p.x > maxX) maxX = p.x
+    if (p.y < minY) minY = p.y
+    if (p.y > maxY) maxY = p.y
+  }
+  if (!Number.isFinite(minX)) return null
+  return {
+    minX,
+    maxX,
+    minY,
+    maxY,
+    center: { x: (minX + maxX) / 2, y: (minY + maxY) / 2 }
+  }
+}
+
+function computeContentHull(points: Pt[], objects: Sem[]): Pt[] {
+  // 按整数 X 分桶取上下极点，把 28 万点压缩到最多几千个边界点再求凸包，耗时仅数毫秒且旋转包围盒 100% 精确
+  const extrema = new Map<number, { minP: Pt; maxP: Pt }>()
+  for (let i = 0; i < points.length; i += 1) {
+    const p = points[i]
+    const kx = Math.round(p.x)
+    const cur = extrema.get(kx)
+    if (!cur) {
+      extrema.set(kx, { minP: p, maxP: p })
+    } else {
+      if (p.y < cur.minP.y) cur.minP = p
+      if (p.y > cur.maxP.y) cur.maxP = p
+    }
+  }
+  const candidates: Pt[] = []
+  for (const { minP, maxP } of extrema.values()) {
+    candidates.push(minP)
+    if (maxP !== minP) candidates.push(maxP)
+  }
+  const objPts = collectObjectVertices(objects)
+  for (let i = 0; i < objPts.length; i += 1) candidates.push(objPts[i])
+  if (candidates.length <= 2) return candidates
+  return convexHull(candidates)
+}
 
 function bucketKey(x: number, y: number): string {
   return `${Math.floor(x / GRID_CELL_MM)}:${Math.floor(y / GRID_CELL_MM)}`

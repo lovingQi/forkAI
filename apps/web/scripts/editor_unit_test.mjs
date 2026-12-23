@@ -31,7 +31,16 @@ await esbuild.build({
   outfile: tmpOut
 })
 
-const { MapEditorSession } = await import(pathToFileURL(tmpOut).href)
+const {
+  MapEditorSession,
+  applyRigidPoint,
+  computeHullBounds,
+  computeLineStraightenDeltaDeg,
+  isQuarterAngleDeg,
+  normalizeAngleDeg,
+  originRigidToPivotTransform,
+  pivotTransformToOriginRigid
+} = await import(pathToFileURL(tmpOut).href)
 fs.rmSync(tmpOut, { force: true })
 
 let passed = 0
@@ -192,6 +201,63 @@ test('6. 撤销栈受 40 步上限约束防止大地图内存膨胀', () => {
   let undoCount = 0
   while (session.undo()) undoCount += 1
   assert.equal(undoCount, 40)
+})
+
+test('7. 绕中心旋转与支点切换等价换算、拉线摆正及凸包范围计算精确', () => {
+  // 绕中心 (1000, 1000) 旋转 +90° 且平移 (0, 0)：中心点本身保持在 (1000, 1000)，点 (2000, 1000) 落到 (1000, 2000)
+  const pivot = { x: 1000, y: 1000 }
+  const originRigid = pivotTransformToOriginRigid(0, 0, 90, pivot)
+  const pCenter = applyRigidPoint(pivot, originRigid)
+  const pRight = applyRigidPoint({ x: 2000, y: 1000 }, originRigid)
+  assert.ok(Math.abs(pCenter.x - 1000) < 1e-6 && Math.abs(pCenter.y - 1000) < 1e-6)
+  assert.ok(Math.abs(pRight.x - 1000) < 1e-6 && Math.abs(pRight.y - 2000) < 1e-6)
+
+  // 切换到原点 (0,0) 再切回 center 必须完全可逆
+  const asOrigin = originRigidToPivotTransform(originRigid, { x: 0, y: 0 })
+  const backToOriginRigid = pivotTransformToOriginRigid(
+    asOrigin.txMm,
+    asOrigin.tyMm,
+    asOrigin.yawDeg,
+    { x: 0, y: 0 }
+  )
+  assert.ok(Math.abs(backToOriginRigid.txMm - originRigid.txMm) < 1e-6)
+  assert.ok(Math.abs(backToOriginRigid.tyMm - originRigid.tyMm) < 1e-6)
+
+  // Session.transformAround + getContentHull 范围一致
+  const rectMap = {
+    Header: 'umcl-map3',
+    MapRes: 50,
+    ObsPoints: [
+      [1000, 1000, 2000],
+      [3000, 1000, 2000]
+    ],
+    Objs: {}
+  }
+  const session = new MapEditorSession(rectMap, { txMm: 0, tyMm: 0, yawRad: 0 })
+  const boundsBefore = session.getContentBounds()
+  assert.deepEqual(boundsBefore.center, { x: 2000, y: 1500 })
+  const hull = session.getContentHull()
+  const previewRigid = pivotTransformToOriginRigid(500, -200, 90, boundsBefore.center)
+  const previewBounds = computeHullBounds(hull, previewRigid)
+  const res = session.transformAround(500, -200, 90, boundsBefore.center)
+  assert.equal(res.ok, true)
+  const boundsAfter = session.getContentBounds()
+  assert.ok(Math.abs(boundsAfter.minX - previewBounds.minX) < 1e-3)
+  assert.ok(Math.abs(boundsAfter.maxX - previewBounds.maxX) < 1e-3)
+  assert.ok(Math.abs(boundsAfter.minY - previewBounds.minY) < 1e-3)
+  assert.ok(Math.abs(boundsAfter.maxY - previewBounds.maxY) < 1e-3)
+
+  // 两点拉平：倾斜 +3° 的墙应算出 -3°；倾斜 88° 的墙应算出 +2° 拉成 90° 垂直
+  const d1 = computeLineStraightenDeltaDeg({ x: 0, y: 0 }, { x: Math.cos((3 * Math.PI) / 180) * 1000, y: Math.sin((3 * Math.PI) / 180) * 1000 })
+  assert.ok(Math.abs(d1 - -3) < 1e-6, `expected -3, got ${d1}`)
+  const d2 = computeLineStraightenDeltaDeg({ x: 0, y: 0 }, { x: Math.cos((88 * Math.PI) / 180) * 1000, y: Math.sin((88 * Math.PI) / 180) * 1000 })
+  assert.ok(Math.abs(d2 - 2) < 1e-6, `expected +2, got ${d2}`)
+
+  // 角度归一化与 90° 倍数判定
+  assert.equal(normalizeAngleDeg(270), -90)
+  assert.equal(normalizeAngleDeg(-180), 180)
+  assert.equal(isQuarterAngleDeg(-90), true)
+  assert.equal(isQuarterAngleDeg(15), false)
 })
 
 // 若本机存在真实 28 万点地图 weiron.json，附加一次只读性能与零丢点回归

@@ -183,11 +183,13 @@
           ref="canvas"
           class="editor-canvas"
           data-testid="editor-canvas"
+          :style="{ cursor: canvasCursor }"
           @pointerdown="onDown"
           @pointermove="onMove"
           @pointerup="onUp"
           @pointercancel="onUp"
           @wheel.prevent="onWheel"
+          @contextmenu.prevent
         ></canvas>
 
         <!-- 悬停/长按提示 -->
@@ -201,7 +203,7 @@
         </div>
 
         <!-- 顶部浮动操作提示条 -->
-        <div v-if="modeHint" class="hint-banner" data-testid="editor-hint">
+        <div v-if="modeHint" class="hint-banner" :class="{ shifted: drawerVisible }" data-testid="editor-hint">
           <span>{{ modeHint }}</span>
           <div v-if="tool === 'link'" class="link-opts">
             <button
@@ -237,6 +239,38 @@
               取消起点
             </button>
           </div>
+          <div v-if="sidePanel === 'transform'" class="link-opts">
+            <button
+              v-if="!straightenMode"
+              type="button"
+              class="chip-btn"
+              :class="{ on: transformCanvasMode === 'move' }"
+              data-testid="transform-mode-move"
+              @click="transformCanvasMode = 'move'; scheduleDraw()"
+            >
+              拖地图
+            </button>
+            <button
+              v-if="!straightenMode"
+              type="button"
+              class="chip-btn"
+              :class="{ on: transformCanvasMode === 'pan' }"
+              data-testid="transform-mode-pan"
+              @click="transformCanvasMode = 'pan'; scheduleDraw()"
+            >
+              拖画布
+            </button>
+            <button
+              type="button"
+              class="chip-btn"
+              :class="{ on: straightenMode }"
+              :disabled="rotationLocked90"
+              :title="rotationLocked90 ? '存在定位区或安全区时仅支持 90° 倍数旋转' : '沿一面墙点两点自动拉平'"
+              @click="toggleStraightenMode"
+            >
+              {{ straightenMode ? '取消拉线' : '拉线摆正' }}
+            </button>
+          </div>
           <button
             v-if="pending"
             type="button"
@@ -248,7 +282,7 @@
         </div>
 
         <!-- 浮动消息条 -->
-        <div v-if="message" class="toast" data-testid="editor-message">
+        <div v-if="message" class="toast" :class="{ shifted: drawerVisible, 'below-hint': !!modeHint }" data-testid="editor-message">
           <span>{{ message }}</span>
           <button type="button" class="toast-close" @click="message = ''">×</button>
         </div>
@@ -413,35 +447,164 @@
         <!-- 整图变换面板 -->
         <form
           v-else-if="sidePanel === 'transform'"
-          class="drawer-body"
+          class="drawer-body transform-drawer"
           data-testid="transform-form"
           @submit.prevent="applyTransform"
         >
           <div class="drawer-head">
             <strong>整图变换</strong>
-            <button type="button" class="icon-close" @click="sidePanel = ''">×</button>
+            <button type="button" class="icon-close" @click="closeTransformPanel()">×</button>
           </div>
-          <p class="drawer-note">平移单位 mm，旋转单位度；存在定位区或安全区时旋转仅限 90° 倍数。</p>
+
+          <!-- 实时范围与象限状态 -->
+          <div v-if="previewBounds" class="bounds-card" data-testid="transform-bounds">
+            <div class="bounds-head">
+              <span class="bounds-title">预览范围</span>
+              <span
+                class="quad-pill"
+                :class="previewInFirstQuadrant ? 'ok' : 'warn'"
+                data-testid="transform-quadrant-state"
+              >
+                {{ previewInFirstQuadrant ? '✓ 第一象限' : '⚠ 含负坐标' }}
+              </span>
+            </div>
+            <div class="bounds-grid">
+              <span>X: {{ formatMeters(previewBounds.minX) }} ~ {{ formatMeters(previewBounds.maxX) }} m</span>
+              <span>Y: {{ formatMeters(previewBounds.minY) }} ~ {{ formatMeters(previewBounds.maxY) }} m</span>
+            </div>
+          </div>
+
+          <p v-if="rotationLocked90" class="drawer-warn" data-testid="transform-zone-lock">
+            存在定位区或安全区，旋转已锁定为 90° 倍数。
+          </p>
+          <p v-if="transformAngleInvalid" class="modal-err" data-testid="transform-angle-err">
+            当前角度非 90° 倍数，请调整为 90° 的整数倍。
+          </p>
+
+          <!-- 旋转支点与原图虚影 -->
+          <div class="pivot-bar">
+            <div class="seg-group" role="group" aria-label="旋转中心">
+              <button
+                type="button"
+                class="seg-btn"
+                data-testid="transform-pivot-center"
+                :class="{ on: transformPivotMode === 'center' }"
+                @click="setTransformPivotMode('center')"
+              >
+                绕图中心
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                data-testid="transform-pivot-origin"
+                :class="{ on: transformPivotMode === 'origin' }"
+                @click="setTransformPivotMode('origin')"
+              >
+                绕原点(0,0)
+              </button>
+            </div>
+            <button
+              type="button"
+              class="mini-btn ghost-toggle"
+              data-testid="transform-ghost-toggle"
+              :class="{ on: showTransformGhost }"
+              @click="showTransformGhost = !showTransformGhost; scheduleDraw()"
+            >
+              原图虚影
+            </button>
+          </div>
+
           <label class="field">
             <span>X 平移 (mm)</span>
             <input data-testid="transform-x" v-model="tx" inputmode="decimal" />
           </label>
+          <div class="step-row">
+            <button type="button" class="step-btn" @click="nudgeTransformAxis('x', -500)">-500</button>
+            <button type="button" class="step-btn" @click="nudgeTransformAxis('x', -50)">-50</button>
+            <button type="button" class="step-btn" @click="nudgeTransformAxis('x', 50)">+50</button>
+            <button type="button" class="step-btn" @click="nudgeTransformAxis('x', 500)">+500</button>
+          </div>
+
           <label class="field">
             <span>Y 平移 (mm)</span>
             <input data-testid="transform-y" v-model="ty" inputmode="decimal" />
           </label>
+          <div class="step-row">
+            <button type="button" class="step-btn" @click="nudgeTransformAxis('y', -500)">-500</button>
+            <button type="button" class="step-btn" @click="nudgeTransformAxis('y', -50)">-50</button>
+            <button type="button" class="step-btn" @click="nudgeTransformAxis('y', 50)">+50</button>
+            <button type="button" class="step-btn" @click="nudgeTransformAxis('y', 500)">+500</button>
+          </div>
+
           <label class="field">
-            <span>旋转角度 (°)</span>
+            <span>旋转角度 (°) · 拖黄色圆环旋转</span>
             <input data-testid="transform-yaw" v-model="yawDeg" inputmode="decimal" />
           </label>
+          <input
+            class="yaw-slider"
+            data-testid="transform-yaw-slider"
+            type="range"
+            min="-180"
+            max="180"
+            :step="rotationLocked90 ? 90 : 0.5"
+            :value="previewYawDeg"
+            @input="onYawSliderInput"
+          />
           <div class="btn-row">
-            <button type="button" class="mini-btn" @click="yawDeg = '90'">+90°</button>
-            <button type="button" class="mini-btn" @click="yawDeg = '-90'">-90°</button>
-            <button type="button" class="mini-btn" @click="yawDeg = '180'">180°</button>
+            <button type="button" class="mini-btn" data-testid="transform-rot-m90" @click="nudgeTransformYaw(-90)">-90°</button>
+            <button type="button" class="mini-btn" data-testid="transform-rot-p90" @click="nudgeTransformYaw(90)">+90°</button>
+            <button type="button" class="mini-btn" data-testid="transform-rot-180" @click="nudgeTransformYaw(180)">180°</button>
           </div>
+          <div v-if="!rotationLocked90" class="step-row six">
+            <button type="button" class="step-btn" @click="nudgeTransformYaw(-5)">-5°</button>
+            <button type="button" class="step-btn" @click="nudgeTransformYaw(-1)">-1°</button>
+            <button type="button" class="step-btn" @click="nudgeTransformYaw(-0.5)">-0.5°</button>
+            <button type="button" class="step-btn" @click="nudgeTransformYaw(0.5)">+0.5°</button>
+            <button type="button" class="step-btn" @click="nudgeTransformYaw(1)">+1°</button>
+            <button type="button" class="step-btn" @click="nudgeTransformYaw(5)">+5°</button>
+          </div>
+
+          <div class="quick-tools">
+            <button
+              type="button"
+              class="mini-btn"
+              data-testid="transform-straighten"
+              :class="{ on: straightenMode }"
+              :disabled="rotationLocked90"
+              :title="rotationLocked90 ? '存在定位区或安全区时仅支持 90° 倍数旋转' : '在画布上沿墙面点两点，自动旋转拉平'"
+              @click="toggleStraightenMode"
+            >
+              拉线摆正
+            </button>
+            <button
+              type="button"
+              class="mini-btn"
+              data-testid="transform-first-quadrant"
+              @click="snapPreviewToFirstQuadrant"
+            >
+              贴齐第一象限
+            </button>
+            <button
+              type="button"
+              class="mini-btn"
+              data-testid="transform-reset"
+              :disabled="!hasTransformPreviewDelta"
+              @click="resetTransformPreview"
+            >
+              重置
+            </button>
+          </div>
+
           <div class="drawer-foot">
-            <button type="submit" class="act-btn primary" data-testid="transform-apply">应用变换</button>
-            <button type="button" class="act-btn ghost" @click="sidePanel = ''">关闭</button>
+            <button
+              type="submit"
+              class="act-btn primary"
+              data-testid="transform-apply"
+              :disabled="!canApplyTransform"
+            >
+              应用变换
+            </button>
+            <button type="button" class="act-btn ghost" @click="closeTransformPanel()">关闭</button>
           </div>
         </form>
 
@@ -660,7 +823,21 @@ import {
   type Pt,
   type Sem
 } from '@/editor/umclObjects'
-import { ALL_ADD_GROUPS, MapEditorSession, objectCenter } from '@/editor/mapEditorSession'
+import {
+  ALL_ADD_GROUPS,
+  DEFAULT_FIRST_QUADRANT_MARGIN_MM,
+  MapEditorSession,
+  applyRigidPoint,
+  computeHullBounds,
+  computeLineStraightenDeltaDeg,
+  isQuarterAngleDeg,
+  normalizeAngleDeg,
+  objectCenter,
+  originRigidToPivotTransform,
+  pivotTransformToOriginRigid,
+  rotatePoint,
+  type Rigid
+} from '@/editor/mapEditorSession'
 
 const props = withDefaults(
   defineProps<{
@@ -723,6 +900,13 @@ const saveState = ref<'saved' | 'unsaved' | 'saving'>('saved')
 const tx = ref('0')
 const ty = ref('0')
 const yawDeg = ref('0')
+const transformPivotMode = ref<'center' | 'origin'>('center')
+const showTransformGhost = ref(true)
+const transformCanvasMode = ref<'move' | 'pan'>('move')
+const straightenMode = ref(false)
+const straightenStart = ref<Pt | null>(null)
+const spacePressed = ref(false)
+const transformHoverPart = ref<'' | 'move' | 'move-x' | 'move-y' | 'rotate'>('')
 
 const markModalOpen = ref(false)
 const markGroup = ref<string>('PathPoint')
@@ -827,6 +1011,16 @@ const saveButtonText = computed(() => {
 })
 
 const modeHint = computed(() => {
+  if (sidePanel.value === 'transform') {
+    if (straightenMode.value) {
+      return straightenStart.value
+        ? '拉线摆正：点击第 2 个点完成对齐（或直接拖拽放开）'
+        : '拉线摆正：沿仓库墙面或通道点选/拖出两点，自动拉成水平或垂直'
+    }
+    return transformCanvasMode.value === 'pan'
+      ? '整图变换（浏览画布）：拖动平移视口'
+      : '整图变换：框内拖动平移 · 拖黄环旋转 · 拖红/绿箭单轴移动'
+  }
   if (pending.value) return `点击画布放置「${label(pending.value)}」`
   if (tool.value === 'link') {
     if (!linkFromUid.value) return '连线模式：点击第 1 个路径点作为起点'
@@ -836,6 +1030,95 @@ const modeHint = computed(() => {
   if (tool.value === 'box') return '框删模式：拖动矩形区域以清除框内障碍点'
   if (tool.value === 'line') return '画墙模式：从起点拖到终点绘制直线障碍墙'
   return ''
+})
+
+function parseInputNum(raw: string): number {
+  const trimmed = String(raw ?? '').trim()
+  if (!trimmed || trimmed === '-' || trimmed === '+' || trimmed === '.' || trimmed === '-.') return 0
+  const n = Number(trimmed)
+  return Number.isFinite(n) ? n : 0
+}
+
+function formatNumInput(value: number, decimals = 0): string {
+  if (!Number.isFinite(value)) return '0'
+  const factor = Math.pow(10, decimals)
+  const rounded = Math.round(value * factor) / factor
+  return Object.is(rounded, -0) || Math.abs(rounded) < 1e-9 ? '0' : String(rounded)
+}
+
+function formatMeters(mm: number): string {
+  const m = mm / 1000
+  const fixed = Math.abs(m) < 0.005 ? 0 : m
+  return fixed.toFixed(1)
+}
+
+const transformBaseBounds = computed(() => {
+  void sessionTick.value
+  return session.value?.getContentBounds() || null
+})
+const transformBaseHull = computed(() => {
+  void sessionTick.value
+  return session.value?.getContentHull() || []
+})
+const rotationLocked90 = computed(() => {
+  void sessionTick.value
+  return !!session.value?.hasZones()
+})
+const previewTx = computed(() => parseInputNum(tx.value))
+const previewTy = computed(() => parseInputNum(ty.value))
+const previewYawDeg = computed(() => parseInputNum(yawDeg.value))
+const currentTransformPivot = computed<Pt>(() => {
+  if (transformPivotMode.value === 'center' && transformBaseBounds.value) {
+    return transformBaseBounds.value.center
+  }
+  return { x: 0, y: 0 }
+})
+const previewOriginRigid = computed<Rigid>(() =>
+  pivotTransformToOriginRigid(
+    previewTx.value,
+    previewTy.value,
+    previewYawDeg.value,
+    currentTransformPivot.value
+  )
+)
+const hasTransformPreviewDelta = computed(
+  () =>
+    Math.abs(previewOriginRigid.value.txMm) >= 1e-4 ||
+    Math.abs(previewOriginRigid.value.tyMm) >= 1e-4 ||
+    Math.abs(previewOriginRigid.value.yawRad) >= 1e-7
+)
+const transformAngleInvalid = computed(
+  () => rotationLocked90.value && !isQuarterAngleDeg(previewYawDeg.value)
+)
+const canApplyTransform = computed(
+  () => hasTransformPreviewDelta.value && !transformAngleInvalid.value
+)
+const previewBounds = computed(() => {
+  if (!transformBaseHull.value.length) return transformBaseBounds.value
+  return computeHullBounds(
+    transformBaseHull.value,
+    sidePanel.value === 'transform' && hasTransformPreviewDelta.value
+      ? previewOriginRigid.value
+      : undefined
+  )
+})
+const previewInFirstQuadrant = computed(() => {
+  const b = previewBounds.value
+  if (!b) return true
+  return b.minX >= -0.5 && b.minY >= -0.5
+})
+const canvasCursor = computed(() => {
+  if (sidePanel.value === 'transform') {
+    if (straightenMode.value) return 'crosshair'
+    if (spacePressed.value || transformCanvasMode.value === 'pan') return 'grab'
+    if (transformHoverPart.value === 'rotate') return 'grab'
+    if (transformHoverPart.value === 'move-x') return 'ew-resize'
+    if (transformHoverPart.value === 'move-y') return 'ns-resize'
+    if (transformHoverPart.value === 'move') return 'move'
+    return 'grab'
+  }
+  if (pending.value || tool.value === 'box' || tool.value === 'line') return 'crosshair'
+  return 'default'
 })
 
 // 动态比例尺计算
@@ -869,7 +1152,20 @@ let pinch: { dist: number; mx: number; my: number } | null = null
 let longTimer = 0
 let downScreen = { x: 0, y: 0 }
 let lastScreen = { x: 0, y: 0 }
-let drag: { kind: string; start: Pt; last: Pt; path: Pt[]; handle?: string; moved?: boolean } | null = null
+let drag: {
+  kind: string
+  start: Pt
+  last: Pt
+  path: Pt[]
+  handle?: string
+  moved?: boolean
+  startTx?: number
+  startTy?: number
+  startYawDeg?: number
+  pivotWorld?: Pt
+  startAngleDeg?: number
+  straightenDragged?: boolean
+} | null = null
 let cursorWorld: Pt | null = null
 let lastPick = ''
 
@@ -883,6 +1179,7 @@ function shortLabel(group: string) {
 }
 
 function chooseTool(id: 'pointer' | 'link' | 'eraser' | 'brush' | 'line' | 'box') {
+  if (sidePanel.value === 'transform') closeTransformPanel(true)
   tool.value = id
   pending.value = ''
   addPanelOpen.value = false
@@ -891,6 +1188,7 @@ function chooseTool(id: 'pointer' | 'link' | 'eraser' | 'brush' | 'line' | 'box'
 }
 
 function toggleAddPanel() {
+  if (sidePanel.value === 'transform') closeTransformPanel(true)
   addPanelOpen.value = !addPanelOpen.value
   if (addPanelOpen.value) {
     tool.value = 'pointer'
@@ -899,6 +1197,7 @@ function toggleAddPanel() {
 }
 
 function pickPendingGroup(group: string) {
+  if (sidePanel.value === 'transform') closeTransformPanel(true)
   pending.value = pending.value === group ? '' : group
   tool.value = 'pointer'
   addPanelOpen.value = false
@@ -906,17 +1205,140 @@ function pickPendingGroup(group: string) {
 }
 
 function toggleSidePanel(panel: 'layers' | 'transform') {
+  if (panel === 'transform') {
+    openTransform()
+    return
+  }
+  if (sidePanel.value === 'transform') closeTransformPanel(true)
   sidePanel.value = sidePanel.value === panel ? '' : panel
+  scheduleDraw()
 }
 
-function openTransform() {
-  sidePanel.value = sidePanel.value === 'transform' ? '' : 'transform'
+function resetTransformPreview() {
   tx.value = '0'
   ty.value = '0'
   yawDeg.value = '0'
+  straightenMode.value = false
+  straightenStart.value = null
+  transformHoverPart.value = ''
+  scheduleDraw()
+}
+
+function closeTransformPanel(silent = false) {
+  const hadDelta = sidePanel.value === 'transform' && hasTransformPreviewDelta.value
+  sidePanel.value = ''
+  tx.value = '0'
+  ty.value = '0'
+  yawDeg.value = '0'
+  straightenMode.value = false
+  straightenStart.value = null
+  transformCanvasMode.value = 'move'
+  transformHoverPart.value = ''
+  if (hadDelta && !silent) {
+    message.value = '已取消未应用的变换预览'
+  }
+  scheduleDraw()
+}
+
+function openTransform() {
+  if (sidePanel.value === 'transform') {
+    closeTransformPanel()
+    return
+  }
+  tool.value = 'pointer'
+  pending.value = ''
+  addPanelOpen.value = false
+  selectedId.value = ''
+  linkFromUid.value = ''
+  sidePanel.value = 'transform'
+  tx.value = '0'
+  ty.value = '0'
+  yawDeg.value = '0'
+  transformCanvasMode.value = 'move'
+  straightenMode.value = false
+  straightenStart.value = null
+  transformHoverPart.value = ''
+  scheduleDraw()
+}
+
+function setTransformPivotMode(mode: 'center' | 'origin') {
+  if (transformPivotMode.value === mode) return
+  const curRigid = previewOriginRigid.value
+  transformPivotMode.value = mode
+  const nextPivot =
+    mode === 'center' && transformBaseBounds.value ? transformBaseBounds.value.center : { x: 0, y: 0 }
+  const converted = originRigidToPivotTransform(curRigid, nextPivot)
+  tx.value = formatNumInput(converted.txMm, 0)
+  ty.value = formatNumInput(converted.tyMm, 0)
+  yawDeg.value = formatNumInput(converted.yawDeg, 2)
+  scheduleDraw()
+}
+
+function nudgeTransformAxis(axis: 'x' | 'y', deltaMm: number) {
+  if (axis === 'x') {
+    tx.value = formatNumInput(previewTx.value + deltaMm, 0)
+  } else {
+    ty.value = formatNumInput(previewTy.value + deltaMm, 0)
+  }
+  scheduleDraw()
+}
+
+function nudgeTransformYaw(deltaDeg: number) {
+  let next = normalizeAngleDeg(previewYawDeg.value + deltaDeg)
+  if (rotationLocked90.value) {
+    next = normalizeAngleDeg(Math.round(next / 90) * 90)
+  }
+  yawDeg.value = formatNumInput(next, 2)
+  scheduleDraw()
+}
+
+function onYawSliderInput(ev: Event) {
+  let val = Number((ev.target as HTMLInputElement).value)
+  if (!Number.isFinite(val)) return
+  if (rotationLocked90.value) {
+    val = normalizeAngleDeg(Math.round(val / 90) * 90)
+  }
+  yawDeg.value = formatNumInput(val, 2)
+  scheduleDraw()
+}
+
+function toggleStraightenMode() {
+  if (rotationLocked90.value) {
+    message.value = '存在定位区或安全区时仅支持 90° 倍数旋转'
+    return
+  }
+  straightenMode.value = !straightenMode.value
+  straightenStart.value = null
+  if (straightenMode.value) {
+    transformCanvasMode.value = 'move'
+  }
+  scheduleDraw()
+}
+
+function snapPreviewToFirstQuadrant() {
+  const hull = transformBaseHull.value
+  if (!hull.length) {
+    message.value = '没有可对齐的地图内容'
+    return
+  }
+  const rotOnlyRigid = pivotTransformToOriginRigid(
+    0,
+    0,
+    previewYawDeg.value,
+    currentTransformPivot.value
+  )
+  const b0 = computeHullBounds(hull, rotOnlyRigid)
+  if (!b0) return
+  const nextTx = Math.round(DEFAULT_FIRST_QUADRANT_MARGIN_MM - b0.minX)
+  const nextTy = Math.round(DEFAULT_FIRST_QUADRANT_MARGIN_MM - b0.minY)
+  tx.value = formatNumInput(nextTx, 0)
+  ty.value = formatNumInput(nextTy, 0)
+  message.value = '已将预览贴齐第一象限（留 1m 边距），点击「应用变换」生效'
+  scheduleDraw()
 }
 
 function collapse() {
+  if (sidePanel.value === 'transform') closeTransformPanel(true)
   toolbarOpen.value = false
   tool.value = 'pointer'
   addPanelOpen.value = false
@@ -1062,6 +1484,118 @@ function hitHandle(world: Pt): string {
   return ''
 }
 
+function distToSeg2DScreen(p: Pt, a: Pt, b: Pt): number {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const len2 = dx * dx + dy * dy
+  if (len2 < 1e-6) return Math.hypot(p.x - a.x, p.y - a.y)
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2))
+  return Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t))
+}
+
+function pointInConvexQuad(p: Pt, quad: [Pt, Pt, Pt, Pt]): boolean {
+  let sign = 0
+  for (let i = 0; i < 4; i += 1) {
+    const a = quad[i]
+    const b = quad[(i + 1) % 4]
+    const c = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+    if (Math.abs(c) < 1e-6) continue
+    const s = c > 0 ? 1 : -1
+    if (sign === 0) sign = s
+    else if (sign !== s) return false
+  }
+  return true
+}
+
+function getTransformGizmoScreen(width: number, height: number) {
+  const b = transformBaseBounds.value
+  if (!b) return null
+  const rigid = previewOriginRigid.value
+  const nw = applyRigidPoint({ x: b.minX, y: b.maxY }, rigid)
+  const ne = applyRigidPoint({ x: b.maxX, y: b.maxY }, rigid)
+  const se = applyRigidPoint({ x: b.maxX, y: b.minY }, rigid)
+  const sw = applyRigidPoint({ x: b.minX, y: b.minY }, rigid)
+  const [nwx, nwy] = screenFromWorld(nw.x, nw.y, width, height)
+  const [nex, ney] = screenFromWorld(ne.x, ne.y, width, height)
+  const [sex, sey] = screenFromWorld(se.x, se.y, width, height)
+  const [swx, swy] = screenFromWorld(sw.x, sw.y, width, height)
+  const quad: [Pt, Pt, Pt, Pt] = [
+    { x: nwx, y: nwy },
+    { x: nex, y: ney },
+    { x: sex, y: sey },
+    { x: swx, y: swy }
+  ]
+  const pivotOrig = currentTransformPivot.value
+  const pivotWorld: Pt = { x: pivotOrig.x + previewTx.value, y: pivotOrig.y + previewTy.value }
+  const [px, py] = screenFromWorld(pivotWorld.x, pivotWorld.y, width, height)
+  const pivot: Pt = { x: px, y: py }
+  const axisLen = touchUi.value ? 52 : 46
+  const xHandle: Pt = { x: px + axisLen, y: py }
+  const yHandle: Pt = { x: px, y: py - axisLen }
+
+  // RViz 风格居中旋转圆环：始终位于支点周围，不会在适配整图后被顶部提示栏遮挡
+  const rotRingR = touchUi.value ? 74 : 66
+  const knobAngle = Math.PI / 4 + rigid.yawRad
+  const rotHandle: Pt = {
+    x: px + Math.cos(knobAngle) * rotRingR,
+    y: py - Math.sin(knobAngle) * rotRingR
+  }
+
+  const boxCenterWorld = applyRigidPoint(b.center, rigid)
+  const [bcx, bcy] = screenFromWorld(boxCenterWorld.x, boxCenterWorld.y, width, height)
+
+  return {
+    quad,
+    rotRingR,
+    rotHandle,
+    pivot,
+    pivotWorld,
+    xHandle,
+    yHandle,
+    boxCenter: { x: bcx, y: bcy }
+  }
+}
+
+function hitTransformGizmo(sx: number, sy: number): '' | 'rotate' | 'move-x' | 'move-y' | 'move' {
+  const el = canvas.value
+  if (!el) return ''
+  const g = getTransformGizmoScreen(el.clientWidth, el.clientHeight)
+  if (!g) return ''
+  const pt: Pt = { x: sx, y: sy }
+  const tol = touchUi.value ? 24 : 16
+  const ringTol = touchUi.value ? 14 : 10
+  if (Math.hypot(pt.x - g.rotHandle.x, pt.y - g.rotHandle.y) <= tol) return 'rotate'
+  const distPivot = Math.hypot(pt.x - g.pivot.x, pt.y - g.pivot.y)
+  if (Math.abs(distPivot - g.rotRingR) <= ringTol) return 'rotate'
+  if (distPivot > 12 && distPivot < g.rotRingR - ringTol) {
+    if (distToSeg2DScreen(pt, g.pivot, g.xHandle) <= (touchUi.value ? 15 : 10)) return 'move-x'
+    if (distToSeg2DScreen(pt, g.pivot, g.yHandle) <= (touchUi.value ? 15 : 10)) return 'move-y'
+  }
+  if (distPivot <= tol) return 'move'
+  if (pointInConvexQuad(pt, g.quad)) return 'move'
+  if (Math.hypot(pt.x - g.boxCenter.x, pt.y - g.boxCenter.y) <= 44) return 'move'
+  return ''
+}
+
+function applyStraightenLine(a: Pt, b: Pt) {
+  const el = canvas.value
+  if (!el) return
+  const [ax, ay] = screenFromWorld(a.x, a.y, el.clientWidth, el.clientHeight)
+  const [bx, by] = screenFromWorld(b.x, b.y, el.clientWidth, el.clientHeight)
+  if (Math.hypot(bx - ax, by - ay) < 12) {
+    message.value = '两点距离过近，请沿墙面拉出更长的参考线'
+    return
+  }
+  const delta = computeLineStraightenDeltaDeg(a, b)
+  const nextYaw = normalizeAngleDeg(previewYawDeg.value + delta)
+  yawDeg.value = formatNumInput(nextYaw, 2)
+  straightenMode.value = false
+  straightenStart.value = null
+  const sign = delta >= 0 ? '+' : ''
+  message.value = `已按参考线调整旋转 ${sign}${delta.toFixed(2)}°（点击「应用变换」生效）`
+  scheduleDraw()
+}
+
 function onDown(ev: PointerEvent) {
   canvas.value?.setPointerCapture?.(ev.pointerId)
   pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY })
@@ -1076,6 +1610,68 @@ function onDown(ev: PointerEvent) {
   downScreen = { x: ev.clientX, y: ev.clientY }
   lastScreen = { x: ev.clientX, y: ev.clientY }
   const pickTol = (touchUi.value ? 22 : 14) / view.scale
+
+  // 整图变换交互模式（独立接管画布，避免误选/误改点位）
+  if (sidePanel.value === 'transform') {
+    const rect = canvas.value!.getBoundingClientRect()
+    const sx = ev.clientX - rect.left
+    const sy = ev.clientY - rect.top
+
+    // 中键 / 右键 / 空格键：强制平移视口
+    if (ev.button === 1 || ev.button === 2 || spacePressed.value) {
+      drag = { kind: 'pan', start: world, last: world, path: [world] }
+      scheduleDraw()
+      return
+    }
+
+    // 两点拉平模式：支持“点一下再点一下”或“按下拖出一条线”
+    if (straightenMode.value) {
+      if (!straightenStart.value) {
+        straightenStart.value = world
+        drag = { kind: 'xform-straighten', start: world, last: world, path: [world], straightenDragged: false }
+      } else {
+        applyStraightenLine(straightenStart.value, world)
+        drag = null
+      }
+      scheduleDraw()
+      return
+    }
+
+    if (transformCanvasMode.value === 'pan') {
+      drag = { kind: 'pan', start: world, last: world, path: [world] }
+      scheduleDraw()
+      return
+    }
+
+    const hit = hitTransformGizmo(sx, sy)
+    if (hit === 'rotate') {
+      const g = getTransformGizmoScreen(rect.width, rect.height)
+      const pw = g?.pivotWorld || { x: currentTransformPivot.value.x + previewTx.value, y: currentTransformPivot.value.y + previewTy.value }
+      const startAngleDeg = (Math.atan2(world.y - pw.y, world.x - pw.x) * 180) / Math.PI
+      drag = {
+        kind: 'xform-rotate',
+        start: world,
+        last: world,
+        path: [world],
+        startYawDeg: previewYawDeg.value,
+        pivotWorld: pw,
+        startAngleDeg
+      }
+    } else if (hit === 'move' || hit === 'move-x' || hit === 'move-y') {
+      drag = {
+        kind: hit === 'move-x' ? 'xform-move-x' : hit === 'move-y' ? 'xform-move-y' : 'xform-move',
+        start: world,
+        last: world,
+        path: [world],
+        startTx: previewTx.value,
+        startTy: previewTy.value
+      }
+    } else {
+      drag = { kind: 'pan', start: world, last: world, path: [world] }
+    }
+    scheduleDraw()
+    return
+  }
 
   // 连线工具：双击两个 PathPoint 直接连接或断开
   if (tool.value === 'link') {
@@ -1205,6 +1801,24 @@ function onMove(ev: PointerEvent) {
   hoverAt.x = ev.clientX - rect.left
   hoverAt.y = ev.clientY - rect.top
 
+  if (sidePanel.value === 'transform' && !drag) {
+    hoverText.value = ''
+    if (!straightenMode.value && transformCanvasMode.value === 'move' && !spacePressed.value) {
+      const nextPart = hitTransformGizmo(ev.clientX - rect.left, ev.clientY - rect.top)
+      if (nextPart !== transformHoverPart.value) {
+        transformHoverPart.value = nextPart
+        scheduleDraw()
+      }
+    } else if (transformHoverPart.value) {
+      transformHoverPart.value = ''
+      scheduleDraw()
+    }
+    if (straightenMode.value && straightenStart.value) {
+      scheduleDraw()
+    }
+    return
+  }
+
   if (tool.value === 'pointer' && !drag) {
     const found = session.value?.pick(world, 14 / view.scale, undefined, visible)
     hoverText.value = found ? `${label(found.group)} ${found.name}` : ''
@@ -1230,6 +1844,53 @@ function onMove(ev: PointerEvent) {
     }
     drag.moved = true
     drag.last = world
+  }
+
+  if (drag.kind === 'xform-straighten') {
+    if (totalDragPx >= 12) drag.straightenDragged = true
+    drag.last = world
+    scheduleDraw()
+    return
+  }
+
+  if (drag.kind === 'xform-move' || drag.kind === 'xform-move-x' || drag.kind === 'xform-move-y') {
+    let dxWorld = (ev.clientX - downScreen.x) / view.scale
+    let dyWorld = -(ev.clientY - downScreen.y) / view.scale
+    if (drag.kind === 'xform-move-x') {
+      dyWorld = 0
+    } else if (drag.kind === 'xform-move-y') {
+      dxWorld = 0
+    } else if (ev.shiftKey) {
+      if (Math.abs(dxWorld) >= Math.abs(dyWorld)) dyWorld = 0
+      else dxWorld = 0
+    }
+    tx.value = formatNumInput((drag.startTx || 0) + dxWorld, 0)
+    ty.value = formatNumInput((drag.startTy || 0) + dyWorld, 0)
+    drag.last = world
+    scheduleDraw()
+    return
+  }
+
+  if (drag.kind === 'xform-rotate' && drag.pivotWorld) {
+    const curAngle =
+      (Math.atan2(world.y - drag.pivotWorld.y, world.x - drag.pivotWorld.x) * 180) / Math.PI
+    const rawDelta = normalizeAngleDeg(curAngle - (drag.startAngleDeg || 0))
+    let nextYaw = normalizeAngleDeg((drag.startYawDeg || 0) + rawDelta)
+    if (rotationLocked90.value) {
+      nextYaw = normalizeAngleDeg(Math.round(nextYaw / 90) * 90)
+    } else if (ev.shiftKey) {
+      nextYaw = normalizeAngleDeg(Math.round(nextYaw / 15) * 15)
+    } else {
+      const snap90 = Math.round(nextYaw / 90) * 90
+      if (Math.abs(nextYaw - snap90) <= 2.5) {
+        nextYaw = normalizeAngleDeg(snap90)
+      }
+      nextYaw = Math.round(nextYaw * 10) / 10
+    }
+    yawDeg.value = formatNumInput(nextYaw, 1)
+    drag.last = world
+    scheduleDraw()
+    return
   }
 
   if (drag.kind === 'pan' || drag.kind === 'pointer') {
@@ -1270,6 +1931,23 @@ function onUp(ev: PointerEvent) {
   const current = drag
   drag = null
 
+  if (current.kind === 'xform-straighten') {
+    if (current.straightenDragged && straightenStart.value) {
+      applyStraightenLine(straightenStart.value, current.last)
+    }
+    scheduleDraw()
+    return
+  }
+  if (
+    current.kind === 'xform-move' ||
+    current.kind === 'xform-move-x' ||
+    current.kind === 'xform-move-y' ||
+    current.kind === 'xform-rotate'
+  ) {
+    scheduleDraw()
+    return
+  }
+
   if (current.kind === 'box') {
     if (session.value.deleteInRect(current.start, current.last)) bumpTick()
   } else if (current.kind === 'eraser') {
@@ -1296,6 +1974,57 @@ function onWheel(ev: WheelEvent) {
 
 function onKey(ev: KeyboardEvent) {
   if ((ev.target as HTMLElement)?.tagName === 'INPUT') return
+  if (ev.code === 'Space' && sidePanel.value === 'transform') {
+    ev.preventDefault()
+    spacePressed.value = true
+    return
+  }
+  if (sidePanel.value === 'transform') {
+    if (ev.key === 'Escape') {
+      ev.preventDefault()
+      if (straightenMode.value) {
+        straightenMode.value = false
+        straightenStart.value = null
+        scheduleDraw()
+      } else {
+        closeTransformPanel()
+      }
+      return
+    }
+    if (ev.key === 'Enter' && canApplyTransform.value) {
+      ev.preventDefault()
+      applyTransform()
+      return
+    }
+    const step = ev.shiftKey ? 500 : 50
+    if (ev.key === 'ArrowLeft') {
+      ev.preventDefault()
+      nudgeTransformAxis('x', -step)
+      return
+    }
+    if (ev.key === 'ArrowRight') {
+      ev.preventDefault()
+      nudgeTransformAxis('x', step)
+      return
+    }
+    if (ev.key === 'ArrowUp') {
+      ev.preventDefault()
+      nudgeTransformAxis('y', step)
+      return
+    }
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault()
+      nudgeTransformAxis('y', -step)
+      return
+    }
+    if (ev.key === '[' || ev.key === ']') {
+      ev.preventDefault()
+      const dir = ev.key === '[' ? 1 : -1
+      const degStep = rotationLocked90.value ? 90 : ev.shiftKey ? 5 : 0.5
+      nudgeTransformYaw(dir * degStep)
+      return
+    }
+  }
   if (ev.key === 'Delete' || ev.key === 'Backspace') removeSelected()
   if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
     ev.preventDefault()
@@ -1304,6 +2033,12 @@ function onKey(ev: KeyboardEvent) {
   if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
     ev.preventDefault()
     void save(false)
+  }
+}
+
+function onWindowKeyUp(ev: KeyboardEvent) {
+  if (ev.code === 'Space') {
+    spacePressed.value = false
   }
 }
 
@@ -1468,21 +2203,64 @@ function removeSelected() {
   scheduleDraw()
 }
 
+function isMapMostlyInView(): boolean {
+  const el = canvas.value
+  const b = session.value?.getContentBounds()
+  if (!el || !b) return true
+  const halfW = (el.clientWidth || 800) / 2 / view.scale
+  const halfH = (el.clientHeight || 600) / 2 / view.scale
+  const vMinX = view.cx - halfW
+  const vMaxX = view.cx + halfW
+  const vMinY = view.cy - halfH
+  const vMaxY = view.cy + halfH
+  const ix = Math.max(0, Math.min(b.maxX, vMaxX) - Math.max(b.minX, vMinX))
+  const iy = Math.max(0, Math.min(b.maxY, vMaxY) - Math.max(b.minY, vMinY))
+  if (ix <= 0 || iy <= 0) return false
+  const mapW = Math.max(1, b.maxX - b.minX)
+  const mapH = Math.max(1, b.maxY - b.minY)
+  const viewW = Math.max(1, vMaxX - vMinX)
+  const viewH = Math.max(1, vMaxY - vMinY)
+  const coverMap = (ix / mapW) * (iy / mapH)
+  const coverView = (ix / viewW) * (iy / viewH)
+  return coverMap >= 0.2 || coverView >= 0.2
+}
+
 function applyTransform() {
   if (!session.value) return
-  const res = session.value.transformBy(Number(tx.value), Number(ty.value), Number(yawDeg.value))
+  if (transformAngleInvalid.value) {
+    message.value = '有功能区或安全区时整图旋转只能是 90° 的整数倍'
+    return
+  }
+  const res = session.value.transformAround(
+    previewTx.value,
+    previewTy.value,
+    previewYawDeg.value,
+    currentTransformPivot.value
+  )
   if (!res.ok) {
     message.value = res.message
     return
   }
   message.value = ''
   sidePanel.value = ''
+  tx.value = '0'
+  ty.value = '0'
+  yawDeg.value = '0'
+  straightenMode.value = false
+  straightenStart.value = null
+  transformCanvasMode.value = 'move'
+  transformHoverPart.value = ''
   bumpTick()
-  fit()
+  if (isMapMostlyInView()) {
+    scheduleDraw()
+  } else {
+    fit()
+  }
 }
 
 function onAlign() {
   if (!session.value) return
+  if (sidePanel.value === 'transform') closeTransformPanel(true)
   const res = session.value.align()
   if (!res.ok) {
     message.value = res.message
@@ -1512,6 +2290,7 @@ function onAlign() {
 
 function openMarkVehicleModal() {
   if (!session.value || !canUseVehiclePose.value) return
+  if (sidePanel.value === 'transform') closeTransformPanel(true)
   markGroup.value = 'PathPoint'
   markName.value = session.value.generateUniqueName('PathPoint')
   markModalOpen.value = true
@@ -1844,31 +2623,68 @@ function draw() {
   ctx.fillStyle = light ? '#f3f6fb' : '#0b1220'
   ctx.fillRect(0, 0, width, height)
 
-  // 1. 参考网格与坐标原点轴
+  const previewActive = sidePanel.value === 'transform' && hasTransformPreviewDelta.value
+  const activeRigid = previewActive ? previewOriginRigid.value : null
+  const activeYawOffset = previewActive ? previewYawDeg.value : 0
+
+  // 1. 参考网格与坐标原点轴（保持静止，作为变换参照）
   if (showGrid.value) {
     drawGrid(ctx, width, height, light)
   }
 
-  // 2. 离屏障碍点云整图 blit
+  // 2. 离屏障碍点云整图 blit（变换模式下叠加原位置虚影 + 实时矩阵预览）
   ensureObsCache()
   if (obsCanvas && obsMeta) {
-    const [sx, sy] = screenFromWorld(obsMeta.minX, obsMeta.maxY, width, height)
     const drawW = (obsMeta.w / obsMeta.scale) * view.scale
     const drawH = (obsMeta.h / obsMeta.scale) * view.scale
-    ctx.imageSmoothingEnabled = view.scale < 0.08
-    ctx.drawImage(obsCanvas, sx, sy, drawW, drawH)
-    ctx.imageSmoothingEnabled = true
+    if (previewActive && showTransformGhost.value) {
+      const [gx, gy] = screenFromWorld(obsMeta.minX, obsMeta.maxY, width, height)
+      ctx.save()
+      ctx.globalAlpha = light ? 0.24 : 0.22
+      ctx.imageSmoothingEnabled = view.scale < 0.08
+      ctx.drawImage(obsCanvas, gx, gy, drawW, drawH)
+      ctx.restore()
+      const origBounds = transformBaseBounds.value
+      if (origBounds) {
+        const [bx1, by1] = screenFromWorld(origBounds.minX, origBounds.maxY, width, height)
+        const [bx2, by2] = screenFromWorld(origBounds.maxX, origBounds.minY, width, height)
+        ctx.save()
+        ctx.strokeStyle = light ? 'rgba(100, 116, 139, 0.45)' : 'rgba(148, 163, 184, 0.35)'
+        ctx.lineWidth = 1.2
+        ctx.setLineDash([5, 5])
+        ctx.strokeRect(bx1, by1, bx2 - bx1, by2 - by1)
+        ctx.restore()
+      }
+    }
+
+    if (activeRigid) {
+      const tl = applyRigidPoint({ x: obsMeta.minX, y: obsMeta.maxY }, activeRigid)
+      const [sx, sy] = screenFromWorld(tl.x, tl.y, width, height)
+      ctx.save()
+      ctx.translate(sx, sy)
+      ctx.rotate(-activeRigid.yawRad)
+      ctx.imageSmoothingEnabled = view.scale < 0.08
+      ctx.drawImage(obsCanvas, 0, 0, drawW, drawH)
+      ctx.restore()
+      ctx.imageSmoothingEnabled = true
+    } else {
+      const [sx, sy] = screenFromWorld(obsMeta.minX, obsMeta.maxY, width, height)
+      ctx.imageSmoothingEnabled = view.scale < 0.08
+      ctx.drawImage(obsCanvas, sx, sy, drawW, drawH)
+      ctx.imageSmoothingEnabled = true
+    }
   }
 
   // 3. 车端安全区（只读叠加）与定位功能区
   for (const obj of current.objects) {
     if (!visible(obj)) continue
-    if (obj.kind === 'safety-area') drawSafetyArea(ctx, obj, width, height, light)
-    else if (obj.kind === 'zone') drawZone(ctx, obj, width, height, obj.uid === selectedId.value, light)
+    if (obj.kind === 'safety-area') drawSafetyArea(ctx, obj, width, height, light, activeRigid)
+    else if (obj.kind === 'zone')
+      drawZone(ctx, obj, width, height, obj.uid === selectedId.value, light, activeRigid)
   }
 
   // 4. PathPoint 路网连线（支持直线与贝塞尔曲线 + 方向箭头）
-  drawPathEdges(ctx, current.objects, width, height, light)
+  drawPathEdges(ctx, current.objects, width, height, light, activeRigid)
 
   // 5. 点位与特征线对象（充电桩/停靠点后置绘制，避免被同坐标路径点遮挡）
   const visiblePathPts = current.objects.filter(
@@ -1890,7 +2706,9 @@ function draw() {
       obj.uid === selectedId.value,
       obj.uid === linkFromUid.value,
       light,
-      false
+      false,
+      activeRigid,
+      activeYawOffset
     )
   }
   for (const obj of deferredCharges) {
@@ -1908,12 +2726,14 @@ function draw() {
       obj.uid === selectedId.value,
       obj.uid === linkFromUid.value,
       light,
-      labelBelow
+      labelBelow,
+      activeRigid,
+      activeYawOffset
     )
   }
 
   // 6. 选中对象的可视化朝向旋转手柄
-  if (selected.value && !selected.value.readonly) {
+  if (selected.value && !selected.value.readonly && sidePanel.value !== 'transform') {
     const yh = yawHandleWorld(selected.value)
     if (yh && selected.value.position) {
       const [ox, oy] = screenFromWorld(selected.value.position.x, selected.value.position.y, width, height)
@@ -1936,15 +2756,32 @@ function draw() {
     }
   }
 
-  // 7. 实时车体位姿与激光叠加（仅编辑当前生效地图且车端在线时叠加，防跨坐标系误导）
+  // 7. 实时车体位姿与激光叠加（保持静止，便于将地图对齐到真实激光扫描）
   if (showVehicleOverlay.value && canUseVehiclePose.value) {
     drawVehicleOverlay(ctx, width, height)
   }
 
-  // 8. 实时笔刷 / 橡皮 / 画墙 / 框删预览
+  // 8. 整图变换交互框 / 旋转手柄 / 两点拉平参考线
+  if (sidePanel.value === 'transform') {
+    drawTransformGizmo(ctx, width, height, light)
+  }
+
+  // 9. 实时笔刷 / 橡皮 / 画墙 / 框删预览
   drawStrokePreview(ctx, width, height, light)
 
   ctx.restore()
+}
+
+function mapScreenPoint(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  rigid: Rigid | null
+): [number, number] {
+  if (!rigid) return screenFromWorld(x, y, width, height)
+  const p = applyRigidPoint({ x, y }, rigid)
+  return screenFromWorld(p.x, p.y, width, height)
 }
 
 function drawGrid(ctx: CanvasRenderingContext2D, width: number, height: number, light: boolean) {
@@ -2060,7 +2897,8 @@ function drawSafetyArea(
   obj: Sem,
   width: number,
   height: number,
-  light: boolean
+  light: boolean,
+  rigid: Rigid | null = null
 ) {
   const isDanger = obj.group === 'ForbiddenArea' || obj.group === 'ForbiddenLine'
   const isSpeed = obj.group === 'VelLimitArea'
@@ -2078,45 +2916,65 @@ function drawSafetyArea(
   ctx.setLineDash([6, 4])
 
   if (obj.start && obj.end) {
-    const [x1, y1] = screenFromWorld(obj.start.x, obj.start.y, width, height)
-    const [x2, y2] = screenFromWorld(obj.end.x, obj.end.y, width, height)
+    const [x1, y1] = mapScreenPoint(obj.start.x, obj.start.y, width, height, rigid)
+    const [x2, y2] = mapScreenPoint(obj.end.x, obj.end.y, width, height, rigid)
     ctx.beginPath()
     ctx.moveTo(x1, y1)
     ctx.lineTo(x2, y2)
     ctx.stroke()
   } else if (obj.polygon && obj.polygon.length >= 3) {
+    let minSx = Infinity
+    let maxSx = -Infinity
+    let minSy = Infinity
+    let maxSy = -Infinity
     ctx.beginPath()
     obj.polygon.forEach((pt, idx) => {
-      const [px, py] = screenFromWorld(pt.x, pt.y, width, height)
+      const [px, py] = mapScreenPoint(pt.x, pt.y, width, height, rigid)
+      if (px < minSx) minSx = px
+      if (px > maxSx) maxSx = px
+      if (py < minSy) minSy = py
+      if (py > maxSy) maxSy = py
       if (idx === 0) ctx.moveTo(px, py)
       else ctx.lineTo(px, py)
     })
     ctx.closePath()
     ctx.fill()
     ctx.stroke()
-    if (obj.min && obj.max) {
-      const [x1, y1] = screenFromWorld(obj.min.x, obj.max.y, width, height)
-      const [x2, y2] = screenFromWorld(obj.max.x, obj.min.y, width, height)
-      if (x2 - x1 > 48 && y2 - y1 > 22) {
-        ctx.setLineDash([])
-        ctx.font = '600 11px sans-serif'
-        ctx.fillStyle = light ? '#9a3412' : '#fdba74'
-        ctx.fillText(obj.name || groupLabel(obj.group), x1 + 6, y1 + 14)
-      }
-    }
-  } else if (obj.min && obj.max) {
-    const [x1, y1] = screenFromWorld(obj.min.x, obj.max.y, width, height)
-    const [x2, y2] = screenFromWorld(obj.max.x, obj.min.y, width, height)
-    ctx.fillRect(x1, y1, x2 - x1, y2 - y1)
-    ctx.strokeRect(x1, y1, x2 - x1, y2 - y1)
-    if (x2 - x1 > 48 && y2 - y1 > 22) {
+    if (maxSx - minSx > 48 && maxSy - minSy > 22) {
       ctx.setLineDash([])
       ctx.font = '600 11px sans-serif'
       ctx.fillStyle = light ? '#9a3412' : '#fdba74'
-      ctx.fillText(obj.name || groupLabel(obj.group), x1 + 6, y1 + 14)
+      ctx.fillText(obj.name || groupLabel(obj.group), minSx + 6, minSy + 14)
+    }
+  } else if (obj.min && obj.max) {
+    const corners: [number, number][] = [
+      mapScreenPoint(obj.min.x, obj.max.y, width, height, rigid),
+      mapScreenPoint(obj.max.x, obj.max.y, width, height, rigid),
+      mapScreenPoint(obj.max.x, obj.min.y, width, height, rigid),
+      mapScreenPoint(obj.min.x, obj.min.y, width, height, rigid)
+    ]
+    ctx.beginPath()
+    corners.forEach(([px, py], idx) => {
+      if (idx === 0) ctx.moveTo(px, py)
+      else ctx.lineTo(px, py)
+    })
+    ctx.closePath()
+    ctx.fill()
+    ctx.stroke()
+    const xs = corners.map((c) => c[0])
+    const ys = corners.map((c) => c[1])
+    const minSx = Math.min(...xs)
+    const maxSx = Math.max(...xs)
+    const minSy = Math.min(...ys)
+    const maxSy = Math.max(...ys)
+    if (maxSx - minSx > 48 && maxSy - minSy > 22) {
+      ctx.setLineDash([])
+      ctx.font = '600 11px sans-serif'
+      ctx.fillStyle = light ? '#9a3412' : '#fdba74'
+      ctx.fillText(obj.name || groupLabel(obj.group), minSx + 6, minSy + 14)
     }
   } else if (obj.position) {
-    const [px, py] = screenFromWorld(obj.position.x, obj.position.y, width, height)
+    const [px, py] = mapScreenPoint(obj.position.x, obj.position.y, width, height, rigid)
     ctx.setLineDash([])
     ctx.beginPath()
     ctx.arc(px, py, 7, 0, Math.PI * 2)
@@ -2135,30 +2993,41 @@ function drawZone(
   width: number,
   height: number,
   isSelected: boolean,
-  light: boolean
+  light: boolean,
+  rigid: Rigid | null = null
 ) {
   if (!obj.min || !obj.max) return
-  const [x1, y1] = screenFromWorld(obj.min.x, obj.max.y, width, height)
-  const [x2, y2] = screenFromWorld(obj.max.x, obj.min.y, width, height)
+  const corners: [number, number][] = [
+    mapScreenPoint(obj.min.x, obj.max.y, width, height, rigid),
+    mapScreenPoint(obj.max.x, obj.max.y, width, height, rigid),
+    mapScreenPoint(obj.max.x, obj.min.y, width, height, rigid),
+    mapScreenPoint(obj.min.x, obj.min.y, width, height, rigid)
+  ]
   ctx.save()
   ctx.strokeStyle = isSelected ? '#f59e0b' : '#38bdf8'
   ctx.fillStyle = isSelected ? 'rgba(245, 158, 11, 0.16)' : 'rgba(56, 189, 248, 0.10)'
   ctx.lineWidth = isSelected ? 2.4 : 1.5
-  ctx.fillRect(x1, y1, x2 - x1, y2 - y1)
-  ctx.strokeRect(x1, y1, x2 - x1, y2 - y1)
-  if (x2 - x1 > 40) {
+  ctx.beginPath()
+  corners.forEach(([cx, cy], idx) => {
+    if (idx === 0) ctx.moveTo(cx, cy)
+    else ctx.lineTo(cx, cy)
+  })
+  ctx.closePath()
+  ctx.fill()
+  ctx.stroke()
+  const xs = corners.map((c) => c[0])
+  const ys = corners.map((c) => c[1])
+  const minSx = Math.min(...xs)
+  const maxSx = Math.max(...xs)
+  const minSy = Math.min(...ys)
+  if (maxSx - minSx > 40) {
     ctx.font = '600 11px sans-serif'
     ctx.fillStyle = light ? '#0369a1' : '#7dd3fc'
-    ctx.fillText(obj.name || groupLabel(obj.group), x1 + 6, y1 + 14)
+    ctx.fillText(obj.name || groupLabel(obj.group), minSx + 6, minSy + 14)
   }
-  if (isSelected) {
+  if (isSelected && !rigid) {
     ctx.fillStyle = '#f59e0b'
-    for (const [cx, cy] of [
-      [x1, y1],
-      [x2, y1],
-      [x1, y2],
-      [x2, y2]
-    ]) {
+    for (const [cx, cy] of corners) {
       ctx.fillRect(cx - 5, cy - 5, 10, 10)
     }
   }
@@ -2170,7 +3039,8 @@ function drawPathEdges(
   objects: Sem[],
   width: number,
   height: number,
-  light: boolean
+  light: boolean,
+  rigid: Rigid | null = null
 ) {
   const byName = new Map<string, Sem>()
   for (const obj of objects) {
@@ -2184,12 +3054,13 @@ function drawPathEdges(
   ctx.lineWidth = 2
   for (const obj of byName.values()) {
     const a = obj.position!
-    const [ax, ay] = screenFromWorld(a.x, a.y, width, height)
+    const aWorld = rigid ? applyRigidPoint(a, rigid) : a
+    const [ax, ay] = screenFromWorld(aWorld.x, aWorld.y, width, height)
     for (const conn of obj.connections || []) {
       const target = byName.get(conn.name)
       if (!target?.position) continue
       const b = target.position
-      const [bx, by] = screenFromWorld(b.x, b.y, width, height)
+      const [bx, by] = mapScreenPoint(b.x, b.y, width, height, rigid)
       const isBack = (conn.posture || '').endsWith(':B')
       ctx.strokeStyle = isBack
         ? light
@@ -2213,18 +3084,12 @@ function drawPathEdges(
       let c2x = bx
       let c2y = by
       if (isBezier) {
-        ;[c1x, c1y] = screenFromWorld(
-          a.x + (Number(conn.x1) || 0),
-          a.y + (Number(conn.y1) || 0),
-          width,
-          height
-        )
-        ;[c2x, c2y] = screenFromWorld(
-          a.x + (Number(conn.x2) || 0),
-          a.y + (Number(conn.y2) || 0),
-          width,
-          height
-        )
+        const raw1 = { x: Number(conn.x1) || 0, y: Number(conn.y1) || 0 }
+        const raw2 = { x: Number(conn.x2) || 0, y: Number(conn.y2) || 0 }
+        const rot1 = rigid ? rotatePoint(raw1, rigid.yawRad) : raw1
+        const rot2 = rigid ? rotatePoint(raw2, rigid.yawRad) : raw2
+        ;[c1x, c1y] = screenFromWorld(aWorld.x + rot1.x, aWorld.y + rot1.y, width, height)
+        ;[c2x, c2y] = screenFromWorld(aWorld.x + rot2.x, aWorld.y + rot2.y, width, height)
         ctx.bezierCurveTo(c1x, c1y, c2x, c2y, bx, by)
       } else {
         ctx.lineTo(bx, by)
@@ -2260,20 +3125,22 @@ function drawSemanticObject(
   isSelected: boolean,
   isLinkOrigin: boolean,
   light: boolean,
-  labelBelow = false
+  labelBelow = false,
+  rigid: Rigid | null = null,
+  yawOffsetDeg = 0
 ) {
   ctx.save()
 
   if (obj.kind === 'feature-line' && obj.start && obj.end) {
-    const [x1, y1] = screenFromWorld(obj.start.x, obj.start.y, width, height)
-    const [x2, y2] = screenFromWorld(obj.end.x, obj.end.y, width, height)
+    const [x1, y1] = mapScreenPoint(obj.start.x, obj.start.y, width, height, rigid)
+    const [x2, y2] = mapScreenPoint(obj.end.x, obj.end.y, width, height, rigid)
     ctx.strokeStyle = isSelected ? '#f59e0b' : '#c084fc'
     ctx.lineWidth = isSelected ? 3.5 : 2.5
     ctx.beginPath()
     ctx.moveTo(x1, y1)
     ctx.lineTo(x2, y2)
     ctx.stroke()
-    if (isSelected) {
+    if (isSelected && !rigid) {
       ctx.fillStyle = '#f59e0b'
       ctx.beginPath()
       ctx.arc(x1, y1, 6, 0, Math.PI * 2)
@@ -2289,7 +3156,7 @@ function drawSemanticObject(
     return
   }
 
-  const [sx, sy] = screenFromWorld(obj.position.x, obj.position.y, width, height)
+  const [sx, sy] = mapScreenPoint(obj.position.x, obj.position.y, width, height, rigid)
   if (sx < -40 || sx > width + 40 || sy < -40 || sy > height + 40) {
     ctx.restore()
     return
@@ -2316,7 +3183,7 @@ function drawSemanticObject(
 
   // 朝向箭头
   if (obj.kind === 'path' || obj.kind === 'goal' || obj.kind === 'dock' || obj.kind === 'charge') {
-    const rad = ((obj.yaw || 0) * Math.PI) / 180
+    const rad = (((obj.yaw || 0) + yawOffsetDeg) * Math.PI) / 180
     const len = 18
     const ax = sx + Math.cos(rad) * len
     const ay = sy - Math.sin(rad) * len
@@ -2432,6 +3299,247 @@ function drawVehicleOverlay(ctx: CanvasRenderingContext2D, width: number, height
   ctx.restore()
 }
 
+function drawFloatingPill(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  text: string,
+  bg: string,
+  fg: string
+) {
+  ctx.save()
+  ctx.font = '700 12px sans-serif'
+  const tw = ctx.measureText(text).width
+  const padX = 8
+  const h = 24
+  ctx.fillStyle = bg
+  ctx.beginPath()
+  ctx.roundRect(x - tw / 2 - padX, y - h / 2, tw + padX * 2, h, 7)
+  ctx.fill()
+  ctx.fillStyle = fg
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(text, x, y + 0.5)
+  ctx.restore()
+}
+
+function drawTransformGizmo(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  light: boolean
+) {
+  const g = getTransformGizmoScreen(width, height)
+  if (g) {
+    const activePart =
+      drag?.kind === 'xform-rotate'
+        ? 'rotate'
+        : drag?.kind === 'xform-move-x'
+          ? 'move-x'
+          : drag?.kind === 'xform-move-y'
+            ? 'move-y'
+            : drag?.kind === 'xform-move'
+              ? 'move'
+              : transformHoverPart.value
+
+    ctx.save()
+
+    // 1. 变换包围盒（随地图一起平移/旋转）
+    ctx.strokeStyle =
+      activePart === 'move' ? '#a3e635' : light ? 'rgba(2, 132, 199, 0.85)' : 'rgba(56, 189, 248, 0.85)'
+    ctx.fillStyle =
+      activePart === 'move'
+        ? 'rgba(163, 230, 53, 0.06)'
+        : light
+          ? 'rgba(2, 132, 199, 0.04)'
+          : 'rgba(56, 189, 248, 0.045)'
+    ctx.lineWidth = activePart === 'move' ? 2.2 : 1.6
+    ctx.setLineDash([7, 5])
+    ctx.beginPath()
+    g.quad.forEach((pt, idx) => {
+      if (idx === 0) ctx.moveTo(pt.x, pt.y)
+      else ctx.lineTo(pt.x, pt.y)
+    })
+    ctx.closePath()
+    ctx.fill()
+    ctx.stroke()
+    ctx.setLineDash([])
+
+    // 四角小标点
+    ctx.fillStyle = light ? '#0284c7' : '#38bdf8'
+    for (const pt of g.quad) {
+      ctx.beginPath()
+      ctx.arc(pt.x, pt.y, 3.5, 0, Math.PI * 2)
+      ctx.fill()
+    }
+
+    if (!straightenMode.value) {
+      // 2. 围绕支点的 RViz 风格旋转圆环 + 旋转手柄
+      const rotActive = activePart === 'rotate'
+      ctx.strokeStyle = rotActive
+        ? '#f59e0b'
+        : light
+          ? 'rgba(217, 119, 6, 0.72)'
+          : 'rgba(245, 158, 11, 0.65)'
+      ctx.lineWidth = rotActive ? 3.2 : 2
+      ctx.setLineDash(rotActive ? [] : [8, 5])
+      ctx.beginPath()
+      ctx.arc(g.pivot.x, g.pivot.y, g.rotRingR, 0, Math.PI * 2)
+      ctx.stroke()
+      ctx.setLineDash([])
+
+      // 已旋转角度的高亮扇形弧线
+      const yawRad = previewOriginRigid.value.yawRad
+      if (Math.abs(yawRad) > 1e-4) {
+        ctx.strokeStyle = '#f59e0b'
+        ctx.lineWidth = 3.2
+        ctx.beginPath()
+        ctx.arc(g.pivot.x, g.pivot.y, g.rotRingR, -Math.PI / 4, -Math.PI / 4 - yawRad, yawRad > 0)
+        ctx.stroke()
+      }
+
+      const rotR = touchUi.value ? 14 : 12
+      ctx.fillStyle = rotActive ? '#f59e0b' : light ? '#ffffff' : '#0f172a'
+      ctx.strokeStyle = rotActive ? '#ffffff' : '#f59e0b'
+      ctx.lineWidth = 2.4
+      ctx.beginPath()
+      ctx.arc(g.rotHandle.x, g.rotHandle.y, rotR, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
+
+      ctx.fillStyle = rotActive ? '#0f172a' : '#f59e0b'
+      ctx.font = `700 ${touchUi.value ? 14 : 12}px sans-serif`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText('⟳', g.rotHandle.x, g.rotHandle.y + 0.5)
+
+      // 旋转进行中浮显实时角度标牌
+      if (drag?.kind === 'xform-rotate') {
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)'
+        ctx.lineWidth = 1.5
+        ctx.setLineDash([4, 4])
+        ctx.beginPath()
+        ctx.moveTo(g.pivot.x, g.pivot.y)
+        ctx.lineTo(g.rotHandle.x, g.rotHandle.y)
+        ctx.stroke()
+        ctx.setLineDash([])
+
+        const sign = previewYawDeg.value > 0 ? '+' : ''
+        const badge = `${sign}${formatNumInput(previewYawDeg.value, 1)}°${rotationLocked90.value ? ' (90°锁定)' : ''}`
+        drawFloatingPill(ctx, g.rotHandle.x, g.rotHandle.y - 26, badge, '#f59e0b', '#0f172a')
+      }
+
+      // 3. 旋转中心十字 + X / Y 单轴平移箭头
+      const xActive = activePart === 'move-x'
+      const yActive = activePart === 'move-y'
+
+      // +X 红色箭头
+      ctx.strokeStyle = xActive ? '#fca5a5' : '#ef4444'
+      ctx.fillStyle = xActive ? '#fca5a5' : '#ef4444'
+      ctx.lineWidth = xActive ? 3.2 : 2.2
+      ctx.beginPath()
+      ctx.moveTo(g.pivot.x + 8, g.pivot.y)
+      ctx.lineTo(g.xHandle.x, g.xHandle.y)
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.moveTo(g.xHandle.x + 6, g.xHandle.y)
+      ctx.lineTo(g.xHandle.x - 5, g.xHandle.y - 5)
+      ctx.lineTo(g.xHandle.x - 5, g.xHandle.y + 5)
+      ctx.closePath()
+      ctx.fill()
+      ctx.font = '700 11px sans-serif'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      ctx.fillText('X', g.xHandle.x + 9, g.xHandle.y)
+
+      // +Y 绿色箭头
+      ctx.strokeStyle = yActive ? '#86efac' : '#22c55e'
+      ctx.fillStyle = yActive ? '#86efac' : '#22c55e'
+      ctx.lineWidth = yActive ? 3.2 : 2.2
+      ctx.beginPath()
+      ctx.moveTo(g.pivot.x, g.pivot.y - 8)
+      ctx.lineTo(g.yHandle.x, g.yHandle.y)
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.moveTo(g.yHandle.x, g.yHandle.y - 6)
+      ctx.lineTo(g.yHandle.x - 5, g.yHandle.y + 5)
+      ctx.lineTo(g.yHandle.x + 5, g.yHandle.y + 5)
+      ctx.closePath()
+      ctx.fill()
+      ctx.font = '700 11px sans-serif'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'bottom'
+      ctx.fillText('Y', g.yHandle.x, g.yHandle.y - 8)
+
+      // 支点中心圆环
+      ctx.fillStyle = light ? '#ffffff' : '#0f172a'
+      ctx.strokeStyle = activePart === 'move' ? '#a3e635' : '#38bdf8'
+      ctx.lineWidth = 2.2
+      ctx.beginPath()
+      ctx.arc(g.pivot.x, g.pivot.y, 7, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
+      ctx.fillStyle = activePart === 'move' ? '#a3e635' : '#38bdf8'
+      ctx.beginPath()
+      ctx.arc(g.pivot.x, g.pivot.y, 2.5, 0, Math.PI * 2)
+      ctx.fill()
+
+      // 平移进行中浮显当前 X/Y 数值
+      if (
+        drag?.kind === 'xform-move' ||
+        drag?.kind === 'xform-move-x' ||
+        drag?.kind === 'xform-move-y'
+      ) {
+        const sxSign = previewTx.value > 0 ? '+' : ''
+        const sySign = previewTy.value > 0 ? '+' : ''
+        drawFloatingPill(
+          ctx,
+          g.pivot.x,
+          g.pivot.y + 28,
+          `X ${sxSign}${formatNumInput(previewTx.value, 0)} · Y ${sySign}${formatNumInput(previewTy.value, 0)} mm`,
+          'rgba(15, 23, 42, 0.92)',
+          '#f8fafc'
+        )
+      }
+    }
+    ctx.restore()
+  }
+
+  // 4. 两点拉平参考线预览
+  if (straightenMode.value && straightenStart.value) {
+    const endWorld = drag?.kind === 'xform-straighten' ? drag.last : cursorWorld || straightenStart.value
+    const [x1, y1] = screenFromWorld(straightenStart.value.x, straightenStart.value.y, width, height)
+    const [x2, y2] = screenFromWorld(endWorld.x, endWorld.y, width, height)
+    ctx.save()
+    ctx.strokeStyle = '#f59e0b'
+    ctx.lineWidth = 2.4
+    ctx.setLineDash([7, 4])
+    ctx.beginPath()
+    ctx.moveTo(x1, y1)
+    ctx.lineTo(x2, y2)
+    ctx.stroke()
+    ctx.setLineDash([])
+    ctx.fillStyle = '#f59e0b'
+    ctx.beginPath()
+    ctx.arc(x1, y1, 6, 0, Math.PI * 2)
+    ctx.arc(x2, y2, 6, 0, Math.PI * 2)
+    ctx.fill()
+    if (Math.hypot(x2 - x1, y2 - y1) >= 12) {
+      const delta = computeLineStraightenDeltaDeg(straightenStart.value, endWorld)
+      const sign = delta >= 0 ? '+' : ''
+      drawFloatingPill(
+        ctx,
+        (x1 + x2) / 2,
+        (y1 + y2) / 2 - 20,
+        `拉平旋转 ${sign}${delta.toFixed(2)}°`,
+        '#f59e0b',
+        '#0f172a'
+      )
+    }
+    ctx.restore()
+  }
+}
+
 function drawStrokePreview(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -2505,6 +3613,14 @@ function initSession() {
   diameter.value = Math.max(session.value.resolution, Math.min(2000, 600))
   selectedId.value = ''
   linkFromUid.value = ''
+  sidePanel.value = ''
+  tx.value = '0'
+  ty.value = '0'
+  yawDeg.value = '0'
+  straightenMode.value = false
+  straightenStart.value = null
+  transformCanvasMode.value = 'move'
+  transformHoverPart.value = ''
   obsCacheVersion = -1
   saveState.value = 'saved'
   message.value = ''
@@ -2523,6 +3639,13 @@ watch(
 )
 
 watch(
+  () => [tx.value, ty.value, yawDeg.value, transformPivotMode.value, showTransformGhost.value],
+  () => {
+    if (sidePanel.value === 'transform') scheduleDraw()
+  }
+)
+
+watch(
   () => [robot.pose[0], robot.pose[1], robot.pose[2], robot.laserGroups],
   () => {
     if (showVehicleOverlay.value && canUseVehiclePose.value) scheduleDraw()
@@ -2531,6 +3654,7 @@ watch(
 
 onMounted(() => {
   robot.acquireLaser()
+  window.addEventListener('keyup', onWindowKeyUp)
   initSession()
   if (stageRef.value) {
     resizeObserver = new ResizeObserver(() => {
@@ -2543,6 +3667,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   robot.releaseLaser()
+  window.removeEventListener('keyup', onWindowKeyUp)
   window.clearTimeout(longTimer)
   if (rafId) cancelAnimationFrame(rafId)
   resizeObserver?.disconnect()
@@ -2791,44 +3916,66 @@ onBeforeUnmount(() => {
 
 .hint-banner {
   position: absolute;
-  top: 12px;
+  top: 10px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 14px;
+  padding: 6px 12px;
   border-radius: 12px;
   background: var(--ed-panel);
   border: 1px solid var(--ed-accent);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 700;
   z-index: 5;
   max-width: calc(100% - 28px);
+  white-space: nowrap;
+}
+
+.hint-banner.shifted {
+  left: calc((100% - 320px) / 2);
+  max-width: calc(100% - 344px);
+}
+
+.hint-banner > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .link-opts {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .toast {
   position: absolute;
-  top: 62px;
+  top: 14px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 14px;
+  padding: 7px 13px;
   border-radius: 10px;
   background: rgba(15, 23, 42, 0.92);
   color: #f8fafc;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   z-index: 7;
+  max-width: calc(100% - 28px);
+}
+
+.toast.below-hint {
+  top: 60px;
+}
+
+.toast.shifted {
+  left: calc((100% - 320px) / 2);
+  max-width: calc(100% - 344px);
 }
 
 .toast-close {
@@ -2910,14 +4057,15 @@ onBeforeUnmount(() => {
 }
 
 .chip-btn {
-  min-height: 36px;
-  padding: 0 12px;
+  min-height: 32px;
+  padding: 0 11px;
   border-radius: 9px;
   border: 1px solid var(--ed-line);
   background: var(--ed-card);
   color: var(--ed-text);
   font-size: 13px;
   font-weight: 700;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -3102,6 +4250,192 @@ onBeforeUnmount(() => {
 
 .mini-btn.full {
   width: 100%;
+}
+
+.mini-btn.on {
+  background: var(--ed-accent-soft);
+  border-color: var(--ed-accent);
+  color: var(--ed-accent);
+}
+
+.mini-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.transform-drawer {
+  padding: 10px 12px;
+  gap: 6px;
+}
+
+.transform-drawer .field {
+  gap: 3px;
+  font-size: 12px;
+}
+
+.transform-drawer .field input {
+  height: 34px;
+  font-size: 13px;
+}
+
+.transform-drawer .mini-btn {
+  min-height: 30px;
+  font-size: 12px;
+}
+
+.transform-drawer .drawer-foot {
+  padding-top: 4px;
+}
+
+.transform-drawer .drawer-foot .act-btn {
+  min-height: 36px;
+  font-size: 14px;
+}
+
+.bounds-card {
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: var(--ed-card);
+  border: 1px solid var(--ed-line);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.bounds-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bounds-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ed-muted);
+}
+
+.quad-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.quad-pill.ok {
+  background: rgba(16, 185, 129, 0.16);
+  color: var(--ed-ok);
+}
+
+.quad-pill.warn {
+  background: rgba(245, 158, 11, 0.2);
+  color: var(--ed-warn);
+}
+
+.bounds-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ed-text);
+}
+
+.drawer-warn {
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: var(--ed-warn);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.pivot-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.seg-group {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--ed-card);
+  border: 1px solid var(--ed-line);
+}
+
+.seg-btn {
+  min-height: 28px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ed-muted);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.seg-btn.on {
+  background: var(--ed-accent);
+  color: var(--hmi-accent-text, #ffffff);
+}
+
+.ghost-toggle {
+  min-height: 30px;
+  padding: 0 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.step-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.step-row.six {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.step-btn {
+  min-height: 26px;
+  padding: 0 2px;
+  border-radius: 6px;
+  border: 1px solid var(--ed-line);
+  background: var(--ed-card);
+  color: var(--ed-text);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.step-btn:hover {
+  border-color: var(--ed-accent);
+}
+
+.yaw-slider {
+  width: 100%;
+  accent-color: var(--ed-accent);
+  margin: 0;
+}
+
+.quick-tools {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 5px;
+  padding-top: 2px;
+}
+
+.quick-tools .mini-btn {
+  font-size: 12px;
+  padding: 0 6px;
 }
 
 .check-row {
