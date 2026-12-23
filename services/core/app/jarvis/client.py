@@ -103,6 +103,10 @@ class JarvisClient:
     async def get_map(self):
         return await self._get("/api/map", "map")
 
+    async def get_localization_state(self, refresh: bool = False):
+        suffix = "?refresh=1" if refresh else ""
+        return await self._get(f"/api/localization/state{suffix}", "localization_state")
+
     async def path_point_names(self) -> list[str]:
         """缓存地图 PathPoint 名；取图失败时返回上次成功结果或空列表。"""
         now = time.monotonic()

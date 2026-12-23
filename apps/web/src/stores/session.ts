@@ -338,7 +338,7 @@ export const useSessionStore = defineStore('session', {
           void robot.refreshMap(name || undefined)
         }
       }
-      if (msg.type === 'map_mode_changed') {
+      if (msg.type === 'map_mode_changed' || msg.type === 'map_switch_started') {
         useRobotStore().bumpMapList()
       }
       if (msg.type === 'watchdog_stop') {

@@ -1610,9 +1610,12 @@ async function save(reloadImmediately = false) {
       saveState.value = 'saved'
       currentIsActive.value = !!(res.isActive || res.isConfigured || res.isLoaded)
       if (reloadImmediately) {
+        const isAsyncLoading = res.activation?.status === 'loading' || res.activation?.accepted
         message.value = res.reloaded
           ? '已保存并重载车端缓存'
-          : res.reloadMessage || '地图已保存，但车端未重载'
+          : isAsyncLoading
+            ? res.activation?.message || '已保存并提交 3D 地图加载请求，等待定位节点生效'
+            : res.reloadMessage || '地图已保存，但车端未重载'
         if (res.reloaded) void robot.refreshMap(res.name)
         emit('saved', { projectId: props.projectId, name: res.name, reloaded: !!res.reloaded })
       } else if (res.isActive || currentIsActive.value) {
@@ -1653,7 +1656,7 @@ async function triggerActiveReload() {
   try {
     const res = await activateVehicleMap(targetName)
     reloadPromptOpen.value = false
-    message.value = res.message || '已刷新车端地图缓存'
+    message.value = res.message || (res.status === 'loading' ? '已提交 3D 地图加载请求，等待定位节点生效' : '已刷新车端地图缓存')
     if (res.reloaded) {
       await robot.refreshMap(res.name || targetName)
     }

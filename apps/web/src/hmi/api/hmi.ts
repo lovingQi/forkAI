@@ -269,22 +269,40 @@ export interface VehicleMapDocument {
   data: Record<string, any>
 }
 
+import type { LocalizationStateSnapshot } from '@/stores/robot'
+
 export interface VehicleMapActivation {
   succeed: boolean
+  accepted?: boolean
+  switchId?: string
   id?: string
   name?: string
+  targetName?: string
+  targetProjectName?: string
+  targetProjectPath?: string
+  oldEpoch?: number
   dimension?: LocalizationMode
   localizationMode?: LocalizationMode
   reloaded: boolean
   vehicleOnline?: boolean
   sameMap?: boolean
   needRelocalizeHint?: boolean
+  indexSaved?: boolean
   loc3dReloaded?: boolean
   loc3dSwitchPending?: boolean
   loc3dMessage?: string
-  status?: 'reloaded' | 'saved_offline'
+  status?: 'reloaded' | 'loading' | 'index_save_failed' | 'saved_offline'
   error?: string
   message: string
+}
+
+export interface LocalizationStateResponse {
+  succeed: boolean
+  vehicleOnline: boolean
+  localizationMode: LocalizationMode
+  mapName: string
+  configuredName: string
+  state: LocalizationStateSnapshot
 }
 
 export interface VehicleMapModeResponse {
@@ -393,11 +411,36 @@ export async function saveVehicleMapAs(
   }
 }
 
-export async function activateVehicleMap(name: string): Promise<VehicleMapActivation> {
+export async function activateVehicleMap(
+  name: string,
+  options: { reload3d?: boolean } = {}
+): Promise<VehicleMapActivation> {
   const { data } = await http.post(
     `/hmi/maps/${encodeURIComponent(name)}/activate`,
-    {},
-    { headers: unlockHeader() }
+    options.reload3d ? { reload3d: true } : {},
+    { headers: unlockHeader(), timeout: 30000 }
+  )
+  return data
+}
+
+export async function getLocalizationState(refresh = false): Promise<LocalizationStateResponse> {
+  const { data } = await http.get('/hmi/maps/localization-state', {
+    params: refresh ? { refresh: 1 } : undefined,
+    timeout: 10000
+  })
+  return data
+}
+
+export async function saveVehicleMapIndex(name: string): Promise<{
+  succeed: boolean
+  indexSaved: boolean
+  name: string
+  message: string
+}> {
+  const { data } = await http.post(
+    '/hmi/maps/save-index',
+    { name },
+    { headers: unlockHeader(), timeout: 20000 }
   )
   return data
 }

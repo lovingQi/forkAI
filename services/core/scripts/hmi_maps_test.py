@@ -354,7 +354,7 @@ def run_unit_tests() -> None:
 
         # U22: 保留词与 .json 后缀 assetId 拦截
         reserved_blocked = True
-        for bad_id in ("mode", "3d", "publish-draft", "publish-3d", "map_mode.json", "yard.json"):
+        for bad_id in ("mode", "3d", "publish-draft", "publish-3d", "localization-state", "save-index", "map_mode.json", "yard.json"):
             try:
                 u_tsvc.preflight_deploy(bad_id, overwrite=True)
                 reserved_blocked = False
@@ -513,13 +513,16 @@ async def run_live_tests() -> None:
 
         bypass_res = await c.post(f"{BASE}/api/control/map", headers=h, json={"name": "zone-b.json"})
         bypass_mode_res = await c.post(f"{BASE}/api/control/map_mode", headers=h, json={"mode": "3d"})
+        bypass_idx_res = await c.post(f"{BASE}/api/control/map_index", headers=h, json={"name": "zone-b.json"})
         check(
-            "L3b.封堵/api/control/map与/api/control/map_mode直通旁路",
+            "L3b.封堵/api/control/map、map_mode与map_index直通旁路",
             bypass_res.status_code == 403
             and bypass_res.json().get("error") == "use_hmi_maps"
             and bypass_mode_res.status_code == 403
-            and bypass_mode_res.json().get("error") == "use_hmi_maps",
-            f"map={bypass_res.status_code}/{bypass_res.text} mode={bypass_mode_res.status_code}/{bypass_mode_res.text}",
+            and bypass_mode_res.json().get("error") == "use_hmi_maps"
+            and bypass_idx_res.status_code == 403
+            and bypass_idx_res.json().get("error") == "use_hmi_maps",
+            f"map={bypass_res.status_code} mode={bypass_mode_res.status_code} idx={bypass_idx_res.status_code}",
         )
 
         nosite_res = await c.post(f"{BASE}/api/hmi/maps/zone-b.json/activate", headers=remote_h)
@@ -662,18 +665,203 @@ async def run_live_tests() -> None:
                 and m2_res.json().get("mode") == "2d",
                 f"moving={mode_moving.status_code} m0={m0} m3={m3_body} mismatch={mismatch_act.status_code}/{mismatch_act.text}",
             )
+
+            # L9-L11: 3D Traverse 异步切图闭环（仅在临时测试目录 /tmp/ 下创建测试 3D 包，避免污染真车目录）
+            map_dir_str = str(listed.get("dir") or "")
+            created_3d_dirs: list[Path] = []
+            if map_dir_str.startswith("/tmp/"):
+                map_root = Path(map_dir_str)
+                for aid, proj_name, pfx in (
+                    ("loc3d-a", "区A三维工程", "la"),
+                    ("loc3d-b", "区B三维工程", "lb"),
+                ):
+                    pdir = map_root / aid
+                    pdir.mkdir(parents=True, exist_ok=True)
+                    (pdir / "map_2d.json").write_text(json.dumps(_sample_umcl(pfx)), encoding="utf-8")
+                    (pdir / "global.pcd").write_bytes(b"VERSION .7\nPOINTS 1\nDATA ascii\n0 0 0\n")
+                    (pdir / "project.json").write_text(
+                        json.dumps(
+                            {
+                                "schemaVersion": 2,
+                                "projectId": f"pid-{aid}",
+                                "name": proj_name,
+                                "representations": [
+                                    {"role": "navigation-map-2d", "kind": "localization-map-2d", "path": "map_2d.json"},
+                                    {"role": "localization-map-3d", "kind": "point-cloud", "path": "global.pcd"},
+                                ],
+                                "map2dFromLocalization": {"txMm": 0.0, "tyMm": 0.0, "yawRad": 0.0},
+                                "localization": {
+                                    "format_version": 13,
+                                    "map_id": f"mid-{aid}",
+                                    "version": 1,
+                                    "coordinate_frame": "map",
+                                },
+                            },
+                            ensure_ascii=False,
+                        ),
+                        encoding="utf-8",
+                    )
+                    created_3d_dirs.append(pdir)
+
+                await c.put(f"{BASE}/api/hmi/maps/mode", headers=h, json={"mode": "3d"})
+                await c.post(f"{MOCK}/api/debug/loc3d", json={"reset": True, "delay_ms": 220})
+
+                # L9: 异步受理 -> 加载中不提前改 map.json -> 轮询生效(WAITING_INITIAL_POSE) -> 重定位进入 TRACKING -> 同图 2D 重载不中断 3D
+                cfg_before = json.loads((map_root / "map.json").read_text(encoding="utf-8"))
+                act_a = await c.post(f"{BASE}/api/hmi/maps/loc3d-a/activate", headers=h)
+                act_a_body = act_a.json()
+                cfg_during = json.loads((map_root / "map.json").read_text(encoding="utf-8"))
+                # 并发第二次切图必须 409 拦截
+                dup_act = await c.post(f"{BASE}/api/hmi/maps/loc3d-b/activate", headers=h)
+                polled = {}
+                for _ in range(30):
+                    await asyncio.sleep(0.08)
+                    polled = (await c.get(f"{BASE}/api/hmi/maps/localization-state?refresh=1", headers=h)).json()
+                    if (polled.get("state") or {}).get("switchState") != "loading":
+                        break
+                st_a = polled.get("state") or {}
+                cfg_after_a = json.loads((map_root / "map.json").read_text(encoding="utf-8"))
+                # 重定位进入 TRACKING
+                await c.post(
+                    f"{BASE}/api/control/localize",
+                    headers=h,
+                    json={"target": "pose", "poseX": 0, "poseY": 0, "poseTh": 0},
+                )
+                polled_track = (await c.get(f"{BASE}/api/hmi/maps/localization-state?refresh=1", headers=h)).json()
+                st_track = polled_track.get("state") or {}
+                epoch_after_a = int(st_track.get("mapEpoch") or 0)
+                # 同图 2D 重载：同步返回 reloaded=True 且不增加 mapEpoch
+                same_reload = await c.post(f"{BASE}/api/hmi/maps/loc3d-a/activate", headers=h)
+                same_body = same_reload.json()
+                polled_same = (await c.get(f"{BASE}/api/hmi/maps/localization-state?refresh=1", headers=h)).json()
+                check(
+                    "L9.3D异步切图受理->不提前写map.json->防并发->轮询生效(WAITING_INITIAL_POSE)->重定位TRACKING->同图重载无扰动",
+                    act_a.status_code == 200
+                    and act_a_body.get("status") == "loading"
+                    and act_a_body.get("accepted") is True
+                    and act_a_body.get("reloaded") is False
+                    and cfg_during == cfg_before
+                    and dup_act.status_code == 409
+                    and dup_act.json().get("error") == "loc3d_switch_in_progress"
+                    and st_a.get("switchState") == "succeeded"
+                    and st_a.get("activeMapName") == "区A三维工程"
+                    and st_a.get("phaseName") == "WAITING_INITIAL_POSE"
+                    and st_a.get("mapEpoch", 0) > int(act_a_body.get("oldEpoch") or 0)
+                    and set(cfg_after_a.keys()) == {"name", "project"}
+                    and cfg_after_a.get("project") == "loc3d-a/project.json"
+                    and st_track.get("phaseName") == "TRACKING"
+                    and same_reload.status_code == 200
+                    and same_body.get("status") == "reloaded"
+                    and same_body.get("reloaded") is True
+                    and (polled_same.get("state") or {}).get("mapEpoch") == epoch_after_a,
+                    f"act={act_a_body} dup={dup_act.status_code} st_a={st_a} cfg={cfg_after_a} same={same_body}",
+                )
+
+                # L10: 拒绝 / 异步加载失败 / ERROR 阻断，全程保留原 map.json
+                await c.post(f"{MOCK}/api/debug/loc3d", json={"reject_message": "queue busy", "delay_ms": 80})
+                rej_res = await c.post(f"{BASE}/api/hmi/maps/loc3d-b/activate", headers=h)
+                await c.post(f"{MOCK}/api/debug/loc3d", json={"reject_message": "", "fail_error": "pcd read error", "delay_ms": 80})
+                fail_act = await c.post(f"{BASE}/api/hmi/maps/loc3d-b/activate", headers=h)
+                fail_poll = {}
+                for _ in range(25):
+                    await asyncio.sleep(0.06)
+                    fail_poll = (await c.get(f"{BASE}/api/hmi/maps/localization-state?refresh=1", headers=h)).json()
+                    if (fail_poll.get("state") or {}).get("switchState") != "loading":
+                        break
+                cfg_after_fail = json.loads((map_root / "map.json").read_text(encoding="utf-8"))
+                await c.post(f"{MOCK}/api/debug/loc3d", json={"fail_error": "", "timeout_error": "load timed out", "delay_ms": 60})
+                to_act = await c.post(f"{BASE}/api/hmi/maps/loc3d-b/activate", headers=h)
+                to_poll = {}
+                for _ in range(25):
+                    await asyncio.sleep(0.05)
+                    to_poll = (await c.get(f"{BASE}/api/hmi/maps/localization-state?refresh=1", headers=h)).json()
+                    if (to_poll.get("state") or {}).get("switchState") != "loading":
+                        break
+                await c.post(f"{MOCK}/api/debug/loc3d", json={"timeout_error": "", "enter_error": "ndt fatal", "delay_ms": 80})
+                err_act = await c.post(f"{BASE}/api/hmi/maps/loc3d-b/activate", headers=h)
+                err_poll = {}
+                for _ in range(25):
+                    await asyncio.sleep(0.06)
+                    err_poll = (await c.get(f"{BASE}/api/hmi/maps/localization-state?refresh=1", headers=h)).json()
+                    if (err_poll.get("state") or {}).get("switchState") != "loading":
+                        break
+                blocked_in_err = await c.post(f"{BASE}/api/hmi/maps/loc3d-b/activate", headers=h)
+                check(
+                    "L10.3D切图拒绝/加载失败/超时/ERROR阻断均保留原索引且ERROR后拦截新请求",
+                    rej_res.status_code == 400
+                    and rej_res.json().get("error") == "loc3d_rejected"
+                    and fail_act.status_code == 200
+                    and (fail_poll.get("state") or {}).get("switchState") == "failed"
+                    and (fail_poll.get("state") or {}).get("indexSaved") is True
+                    and (fail_poll.get("state") or {}).get("lastMapError") == "pcd read error"
+                    and cfg_after_fail.get("project") == "loc3d-a/project.json"
+                    and to_act.status_code == 200
+                    and (to_poll.get("state") or {}).get("switchState") == "timeout"
+                    and (to_poll.get("state") or {}).get("indexSaved") is True
+                    and err_act.status_code == 200
+                    and (err_poll.get("state") or {}).get("switchState") == "error"
+                    and (err_poll.get("state") or {}).get("indexSaved") is True
+                    and (err_poll.get("state") or {}).get("phaseName") == "ERROR"
+                    and blocked_in_err.status_code == 503
+                    and blocked_in_err.json().get("error") == "loc3d_node_error",
+                    f"rej={rej_res.status_code} fail={fail_poll.get('state')} to={to_poll.get('state')} err={err_poll.get('state')} blk={blocked_in_err.status_code}",
+                )
+
+                # L11: 索引写入失败单独回报 + 车端无效空响应禁写盘(502) + save-index 核对活动地图后原子补写成功
+                await c.post(f"{MOCK}/api/debug/loc3d", json={"reset": True, "delay_ms": 80, "index_save_failed": True})
+                idx_act = await c.post(f"{BASE}/api/hmi/maps/loc3d-b/activate", headers=h)
+                idx_poll = {}
+                for _ in range(25):
+                    await asyncio.sleep(0.06)
+                    idx_poll = (await c.get(f"{BASE}/api/hmi/maps/localization-state?refresh=1", headers=h)).json()
+                    if (idx_poll.get("state") or {}).get("switchState") != "loading":
+                        break
+                st_unsaved = idx_poll.get("state") or {}
+                # 车端返回无效空对象 {} 时必须 502 拦截且不改写 map.json
+                await c.post(f"{MOCK}/api/debug/loc3d", json={"index_save_failed": False, "map_index_invalid_response": True})
+                bad_rpc_save = await c.post(f"{BASE}/api/hmi/maps/save-index", headers=h, json={"name": "loc3d-b"})
+                cfg_after_bad_rpc = json.loads((map_root / "map.json").read_text(encoding="utf-8"))
+                # 错误目标重试保存必须因活动地图不一致被 409 拒绝
+                await c.post(f"{MOCK}/api/debug/loc3d", json={"map_index_invalid_response": False})
+                wrong_save = await c.post(f"{BASE}/api/hmi/maps/save-index", headers=h, json={"name": "loc3d-a"})
+                ok_save = await c.post(f"{BASE}/api/hmi/maps/save-index", headers=h, json={"name": "loc3d-b"})
+                cfg_after_save = json.loads((map_root / "map.json").read_text(encoding="utf-8"))
+                check(
+                    "L11.索引写入失败单独报告、拦截车端空响应(502)且save-index核对活动地图后原子补写成功",
+                    idx_act.status_code == 200
+                    and st_unsaved.get("switchState") == "index_save_failed"
+                    and st_unsaved.get("indexSaved") is False
+                    and "启动选择未保存" in str(st_unsaved.get("switchMessage") or "")
+                    and bad_rpc_save.status_code == 502
+                    and bad_rpc_save.json().get("error") == "jarvis_invalid_response"
+                    and cfg_after_bad_rpc.get("project") == "loc3d-a/project.json"
+                    and wrong_save.status_code == 409
+                    and wrong_save.json().get("error") == "active_map_mismatch"
+                    and ok_save.status_code == 200
+                    and ok_save.json().get("indexSaved") is True
+                    and set(cfg_after_save.keys()) == {"name", "project"}
+                    and cfg_after_save.get("project") == "loc3d-b/project.json",
+                    f"unsaved={st_unsaved} bad_rpc={bad_rpc_save.status_code} wrong={wrong_save.status_code} ok={ok_save.text} cfg={cfg_after_save}",
+                )
         finally:
+            await c.post(f"{MOCK}/api/debug/loc3d", json={"reset": True})
             await c.post(f"{MOCK}/api/control/stop", json={})
             await c.post(f"{MOCK}/api/control/idle", json={})
             await c.post(f"{MOCK}/api/debug/state", json={"mode": "Idle", "substatus": "Idle", "vel": [0, 0, 0]})
             await c.put(f"{BASE}/api/hmi/maps/mode", headers=h, json={"mode": "2d"})
             await c.post(f"{BASE}/api/hmi/maps/{orig_active}/activate", headers=h)
-            # 清理临时测试目录中 L7 生成的 save-as-busy-test.json，避免污染后续 E2E 卡片数
+            # 清理临时测试目录中生成的文件，避免污染后续 E2E 卡片数
             map_dir_str = str(listed.get("dir") or "")
             if map_dir_str.startswith("/tmp/"):
+                import shutil
+
                 stale = Path(map_dir_str) / "save-as-busy-test.json"
                 if stale.is_file():
                     stale.unlink()
+                for aid in ("loc3d-a", "loc3d-b"):
+                    pdir = Path(map_dir_str) / aid
+                    if pdir.is_dir():
+                        shutil.rmtree(pdir, ignore_errors=True)
 
 
 async def main() -> int:

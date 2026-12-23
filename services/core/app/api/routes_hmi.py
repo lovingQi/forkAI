@@ -532,7 +532,37 @@ async def _fetch_jarvis_state(request: Request) -> tuple[dict | None, bool]:
         return None, False
 
 
-async def _activate_vehicle_map(request: Request, raw_name: str) -> JSONResponse | dict:
+def _normalize_loc3d_state(raw: dict | None) -> dict:
+    src = raw if isinstance(raw, dict) else {}
+    return {
+        "available": bool(src.get("available")),
+        "phase": int(src.get("phase") or 0),
+        "phaseName": str(src.get("phase_name") or ""),
+        "scanSeen": bool(src.get("scan_seen")),
+        "odomAvailable": bool(src.get("odom_available")),
+        "mapLoading": bool(src.get("map_loading")),
+        "mapReady": bool(src.get("map_ready")),
+        "initialized": bool(src.get("initialized")),
+        "healthAvailable": bool(src.get("health_available")),
+        "mapEpoch": int(src.get("map_epoch") or 0),
+        "activeMapName": str(src.get("active_map_name") or ""),
+        "activeMapPath": str(src.get("active_map_path") or ""),
+        "lastMapError": str(src.get("last_map_error") or ""),
+        "detail": str(src.get("detail") or ""),
+        "updatedAtMs": int(src.get("updated_at_ms") or 0),
+        "switchState": str(src.get("switch_state") or "idle"),
+        "switchId": str(src.get("switch_id") or ""),
+        "targetMapEntry": str(src.get("target_map_entry") or ""),
+        "targetMapName": str(src.get("target_map_name") or ""),
+        "targetMapPath": str(src.get("target_map_path") or ""),
+        "oldEpoch": int(src.get("old_epoch") or 0),
+        "indexSaved": bool(src.get("index_saved", True)),
+        "switchError": str(src.get("switch_error") or ""),
+        "switchMessage": str(src.get("switch_message") or ""),
+    }
+
+
+async def _activate_vehicle_map(request: Request, raw_name: str, *, reload_3d: bool = False) -> JSONResponse | dict:
     vmaps = _vmaps(request)
     try:
         # 确保目标地图（2D 单文件或 3D 地图包）存在且 UMCL 有效
@@ -572,8 +602,11 @@ async def _activate_vehicle_map(request: Request, raw_name: str) -> JSONResponse
                 status_code=409,
                 content={"succeed": False, "error": busy[0], "message": busy[1]},
             )
+        ctrl_payload: dict[str, Any] = {"name": map_entry}
+        if reload_3d:
+            ctrl_payload["reload_3d"] = True
         try:
-            res = await request.app.state.jarvis.control("map", {"name": map_entry}, timeout=30.0)
+            res = await request.app.state.jarvis.control("map", ctrl_payload, timeout=30.0)
         except JarvisError as exc:
             # 车端在线时通信超时/中断禁止静默回退到离线写 map.json，避免磁盘与内存分叉
             is_timeout = "timed out" in str(exc).lower() or "timeout" in str(exc).lower()
@@ -582,35 +615,103 @@ async def _activate_vehicle_map(request: Request, raw_name: str) -> JSONResponse
                 content={
                     "succeed": False,
                     "error": "jarvis_reload_timeout" if is_timeout else "jarvis_reload_unreachable",
-                    "message": "车端地图重载超时或通信中断，未修改配置，请检查车端状态后重试",
+                    "message": "车端地图重载超时或通信中断，未修改配置，请先查询定位状态后再决定是否重试",
                 },
             )
-        if isinstance(res, dict) and res.get("succeed") is False:
+        if not isinstance(res, dict) or res.get("succeed") is not True:
+            if not isinstance(res, dict) or "succeed" not in res:
+                return JSONResponse(
+                    status_code=502,
+                    content={
+                        "succeed": False,
+                        "error": "jarvis_invalid_response",
+                        "message": "车端地图接口返回无效响应，未修改配置，请检查车端版本与状态",
+                    },
+                )
             err_code = str(res.get("error") or "map_reload_failed")
             err_msg = str(res.get("message") or err_code)
-            status = (
-                409
-                if err_code in {"robot_moving", "route_busy", "mission_busy", "scheduler_busy", "map_mode_mismatch"}
-                else 400
-            )
+            if err_code in {
+                "robot_moving",
+                "route_busy",
+                "mission_busy",
+                "scheduler_busy",
+                "map_mode_mismatch",
+                "loc3d_switch_in_progress",
+                "loc3d_busy",
+            }:
+                status = 409
+            elif err_code in {"loc3d_service_unavailable", "loc3d_call_failed", "loc3d_node_error"}:
+                status = 503
+            else:
+                status = 400
             return JSONResponse(
                 status_code=status,
                 content={"succeed": False, "error": err_code, "message": err_msg},
             )
-        # 仅当车端未写入同一目录的 map.json 时再由 core 补写，避免同机双写竞争
-        configured_now, _ = await asyncio.to_thread(vmaps.read_configured_map)
-        if configured_now != map_entry:
-            try:
-                await asyncio.to_thread(vmaps.write_configured_map, map_entry)
-            except VehicleMapError as exc:
-                return _map_err_response(exc)
+
+        # 3D 异步切换已受理：禁止此时修改 map.json，交由车端确认安装生效后再写索引，前端轮询 localization-state
+        if isinstance(res, dict) and (res.get("status") == "loading" or res.get("accepted") is True):
+            switch_id = str(res.get("switch_id") or "")
+            target_proj_name = str(res.get("target_project_name") or doc.get("displayName") or "")
+            target_proj_path = str(res.get("target_project_path") or "")
+            old_epoch = int(res.get("old_epoch") or 0)
+            msg = str(res.get("message") or "已提交 3D 地图加载请求，正在等待定位节点生效")
+            request.app.state.bus.broadcast(
+                "map_switch_started",
+                {
+                    "id": map_id,
+                    "name": prev_loaded,
+                    "targetName": map_entry,
+                    "targetProjectName": target_proj_name,
+                    "targetProjectPath": target_proj_path,
+                    "switchId": switch_id,
+                    "oldEpoch": old_epoch,
+                    "dimension": dimension,
+                    "localizationMode": loc_mode,
+                    "ts": now_ms(),
+                },
+            )
+            return {
+                "succeed": True,
+                "accepted": True,
+                "status": "loading",
+                "switchId": switch_id,
+                "id": map_id,
+                "name": prev_loaded,
+                "targetName": map_entry,
+                "targetProjectName": target_proj_name,
+                "targetProjectPath": target_proj_path,
+                "oldEpoch": old_epoch,
+                "dimension": dimension,
+                "localizationMode": loc_mode,
+                "reloaded": False,
+                "vehicleOnline": True,
+                "sameMap": False,
+                "needRelocalizeHint": True,
+                "loc3dReloaded": False,
+                "loc3dSwitchPending": True,
+                "loc3dMessage": msg,
+                "message": msg,
+            }
+
+        index_saved = bool(res.get("index_saved", True)) if isinstance(res, dict) else True
+        if index_saved:
+            # 仅当车端未写入同一目录的 map.json 时再由 core 补写，避免同机双写竞争
+            configured_now, _ = await asyncio.to_thread(vmaps.read_configured_map)
+            if configured_now != map_entry:
+                try:
+                    await asyncio.to_thread(vmaps.write_configured_map, map_entry)
+                except VehicleMapError as exc:
+                    return _map_err_response(exc)
         request.app.state.jarvis.invalidate_map_cache()
         same_map = bool(prev_loaded and prev_loaded == map_entry)
         need_reloc = bool(prev_loaded and prev_loaded != map_entry)
         loc3d_reloaded = bool(isinstance(res, dict) and res.get("loc3d_reloaded"))
         loc3d_pending = bool(isinstance(res, dict) and res.get("loc3d_switch_pending"))
         loc3d_msg = str((res or {}).get("loc3d_message") or "") if isinstance(res, dict) else ""
-        if same_map:
+        if not index_saved:
+            msg = str((res or {}).get("message") or "运行地图已切换，启动选择未保存")
+        elif same_map:
             msg = "已重载当前 3D 地图的 2D 路网（未中断 3D 定位）" if dimension == "3d" else "已重载当前地图"
         elif loc3d_pending and loc3d_msg:
             msg = loc3d_msg
@@ -627,6 +728,7 @@ async def _activate_vehicle_map(request: Request, raw_name: str) -> JSONResponse
                 "vehicleOnline": True,
                 "sameMap": same_map,
                 "needRelocalizeHint": need_reloc,
+                "indexSaved": index_saved,
                 "loc3dReloaded": loc3d_reloaded,
                 "loc3dSwitchPending": loc3d_pending,
                 "ts": now_ms(),
@@ -642,10 +744,12 @@ async def _activate_vehicle_map(request: Request, raw_name: str) -> JSONResponse
             "vehicleOnline": True,
             "sameMap": same_map,
             "needRelocalizeHint": need_reloc,
+            "indexSaved": index_saved,
             "loc3dReloaded": loc3d_reloaded,
             "loc3dSwitchPending": loc3d_pending,
             "loc3dMessage": loc3d_msg,
-            "status": "reloaded",
+            "status": "index_save_failed" if not index_saved else "reloaded",
+            "error": "" if index_saved else "index_write_failed",
             "message": msg,
         }
 
@@ -744,10 +848,23 @@ async def hmi_set_map_mode(request: Request, client_id: str = Depends(auth)):
                     "message": "车端定位模式切换超时或通信中断，请检查车端状态后重试",
                 },
             )
-        if isinstance(res, dict) and res.get("succeed") is False:
+        if not isinstance(res, dict) or res.get("succeed") is not True:
+            if not isinstance(res, dict) or "succeed" not in res:
+                return JSONResponse(
+                    status_code=502,
+                    content={
+                        "succeed": False,
+                        "error": "jarvis_invalid_response",
+                        "message": "车端定位模式接口返回无效响应，未修改配置",
+                    },
+                )
             err_code = str(res.get("error") or "map_mode_failed")
             err_msg = str(res.get("message") or err_code)
-            status = 409 if err_code in {"robot_moving", "route_busy", "mission_busy", "scheduler_busy"} else 400
+            status = (
+                409
+                if err_code in {"robot_moving", "route_busy", "mission_busy", "scheduler_busy", "loc3d_switch_in_progress"}
+                else 400
+            )
             return JSONResponse(
                 status_code=status,
                 content={"succeed": False, "error": err_code, "message": err_msg},
@@ -1009,10 +1126,181 @@ async def hmi_publish_3d_map(request: Request, client_id: str = Depends(auth)):
     if activate and same_dir:
         act = await _activate_vehicle_map(request, deployed["relativeEntry"])
         deployed = _apply_activation_result(deployed, act)
-        deployed["activated"] = bool(deployed.get("activation", {}).get("succeed", False))
+        act_obj = deployed.get("activation") or {}
+        is_loading = act_obj.get("status") == "loading"
+        index_saved = bool(act_obj.get("indexSaved", True))
+        deployed["activated"] = bool(act_obj.get("succeed", False)) and not is_loading and index_saved
         if deployed["activated"]:
             deployed["selectedName"] = deployed["relativeEntry"]
     return deployed
+
+
+@router.get("/api/hmi/maps/localization-state")
+async def hmi_get_localization_state(request: Request, refresh: bool = False, _client_id: str = Depends(auth)):
+    """查询车端 3D 定位与异步切图状态（供前端轮询 localization_state）。"""
+    vmaps = _vmaps(request)
+    configured_name, _ = await asyncio.to_thread(vmaps.read_configured_map)
+    raw_loc: dict | None = None
+    map_name = ""
+    loc_mode = ""
+    online = False
+    try:
+        resp = await asyncio.wait_for(
+            request.app.state.jarvis.get_localization_state(refresh=refresh),
+            timeout=5.0,
+        )
+        if isinstance(resp, dict):
+            raw_loc = resp
+            map_name = str(resp.get("map_name") or "")
+            loc_mode = str(resp.get("localization_mode") or "").strip().lower()
+            online = True
+    except Exception:
+        # 兼容老版本 jarvis-g（无 /api/localization/state 时降级读取 /api/state）
+        state, online = await _fetch_jarvis_state(request)
+        if online and isinstance(state, dict):
+            raw_loc = state.get("localization_state") if isinstance(state.get("localization_state"), dict) else None
+            map_name = str(state.get("map_name") or "")
+            loc_mode = str(state.get("localization_mode") or "").strip().lower()
+
+    if loc_mode not in ("2d", "3d"):
+        loc_mode = await asyncio.to_thread(vmaps.read_localization_mode)
+    norm = _normalize_loc3d_state(raw_loc)
+
+    # 异步 3D 切图刚完成时，去重触发一次缓存失效与全局 map_changed 广播
+    sw_state = norm["switchState"]
+    sw_id = norm["switchId"]
+    if online and sw_id and sw_state in ("succeeded", "index_save_failed"):
+        last_sw = getattr(request.app.state, "_last_loc3d_broadcast_switch_id", "")
+        if last_sw != sw_id:
+            request.app.state._last_loc3d_broadcast_switch_id = sw_id
+            request.app.state.jarvis.invalidate_map_cache()
+            target_entry = norm["targetMapEntry"] or map_name
+            request.app.state.bus.broadcast(
+                "map_changed",
+                {
+                    "id": target_entry.split("/")[0] if "/" in target_entry else target_entry,
+                    "name": target_entry,
+                    "dimension": "3d",
+                    "localizationMode": loc_mode,
+                    "reloaded": True,
+                    "vehicleOnline": True,
+                    "sameMap": False,
+                    "needRelocalizeHint": True,
+                    "indexSaved": norm["indexSaved"],
+                    "loc3dReloaded": True,
+                    "loc3dSwitchPending": False,
+                    "switchId": sw_id,
+                    "ts": now_ms(),
+                },
+            )
+
+    return {
+        "succeed": True,
+        "vehicleOnline": online,
+        "localizationMode": loc_mode,
+        "mapName": map_name,
+        "configuredName": configured_name,
+        "state": norm,
+    }
+
+
+@router.post("/api/hmi/maps/save-index")
+async def hmi_save_map_index(request: Request, client_id: str = Depends(auth)):
+    """索引写入失败后，核对活动地图并重试原子保存启动选择 map.json。"""
+    denied = _need_map_write_access(request, client_id)
+    if denied:
+        return denied
+    body = await read_body(request)
+    raw_name = str(body.get("name") or "").strip()
+    if not raw_name:
+        return JSONResponse(
+            status_code=400,
+            content={"succeed": False, "error": "invalid_params", "message": "缺少目标地图标识"},
+        )
+    vmaps = _vmaps(request)
+    try:
+        doc = await asyncio.to_thread(vmaps.read_map_document, raw_name)
+    except VehicleMapError as exc:
+        return _map_err_response(exc)
+    map_entry = str(doc["mapEntry"])
+    dimension = str(doc.get("dimension") or "2d")
+    state, online = await _fetch_jarvis_state(request)
+    loc_mode = _effective_localization_mode(request, state, online)
+    if dimension != loc_mode:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "succeed": False,
+                "error": "map_mode_mismatch",
+                "message": "目标地图维度与当前定位模式不匹配，禁止保存启动索引",
+            },
+        )
+    if online:
+        try:
+            res = await request.app.state.jarvis.control("map_index", {"name": map_entry}, timeout=15.0)
+        except JarvisError as exc:
+            is_timeout = "timed out" in str(exc).lower() or "timeout" in str(exc).lower()
+            return JSONResponse(
+                status_code=504 if is_timeout else 502,
+                content={
+                    "succeed": False,
+                    "error": "jarvis_save_index_timeout" if is_timeout else "jarvis_save_index_unreachable",
+                    "message": "车端保存启动索引通信超时或中断，请稍后重试",
+                },
+            )
+        if not isinstance(res, dict) or res.get("succeed") is not True:
+            if not isinstance(res, dict) or "succeed" not in res:
+                return JSONResponse(
+                    status_code=502,
+                    content={
+                        "succeed": False,
+                        "error": "jarvis_invalid_response",
+                        "message": "车端未支持或未确认保存启动索引（活动地图核对未通过），未改写 map.json",
+                    },
+                )
+            err_code = str(res.get("error") or "index_write_failed")
+            err_msg = str(res.get("message") or "运行地图已切换，启动选择未保存")
+            status = 409 if err_code in {"loc3d_switch_in_progress", "active_map_mismatch", "map_mode_mismatch", "robot_moving"} else 500
+            return JSONResponse(
+                status_code=status,
+                content={"succeed": False, "error": err_code, "message": err_msg},
+            )
+        configured_now, _ = await asyncio.to_thread(vmaps.read_configured_map)
+        if configured_now != map_entry:
+            try:
+                await asyncio.to_thread(vmaps.write_configured_map, map_entry)
+            except VehicleMapError as exc:
+                return _map_err_response(exc)
+        request.app.state.bus.broadcast(
+            "map_changed",
+            {
+                "id": str(doc["name"]),
+                "name": map_entry,
+                "dimension": str(doc.get("dimension") or "3d"),
+                "localizationMode": _effective_localization_mode(request, state, online),
+                "reloaded": True,
+                "vehicleOnline": True,
+                "indexSaved": True,
+                "ts": now_ms(),
+            },
+        )
+        return {
+            "succeed": True,
+            "indexSaved": True,
+            "name": map_entry,
+            "message": str((res or {}).get("message") or "已保存下次启动使用的地图索引"),
+        }
+
+    try:
+        await asyncio.to_thread(vmaps.write_configured_map, map_entry)
+    except VehicleMapError as exc:
+        return _map_err_response(exc)
+    return {
+        "succeed": True,
+        "indexSaved": True,
+        "name": map_entry,
+        "message": "车端离线：已写入启动选择 map.json",
+    }
 
 
 @router.get("/api/hmi/maps/{name:path}/thumbnail")
@@ -1033,7 +1321,9 @@ async def hmi_activate_map(name: str, request: Request, client_id: str = Depends
     denied = _need_map_write_access(request, client_id)
     if denied:
         return denied
-    return await _activate_vehicle_map(request, name)
+    body = await read_body(request)
+    reload_3d = bool(body.get("reload3d") or body.get("reload_3d")) if isinstance(body, dict) else False
+    return await _activate_vehicle_map(request, name, reload_3d=reload_3d)
 
 
 @router.get("/api/hmi/maps/{name:path}")

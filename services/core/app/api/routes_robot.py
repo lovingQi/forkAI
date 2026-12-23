@@ -125,7 +125,7 @@ async def _control_autodrive(request: Request, body: dict):
 async def control(action: str, request: Request, client_id: str = Depends(auth)):
     if action in ("motor", "safe"):
         return JSONResponse(status_code=403, content={"succeed": False, "error": "use_console"})
-    if action in ("map", "map_mode"):
+    if action in ("map", "map_mode", "map_index"):
         return JSONResponse(status_code=403, content={"succeed": False, "error": "use_hmi_maps"})
     if action == "dock":
         return JSONResponse(status_code=410, content={"succeed": False, "error": "deprecated_use_charge"})

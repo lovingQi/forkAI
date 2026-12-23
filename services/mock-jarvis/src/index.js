@@ -50,7 +50,16 @@ function writeLocalizationMode(mode) {
   }
 }
 
-const RESERVED_ASSET_IDS = new Set(['map.json', 'map_mode.json', 'mode', '3d', 'publish-draft', 'publish-3d'])
+const RESERVED_ASSET_IDS = new Set([
+  'map.json',
+  'map_mode.json',
+  'mode',
+  '3d',
+  'publish-draft',
+  'publish-3d',
+  'localization-state',
+  'save-index'
+])
 const COMPAT_3D_MAP_PREFIX = '__3d_map_2d__'
 
 function isValidAssetId(id) {
@@ -107,10 +116,13 @@ function resolveMapEntry(name) {
       return { ok: false, error: 'invalid_map_file', message: '地图包缺少有效的 2D 导航地图文件' }
     }
     let is3dPackage = false
+    let projectName = ''
     if (cloudRep) {
       const pcdPath = path.resolve(pkgDir, cloudRep.path)
       const loc = proj.localization
+      projectName = typeof proj.name === 'string' ? proj.name.trim() : ''
       if (
+        !projectName ||
         !pcdPath.startsWith(path.resolve(pkgDir) + path.sep) ||
         !fs.existsSync(pcdPath) ||
         !loc ||
@@ -121,11 +133,19 @@ function resolveMapEntry(name) {
         !Number.isInteger(loc.version) ||
         loc.version < 1
       ) {
-        return { ok: false, error: 'invalid_map_file', message: '3D 地图包缺少点云或 localization 身份' }
+        return { ok: false, error: 'invalid_map_file', message: '3D 地图包缺少点云、顶层 name 或 localization 身份' }
       }
       is3dPackage = true
     }
-    return { ok: true, name: s, isPackage: true, is3dPackage, map2dPath, projectPath: projPath }
+    return {
+      ok: true,
+      name: s,
+      isPackage: true,
+      is3dPackage,
+      projectName,
+      map2dPath,
+      projectPath: path.resolve(projPath)
+    }
   } catch (e) {
     return { ok: false, error: 'invalid_map_file', message: e.message }
   }
@@ -991,6 +1011,124 @@ function activeFaultsPayload() {
   return list
 }
 
+const PHASE_CODES = {
+  WAITING_SENSORS: 0,
+  LOADING_MAP: 1,
+  WAITING_MAP: 2,
+  WAITING_INITIAL_POSE: 3,
+  INITIALIZING: 4,
+  TRACKING: 5,
+  ERROR: 100
+}
+
+const loc3d = {
+  available: true,
+  phase: 5,
+  phase_name: 'TRACKING',
+  scan_seen: true,
+  odom_available: true,
+  map_loading: false,
+  map_ready: true,
+  initialized: true,
+  health_available: true,
+  map_epoch: 1,
+  active_map_name: '',
+  active_map_path: '',
+  last_map_error: '',
+  detail: 'localization health is available',
+  updated_at_ms: Date.now(),
+  switch_active: false,
+  switch_state: 'idle',
+  switch_id: '',
+  target_map_entry: '',
+  target_map_name: '',
+  target_map_path: '',
+  old_epoch: 0,
+  index_saved: true,
+  switch_error: '',
+  switch_message: '',
+  timer: null,
+  seq: 0
+}
+
+const loc3dDebug = {
+  delayMs: 250,
+  rejectMessage: '',
+  failError: '',
+  enterError: '',
+  timeoutError: '',
+  indexSaveFailed: false,
+  mapIndexInvalidResponse: false
+}
+
+function writeStrictMapIndex(entry, loadedName) {
+  if (loc3dDebug.indexSaveFailed) return false
+  try {
+    const cfgPath = path.join(MAP_DIR, 'map.json')
+    let payload
+    if (entry.isPackage) {
+      const assetId = loadedName.split('/')[0]
+      const compatName = `${COMPAT_3D_MAP_PREFIX}${assetId}.json`
+      const compatPath = path.join(MAP_DIR, compatName)
+      const tmpCompat = path.join(MAP_DIR, `.mock_compat_${process.pid}_${Date.now()}.tmp`)
+      try {
+        fs.linkSync(entry.map2dPath, tmpCompat)
+      } catch {
+        fs.copyFileSync(entry.map2dPath, tmpCompat)
+      }
+      fs.renameSync(tmpCompat, compatPath)
+      payload = { name: compatName, project: loadedName }
+    } else {
+      payload = { name: loadedName }
+    }
+    const tmpPath = path.join(MAP_DIR, `.mock_map_tmp_${process.pid}_${Date.now()}.json`)
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + '\n', 'utf8')
+    fs.renameSync(tmpPath, cfgPath)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function syncLoc3dBaselineFromCurrentMap() {
+  const cur = resolveMapEntry(state.map_name)
+  if (cur.ok && cur.is3dPackage) {
+    loc3d.active_map_name = cur.projectName
+    loc3d.active_map_path = cur.projectPath
+    loc3d.map_ready = true
+  }
+}
+
+function loc3dPayload() {
+  const is3d = state.localization_mode === '3d'
+  return {
+    available: is3d ? !!loc3d.available : false,
+    phase: loc3d.phase,
+    phase_name: loc3d.phase_name,
+    scan_seen: !!loc3d.scan_seen,
+    odom_available: !!loc3d.odom_available,
+    map_loading: !!loc3d.map_loading,
+    map_ready: !!loc3d.map_ready,
+    initialized: !!loc3d.initialized,
+    health_available: !!loc3d.health_available,
+    map_epoch: loc3d.map_epoch,
+    active_map_name: loc3d.active_map_name,
+    active_map_path: loc3d.active_map_path,
+    last_map_error: loc3d.last_map_error,
+    detail: loc3d.detail,
+    updated_at_ms: loc3d.updated_at_ms,
+    switch_state: loc3d.switch_state,
+    switch_id: loc3d.switch_id,
+    target_map_entry: loc3d.target_map_entry,
+    target_map_name: loc3d.target_map_name,
+    target_map_path: loc3d.target_map_path,
+    old_epoch: loc3d.old_epoch,
+    index_saved: !!loc3d.index_saved,
+    switch_error: loc3d.switch_error,
+    switch_message: loc3d.switch_message
+  }
+}
+
 function lowPayload() {
   return {
     type: 'low',
@@ -1001,6 +1139,7 @@ function lowPayload() {
     status: `${state.mode},${state.substatus}`, // 真车: status="mode,status"（JWebService.cpp:154）
     map_name: state.map_name,
     localization_mode: state.localization_mode,
+    ...(state.omitLocalizationState ? {} : { localization_state: loc3dPayload() }),
     score: state.score,
     battery: state.battery,
     charing: state.charing,
@@ -1211,6 +1350,17 @@ function handleControl(action, payload) {
       break
     case 'map': {
       const target = String(p.name || '').trim()
+      const reload3d = !!p.reload_3d
+      if (loc3d.switch_active) {
+        return {
+          succeed: false,
+          error: 'loc3d_switch_in_progress',
+          message: '已有 3D 地图切换任务正在进行，请等待当前切换完成',
+          map_name: state.map_name,
+          switch_id: loc3d.switch_id,
+          target_map_name: loc3d.target_map_entry
+        }
+      }
       if (isMoving()) {
         return { succeed: false, error: 'robot_moving', message: '车辆运动中，禁止切换或重载地图', map_name: state.map_name }
       }
@@ -1229,59 +1379,242 @@ function handleControl(action, payload) {
         return { succeed: false, error: 'map_mode_mismatch', message: '当前为 3D 定位模式，禁止切换到 2D 地图', map_name: state.map_name }
       }
       const prevName = state.map_name
+
+      // 3D 模式：同图且活动地图一致时仅同步重载 2D 路网；跨图或强制 reload_3d 时走 Traverse 异步 LoadMap 流程
+      if (locMode === '3d') {
+        if (!loc3d.active_map_path && prevName) syncLoc3dBaselineFromCurrentMap()
+        const same2dOnly =
+          !reload3d &&
+          prevName === target &&
+          loc3d.available &&
+          loc3d.phase_name !== 'ERROR' &&
+          !loc3d.map_loading &&
+          loc3d.map_ready &&
+          loc3d.active_map_path === entry.projectPath &&
+          loc3d.active_map_name === entry.projectName
+
+        if (!same2dOnly) {
+          if (!loc3d.available) {
+            return {
+              succeed: false,
+              error: 'loc3d_service_unavailable',
+              message: '3D 定位服务不可达，未修改当前地图',
+              map_name: state.map_name
+            }
+          }
+          if (loc3d.phase_name === 'ERROR') {
+            return {
+              succeed: false,
+              error: 'loc3d_node_error',
+              message: `3D 定位节点处于 ERROR 状态，停止切图${loc3d.detail ? '：' + loc3d.detail : ''}`,
+              map_name: state.map_name
+            }
+          }
+          if (loc3d.map_loading) {
+            return {
+              succeed: false,
+              error: 'loc3d_busy',
+              message: '3D 定位节点正在加载地图，请等待完成后重试',
+              map_name: state.map_name
+            }
+          }
+          if (loc3dDebug.rejectMessage) {
+            const msg = loc3dDebug.rejectMessage
+            return {
+              succeed: false,
+              error: 'loc3d_rejected',
+              message: `3D 定位节点拒绝加载：${msg}`,
+              map_name: state.map_name
+            }
+          }
+
+          const oldEpoch = loc3d.map_epoch
+          loc3d.seq += 1
+          const switchId = `sw3d_${Date.now()}_${loc3d.seq}`
+          loc3d.switch_active = true
+          loc3d.switch_state = 'loading'
+          loc3d.switch_id = switchId
+          loc3d.target_map_entry = target
+          loc3d.target_map_name = entry.projectName
+          loc3d.target_map_path = entry.projectPath
+          loc3d.old_epoch = oldEpoch
+          loc3d.index_saved = false
+          loc3d.switch_error = ''
+          loc3d.switch_message = '已提交 3D 地图加载请求，等待定位节点生效'
+          loc3d.map_loading = true
+          loc3d.phase = PHASE_CODES.LOADING_MAP
+          loc3d.phase_name = 'LOADING_MAP'
+          loc3d.last_map_error = ''
+          loc3d.detail = 'loading 3d map'
+          loc3d.updated_at_ms = Date.now()
+
+          if (loc3d.timer) clearTimeout(loc3d.timer)
+          const delay = Math.max(0, Number(loc3dDebug.delayMs) || 0)
+          loc3d.timer = setTimeout(() => {
+            loc3d.timer = null
+            loc3d.map_loading = false
+            loc3d.updated_at_ms = Date.now()
+            if (loc3dDebug.enterError) {
+              loc3d.switch_active = false
+              loc3d.index_saved = true
+              loc3d.phase = PHASE_CODES.ERROR
+              loc3d.phase_name = 'ERROR'
+              loc3d.last_map_error = loc3dDebug.enterError
+              loc3d.detail = loc3dDebug.enterError
+              loc3d.switch_state = 'error'
+              loc3d.switch_error = 'loc3d_node_error'
+              loc3d.switch_message = `3D 定位节点异常：${loc3dDebug.enterError}`
+              return
+            }
+            if (loc3dDebug.timeoutError) {
+              loc3d.switch_active = false
+              loc3d.index_saved = true
+              loc3d.phase = loc3d.map_ready ? PHASE_CODES.TRACKING : PHASE_CODES.WAITING_MAP
+              loc3d.phase_name = loc3d.map_ready ? 'TRACKING' : 'WAITING_MAP'
+              loc3d.detail = loc3dDebug.timeoutError
+              loc3d.switch_state = 'timeout'
+              loc3d.switch_error = 'loc3d_load_timeout'
+              loc3d.switch_message = `3D 地图加载超时：${loc3dDebug.timeoutError}`
+              return
+            }
+            if (loc3dDebug.failError) {
+              loc3d.switch_active = false
+              loc3d.index_saved = true
+              loc3d.phase = loc3d.map_ready ? PHASE_CODES.TRACKING : PHASE_CODES.WAITING_MAP
+              loc3d.phase_name = loc3d.map_ready ? 'TRACKING' : 'WAITING_MAP'
+              loc3d.last_map_error = loc3dDebug.failError
+              loc3d.detail = 'prepare failed; previous map retained'
+              loc3d.switch_state = 'failed'
+              loc3d.switch_error = 'loc3d_load_failed'
+              loc3d.switch_message = `3D 地图加载失败（已保留原启动索引）：${loc3dDebug.failError}`
+              return
+            }
+
+            // 模拟安装生效：map_epoch 递增，进入 WAITING_INITIAL_POSE，随后切 2D 路网并写 map.json
+            loc3d.map_epoch = oldEpoch + 1
+            loc3d.map_ready = true
+            loc3d.active_map_name = entry.projectName
+            loc3d.active_map_path = entry.projectPath
+            loc3d.last_map_error = ''
+            loc3d.phase = PHASE_CODES.WAITING_INITIAL_POSE
+            loc3d.phase_name = 'WAITING_INITIAL_POSE'
+            loc3d.initialized = false
+            loc3d.health_available = false
+            loc3d.detail = 'map ready, waiting initial pose'
+
+            const loaded = loadMapFile(target)
+            if (!loaded.ok) {
+              loc3d.switch_active = false
+              loc3d.switch_state = 'failed'
+              loc3d.switch_error = 'map_2d_reload_failed'
+              loc3d.switch_message = `3D 定位地图已加载，但 2D 路网重载失败：${loaded.message}`
+              return
+            }
+            state.map_name = loaded.name
+            const savedIdx = writeStrictMapIndex(entry, loaded.name)
+            loc3d.switch_active = false
+            loc3d.index_saved = savedIdx
+            if (!savedIdx) {
+              loc3d.switch_state = 'index_save_failed'
+              loc3d.switch_error = 'index_write_failed'
+              loc3d.switch_message = '运行地图已切换，启动选择未保存'
+            } else {
+              loc3d.switch_state = 'succeeded'
+              loc3d.switch_error = ''
+              loc3d.switch_message = '3D 地图已生效，请确认或设置初始位姿'
+            }
+          }, delay)
+
+          return {
+            succeed: true,
+            accepted: true,
+            status: 'loading',
+            switch_id: switchId,
+            map_name: state.map_name,
+            target_map_name: target,
+            target_project_name: entry.projectName,
+            target_project_path: entry.projectPath,
+            old_epoch: oldEpoch,
+            localization_mode: locMode,
+            reloaded: false,
+            changed: false,
+            need_relocalize: true,
+            loc3d_reloaded: false,
+            loc3d_switch_pending: true,
+            message: '已提交 3D 地图加载请求，正在等待定位节点生效'
+          }
+        }
+      }
+
       const loaded = loadMapFile(target)
       if (!loaded.ok) {
         return { succeed: false, error: loaded.error, message: loaded.message, map_name: state.map_name }
       }
       state.map_name = loaded.name
-      try {
-        const cfgPath = path.join(MAP_DIR, 'map.json')
-        let existing = {}
-        if (fs.existsSync(cfgPath)) {
-          try {
-            const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) existing = parsed
-          } catch {
-            existing = {}
-          }
-        }
-        if (entry.isPackage) {
-          const assetId = loaded.name.split('/')[0]
-          const compatName = `${COMPAT_3D_MAP_PREFIX}${assetId}.json`
-          const compatPath = path.join(MAP_DIR, compatName)
-          const tmpCompat = path.join(MAP_DIR, `.mock_compat_${process.pid}_${Date.now()}.tmp`)
-          try { fs.linkSync(entry.map2dPath, tmpCompat) } catch { fs.copyFileSync(entry.map2dPath, tmpCompat) }
-          fs.renameSync(tmpCompat, compatPath)
-          existing.name = compatName
-          existing.project = loaded.name
-        } else {
-          existing.name = loaded.name
-          delete existing.project
-        }
-        const tmpPath = path.join(MAP_DIR, `.mock_map_tmp_${process.pid}_${Date.now()}.json`)
-        fs.writeFileSync(tmpPath, JSON.stringify(existing, null, 2) + '\n', 'utf8')
-        fs.renameSync(tmpPath, cfgPath)
-      } catch {
-        /* ignore if map dir is read-only */
-      }
+      const savedIdx = writeStrictMapIndex(entry, loaded.name)
       const switched = prevName !== loaded.name
-      const loc3dSwitchPending = locMode === '3d' && switched
       return {
         succeed: true,
+        status: savedIdx ? 'reloaded' : 'index_save_failed',
         map_name: state.map_name,
         localization_mode: locMode,
         reloaded: true,
         changed: loaded.changed,
         need_relocalize: switched,
+        index_saved: savedIdx,
         loc3d_reloaded: false,
-        loc3d_switch_pending: loc3dSwitchPending,
-        ...(loc3dSwitchPending ? { loc3d_message: '已切换 map.json 与 2D 路网，3D 定位热切换服务待接入' } : {})
+        loc3d_switch_pending: false,
+        ...(!savedIdx ? { error: 'index_write_failed', message: '运行地图已切换，启动选择未保存' } : {})
       }
+    }
+    case 'map_index': {
+      if (loc3dDebug.mapIndexInvalidResponse) {
+        return {}
+      }
+      const target = String(p.name || '').trim()
+      if (loc3d.switch_active) {
+        return { succeed: false, error: 'loc3d_switch_in_progress', message: '3D 地图正在切换中，禁止写入启动索引' }
+      }
+      const entry = resolveMapEntry(target)
+      if (!entry.ok) {
+        return { succeed: false, error: entry.error, message: entry.message }
+      }
+      if (state.localization_mode === '3d') {
+        if (!entry.is3dPackage) {
+          return { succeed: false, error: 'map_mode_mismatch', message: '当前为 3D 定位模式，禁止保存 2D 地图为启动选择' }
+        }
+        const match =
+          loc3d.available &&
+          loc3d.phase_name !== 'ERROR' &&
+          !loc3d.map_loading &&
+          loc3d.map_ready &&
+          loc3d.active_map_name === entry.projectName &&
+          loc3d.active_map_path === entry.projectPath &&
+          !loc3d.last_map_error
+        if (!match) {
+          return { succeed: false, error: 'active_map_mismatch', message: '当前定位活动地图与目标地图不一致，拒绝写入启动索引' }
+        }
+      }
+      const ok = writeStrictMapIndex(entry, entry.name)
+      if (!ok) {
+        return { succeed: false, error: 'index_write_failed', message: '运行地图已切换，启动选择未保存' }
+      }
+      if (loc3d.target_map_entry === entry.name || loc3d.switch_state === 'index_save_failed') {
+        loc3d.switch_state = 'succeeded'
+        loc3d.index_saved = true
+        loc3d.switch_error = ''
+        loc3d.switch_message = '启动选择已保存'
+      }
+      loc3d.updated_at_ms = Date.now()
+      return { succeed: true, index_saved: true, map_name: entry.name, message: '已保存下次启动使用的地图索引' }
     }
     case 'map_mode': {
       const normalized = String(p.mode || '').trim().toLowerCase()
       if (normalized !== '2d' && normalized !== '3d') {
         return { succeed: false, error: 'invalid_localization_mode', message: '定位模式仅支持 2d 或 3d', map_name: state.map_name }
+      }
+      if (loc3d.switch_active) {
+        return { succeed: false, error: 'loc3d_switch_in_progress', message: '3D 地图切换进行中，禁止切换定位模式', map_name: state.map_name }
       }
       if (isMoving()) {
         return { succeed: false, error: 'robot_moving', message: '车辆运动中，禁止切换定位模式', map_name: state.map_name }
@@ -1310,6 +1643,14 @@ function handleControl(action, payload) {
         const th = Number(p.poseTh)
         if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(th)) {
           state.pose = [x, y, th]
+          if (state.localization_mode === '3d' && loc3d.map_ready && !loc3d.map_loading && loc3d.phase_name !== 'ERROR') {
+            loc3d.phase = PHASE_CODES.TRACKING
+            loc3d.phase_name = 'TRACKING'
+            loc3d.initialized = true
+            loc3d.health_available = true
+            loc3d.detail = 'localization health is available'
+            loc3d.updated_at_ms = Date.now()
+          }
           console.log(`【mock车】localize pose=${x},${y},${th}`)
         }
       }
@@ -1341,6 +1682,17 @@ const server = http.createServer((req, res) => {
   if (req.method === 'OPTIONS') return sendJson(res, 200, {})
 
   if (req.method === 'GET' && path === '/api/state') return sendJson(res, 200, statePayload())
+  if (req.method === 'GET' && path === '/api/localization/state') {
+    if (state.localization_mode === '3d' && !loc3d.active_map_path && state.map_name) {
+      syncLoc3dBaselineFromCurrentMap()
+    }
+    return sendJson(res, 200, {
+      succeed: true,
+      localization_mode: state.localization_mode,
+      map_name: state.map_name,
+      ...loc3dPayload()
+    })
+  }
   if (req.method === 'GET' && path === '/api/map') {
     return sendJson(res, 200, { name: state.map_name, data: mapData })
   }
@@ -1357,6 +1709,76 @@ const server = http.createServer((req, res) => {
         /* ignore */
       }
       sendJson(res, 200, applyConfig(payload))
+    })
+    return
+  }
+
+  // 调试端点（仅供联调测试）：注入 3D 定位异步切图与 Traverse 状态
+  if (req.method === 'POST' && path === '/api/debug/loc3d') {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      let p = {}
+      try {
+        p = body ? JSON.parse(body) : {}
+      } catch {
+        /* ignore */
+      }
+      if (p.reset) {
+        if (loc3d.timer) {
+          clearTimeout(loc3d.timer)
+          loc3d.timer = null
+        }
+        loc3d.available = true
+        loc3d.phase = PHASE_CODES.TRACKING
+        loc3d.phase_name = 'TRACKING'
+        loc3d.map_loading = false
+        loc3d.map_ready = true
+        loc3d.initialized = true
+        loc3d.health_available = true
+        loc3d.last_map_error = ''
+        loc3d.detail = 'localization health is available'
+        loc3d.switch_active = false
+        loc3d.switch_state = 'idle'
+        loc3d.switch_id = ''
+        loc3d.target_map_entry = ''
+        loc3d.target_map_name = ''
+        loc3d.target_map_path = ''
+        loc3d.index_saved = true
+        loc3d.switch_error = ''
+        loc3d.switch_message = ''
+        loc3dDebug.delayMs = 250
+        loc3dDebug.rejectMessage = ''
+        loc3dDebug.failError = ''
+        loc3dDebug.enterError = ''
+        loc3dDebug.timeoutError = ''
+        loc3dDebug.indexSaveFailed = false
+        loc3dDebug.mapIndexInvalidResponse = false
+        syncLoc3dBaselineFromCurrentMap()
+      }
+      if (p.delay_ms !== undefined) loc3dDebug.delayMs = Math.max(0, Number(p.delay_ms) || 0)
+      if (p.reject_message !== undefined) loc3dDebug.rejectMessage = String(p.reject_message || '')
+      if (p.fail_error !== undefined) loc3dDebug.failError = String(p.fail_error || '')
+      if (p.enter_error !== undefined) loc3dDebug.enterError = String(p.enter_error || '')
+      if (p.timeout_error !== undefined) loc3dDebug.timeoutError = String(p.timeout_error || '')
+      if (p.index_save_failed !== undefined) loc3dDebug.indexSaveFailed = !!p.index_save_failed
+      if (p.map_index_invalid_response !== undefined) loc3dDebug.mapIndexInvalidResponse = !!p.map_index_invalid_response
+      if (p.available !== undefined) loc3d.available = !!p.available
+      if (p.map_loading !== undefined) loc3d.map_loading = !!p.map_loading
+      if (p.map_ready !== undefined) loc3d.map_ready = !!p.map_ready
+      if (p.initialized !== undefined) loc3d.initialized = !!p.initialized
+      if (p.health_available !== undefined) loc3d.health_available = !!p.health_available
+      if (p.phase_name !== undefined) {
+        loc3d.phase_name = String(p.phase_name || '')
+        if (Object.prototype.hasOwnProperty.call(PHASE_CODES, loc3d.phase_name)) {
+          loc3d.phase = PHASE_CODES[loc3d.phase_name]
+        }
+      }
+      if (p.last_map_error !== undefined) loc3d.last_map_error = String(p.last_map_error || '')
+      if (p.detail !== undefined) loc3d.detail = String(p.detail || '')
+      if (p.omit_localization_state !== undefined) state.omitLocalizationState = !!p.omit_localization_state
+      loc3d.updated_at_ms = Date.now()
+      sendJson(res, 200, { succeed: true, localization_state: loc3dPayload(), debug: { ...loc3dDebug } })
     })
     return
   }

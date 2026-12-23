@@ -35,6 +35,90 @@ export interface RobotSize {
   length_rear: number
 }
 
+export interface LocalizationStateSnapshot {
+  available: boolean
+  phase: number
+  phaseName: string
+  scanSeen: boolean
+  odomAvailable: boolean
+  mapLoading: boolean
+  mapReady: boolean
+  initialized: boolean
+  healthAvailable: boolean
+  mapEpoch: number
+  activeMapName: string
+  activeMapPath: string
+  lastMapError: string
+  detail: string
+  updatedAtMs: number
+  switchState: 'idle' | 'loading' | 'succeeded' | 'failed' | 'error' | 'timeout' | 'index_save_failed' | string
+  switchId: string
+  targetMapEntry: string
+  targetMapName: string
+  targetMapPath: string
+  oldEpoch: number
+  indexSaved: boolean
+  switchError: string
+  switchMessage: string
+}
+
+function parseLocalizationState(raw: any): LocalizationStateSnapshot | null {
+  if (!raw || typeof raw !== 'object') return null
+  return {
+    available: Boolean(raw.available),
+    phase: Number(raw.phase) || 0,
+    phaseName: String(raw.phase_name ?? raw.phaseName ?? ''),
+    scanSeen: Boolean(raw.scan_seen ?? raw.scanSeen),
+    odomAvailable: Boolean(raw.odom_available ?? raw.odomAvailable),
+    mapLoading: Boolean(raw.map_loading ?? raw.mapLoading),
+    mapReady: Boolean(raw.map_ready ?? raw.mapReady),
+    initialized: Boolean(raw.initialized),
+    healthAvailable: Boolean(raw.health_available ?? raw.healthAvailable),
+    mapEpoch: Number(raw.map_epoch ?? raw.mapEpoch) || 0,
+    activeMapName: String(raw.active_map_name ?? raw.activeMapName ?? ''),
+    activeMapPath: String(raw.active_map_path ?? raw.activeMapPath ?? ''),
+    lastMapError: String(raw.last_map_error ?? raw.lastMapError ?? ''),
+    detail: String(raw.detail ?? ''),
+    updatedAtMs: Number(raw.updated_at_ms ?? raw.updatedAtMs) || 0,
+    switchState: String(raw.switch_state ?? raw.switchState ?? 'idle'),
+    switchId: String(raw.switch_id ?? raw.switchId ?? ''),
+    targetMapEntry: String(raw.target_map_entry ?? raw.targetMapEntry ?? ''),
+    targetMapName: String(raw.target_map_name ?? raw.targetMapName ?? ''),
+    targetMapPath: String(raw.target_map_path ?? raw.targetMapPath ?? ''),
+    oldEpoch: Number(raw.old_epoch ?? raw.oldEpoch) || 0,
+    indexSaved: raw.index_saved !== undefined ? Boolean(raw.index_saved) : raw.indexSaved !== undefined ? Boolean(raw.indexSaved) : true,
+    switchError: String(raw.switch_error ?? raw.switchError ?? ''),
+    switchMessage: String(raw.switch_message ?? raw.switchMessage ?? '')
+  }
+}
+
+function localizationStateEqual(a: LocalizationStateSnapshot | null, b: LocalizationStateSnapshot | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.available === b.available &&
+    a.phase === b.phase &&
+    a.phaseName === b.phaseName &&
+    a.scanSeen === b.scanSeen &&
+    a.odomAvailable === b.odomAvailable &&
+    a.mapLoading === b.mapLoading &&
+    a.mapReady === b.mapReady &&
+    a.initialized === b.initialized &&
+    a.healthAvailable === b.healthAvailable &&
+    a.mapEpoch === b.mapEpoch &&
+    a.activeMapName === b.activeMapName &&
+    a.activeMapPath === b.activeMapPath &&
+    a.lastMapError === b.lastMapError &&
+    a.detail === b.detail &&
+    a.switchState === b.switchState &&
+    a.switchId === b.switchId &&
+    a.targetMapEntry === b.targetMapEntry &&
+    a.indexSaved === b.indexSaved &&
+    a.switchError === b.switchError &&
+    a.switchMessage === b.switchMessage
+  )
+}
+
 function parseTriple(s?: string): [number, number, number] {
   if (!s) return [0, 0, 0]
   const parts = s.split(',').map((v) => parseFloat(v))
@@ -160,6 +244,8 @@ export const useRobotStore = defineStore('robot', {
     status: '',
     mapName: '',
     localizationMode: '' as '' | '2d' | '3d',
+    localizationState: null as LocalizationStateSnapshot | null,
+    localizationStateReceivedAt: 0,
     mapVersion: 0,
     mapListVersion: 0,
     score: 0,
@@ -374,6 +460,18 @@ export const useRobotStore = defineStore('robot', {
       if ((msg.localization_mode === '2d' || msg.localization_mode === '3d') && this.localizationMode !== msg.localization_mode) {
         this.localizationMode = msg.localization_mode
       }
+      if (msg.localization_state !== undefined) {
+        const parsedLoc = parseLocalizationState(msg.localization_state)
+        if (!localizationStateEqual(this.localizationState, parsedLoc)) {
+          this.localizationState = parsedLoc
+          this.localizationStateReceivedAt = Date.now()
+        }
+      } else if (msg.type === 'low' || msg.alarm !== undefined) {
+        if (this.localizationState !== null) {
+          this.localizationState = null
+          this.localizationStateReceivedAt = Date.now()
+        }
+      }
       if (msg.score !== undefined && this.score !== msg.score) this.score = msg.score
       if (msg.battery !== undefined && this.battery !== msg.battery) this.battery = msg.battery
       if (msg.charing !== undefined) {
@@ -509,6 +607,8 @@ export const useRobotStore = defineStore('robot', {
       this.steerAngle = null
       this.wheelSpeed = null
       this.truckState = ''
+      this.localizationState = null
+      this.localizationStateReceivedAt = 0
       this.faults = emptyVehicleFaults()
       this.driverStatus = null
       this.faultsKnown = false

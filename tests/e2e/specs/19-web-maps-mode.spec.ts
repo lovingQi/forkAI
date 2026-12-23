@@ -63,14 +63,61 @@ test('用例19：手机/PC 端统一车端地图管理、2D/3D 定位模式切�
     await page.locator('[data-testid="publish-draft-modal"] input[type="checkbox"]').check()
     await page.getByTestId('publish-draft-confirm').click()
 
-    // 5. 自动回到车端地图列表，看到 3D 地图卡片（带 3D 角标、缩略图、无删除按钮）
+    // 5. 自动回到车端地图列表，看到 3D 地图卡片（带 3D 角标、缩略图、无删除按钮）以及分开显示的地图安装/定位跟踪状态
     await expect(page.getByTestId('vehicle-map-library')).toBeVisible({ timeout: 20_000 })
     const card3d = page.locator(`[data-testid="vehicle-map-card"][data-map-name="${asset3d}"]`)
     await expect(card3d).toBeVisible({ timeout: 10_000 })
     await expect(card3d.getByTestId('map-dimension-tag')).toHaveText('3D')
     await expect(card3d.locator('img.thumb-img')).toBeVisible({ timeout: 10_000 })
     await expect(card3d.getByRole('button', { name: /删除/ })).toHaveCount(0)
-    await expect(page.getByTestId('configured-map-name')).toHaveText(`${asset3d}/project.json`)
+    await expect(page.getByTestId('configured-map-name')).toHaveText(`${asset3d}/project.json`, { timeout: 10_000 })
+    await expect(page.getByTestId('loc3d-status-bar')).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByTestId('loc3d-install-badge')).toContainText('地图已生效', { timeout: 10_000 })
+    await expect(page.getByTestId('loc3d-tracking-badge')).toContainText('待设置初始位姿', { timeout: 10_000 })
+
+    // 5b. 模拟重定位后定位状态进入 TRACKING（定位跟踪中）
+    await request.post('/api/control/localize', {
+      headers: authHeaders,
+      data: { target: 'pose', poseX: 0, poseY: 0, poseTh: 0 }
+    })
+    await expect(page.getByTestId('loc3d-tracking-badge')).toContainText('定位跟踪中', { timeout: 10_000 })
+
+    // 5c. 异常态前端验收：发布第二张 3D 图并注入加载失败/ERROR/索引未保存重试闭环
+    await page.getByTestId('tab-mapping-drafts').click()
+    await page.locator('li', { hasText: '3D' }).first().getByTestId('publish-map').click()
+    await expect(page.getByTestId('publish-draft-modal')).toBeVisible()
+    const asset3d2 = `web-yard-3d-b-${Date.now().toString(36)}`
+    await page.getByTestId('publish-target-name').fill(asset3d2)
+    await page.locator('[data-testid="publish-draft-modal"] input[type="checkbox"]').uncheck()
+    await page.getByTestId('publish-draft-confirm').click()
+    await expect(page.getByTestId('vehicle-map-library')).toBeVisible({ timeout: 20_000 })
+    const card3d2 = page.locator(`[data-testid="vehicle-map-card"][data-map-name="${asset3d2}"]`)
+    await expect(card3d2).toBeVisible({ timeout: 10_000 })
+
+    // 5c-1. 注入 3D 加载失败 -> 地图安装角标必须显示红色「加载失败」，不得误报「已生效 · 启动选择未保存」
+    await request.post('http://127.0.0.1:8080/api/debug/loc3d', { data: { fail_error: 'pcd corrupted', delay_ms: 80 } })
+    await card3d2.getByTestId('map-activate-btn').click()
+    await page.getByRole('button', { name: '确认切换' }).click()
+    await expect(page.getByTestId('loc3d-install-badge')).toContainText('加载失败', { timeout: 10_000 })
+    await expect(page.getByTestId('loc3d-install-badge')).toHaveClass(/danger/)
+    await expect(page.getByTestId('map-index-unsaved-banner')).toHaveCount(0)
+
+    // 5c-2. 注入索引写入失败 -> 弹出「启动选择未保存」横幅并点击「重试保存启动选择」闭环成功
+    await request.post('http://127.0.0.1:8080/api/debug/loc3d', { data: { reset: true, delay_ms: 80, index_save_failed: true } })
+    await card3d2.getByTestId('map-activate-btn').click()
+    await page.getByRole('button', { name: '确认切换' }).click()
+    await expect(page.getByTestId('map-index-unsaved-banner')).toBeVisible({ timeout: 10_000 })
+    await request.post('http://127.0.0.1:8080/api/debug/loc3d', { data: { index_save_failed: false } })
+    await page.getByTestId('retry-save-map-index').click()
+    await expect(page.getByTestId('map-index-unsaved-banner')).toHaveCount(0, { timeout: 10_000 })
+    await expect(page.getByTestId('configured-map-name')).toHaveText(`${asset3d2}/project.json`, { timeout: 10_000 })
+
+    // 5c-3. 注入 ERROR 态 -> 地图安装显示红色「定位异常」、定位状态显示红色「定位异常 (ERROR)」
+    await request.post('http://127.0.0.1:8080/api/debug/loc3d', { data: { phase_name: 'ERROR', last_map_error: 'ndt fatal', detail: 'ndt fatal' } })
+    await expect(page.getByTestId('loc3d-install-badge')).toContainText('定位异常', { timeout: 10_000 })
+    await expect(page.getByTestId('loc3d-install-badge')).toHaveClass(/danger/)
+    await expect(page.getByTestId('loc3d-tracking-badge')).toContainText('定位异常 (ERROR)', { timeout: 10_000 })
+    await request.post('http://127.0.0.1:8080/api/debug/loc3d', { data: { reset: true } })
 
     // 6. 打开 3D 地图编辑器：隐藏「另存为」、确认深色 HUD 下主按钮文字为深色（非绿底白字）
     await card3d.getByTestId('map-edit-btn').click()

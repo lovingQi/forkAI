@@ -223,6 +223,17 @@ const savedFlows = ref<FlowSummary[] | null>(null)
 // 单一严格告警优先级：离线 > 急停 > 定位丢失 > 避障受阻 > 其它告警 > 避障关 > 低电量 > 定位分低
 const isOnline = computed(() => robot.connected)
 const isEstop = computed(() => isOnline.value && robot.alarm === 'estop')
+const loc3d = computed(() => (isOnline.value && robot.localizationMode === '3d' ? robot.localizationState : null))
+const isLoc3dError = computed(() => Boolean(loc3d.value?.available && (loc3d.value.phaseName === 'ERROR' || loc3d.value.phase === 100)))
+const isLoc3dLoading = computed(() =>
+  Boolean(loc3d.value?.available && (loc3d.value.mapLoading || loc3d.value.phaseName === 'LOADING_MAP' || loc3d.value.switchState === 'loading'))
+)
+const isLoc3dWaitInitPose = computed(() =>
+  Boolean(loc3d.value?.available && loc3d.value.mapReady && !loc3d.value.mapLoading && loc3d.value.phaseName === 'WAITING_INITIAL_POSE')
+)
+const isLoc3dInitializing = computed(() =>
+  Boolean(loc3d.value?.available && loc3d.value.mapReady && !loc3d.value.mapLoading && loc3d.value.phaseName === 'INITIALIZING')
+)
 const isLost = computed(() => isOnline.value && !isEstop.value && robot.alarm === 'lost')
 const avoidEnabled = computed(() => consoleStore.status?.avoidEnabled !== false && robot.safe !== false)
 
@@ -252,6 +263,7 @@ const faultBadgeCount = computed(() => {
 const anyAlarm = computed(
   () =>
     Boolean(topActiveFault.value) ||
+    isLoc3dError.value ||
     (isOnline.value && (isEstop.value || isLost.value || obstacleAlert.value || hasOtherAlarm.value))
 )
 
@@ -268,6 +280,7 @@ const alarm = computed(() => {
   if (isLost.value) return '定位丢失'
   if (obstacleDir.value) return OBSTACLE_META[obstacleDir.value].label
   if (topActiveFault.value) return topActiveFault.value.title
+  if (isLoc3dError.value) return '3D 定位异常'
   if (!isOnline.value) return robot.directOnline ? '正常' : '离线'
   if (hasOtherAlarm.value) return robot.alarm
   if (unresetTaskError.value) return unresetTaskError.value.title
@@ -295,13 +308,13 @@ const alarmTextClass = computed(() => {
 
 const locRingTone = computed<'ok' | 'warn' | 'danger'>(() => {
   if (!isOnline.value) return 'ok'
-  if (isLost.value) return 'danger'
-  if (isLocScoreLow(robot.score)) return 'warn'
+  if (isLost.value || isLoc3dError.value) return 'danger'
+  if (isLoc3dLoading.value || isLoc3dWaitInitPose.value || isLoc3dInitializing.value || isLocScoreLow(robot.score)) return 'warn'
   return 'ok'
 })
 
 const stageTone = computed(() => {
-  if (anyAlarm.value) return 'danger'
+  if (anyAlarm.value || isLoc3dError.value) return 'danger'
   if (!isOnline.value) return robot.directOnline ? 'warn' : 'muted'
   if (robot.charging) return 'ok'
   if (robot.isManualMode || unresetTaskError.value || !avoidEnabled.value || locRingTone.value === 'warn') return 'warn'
@@ -313,9 +326,13 @@ const stateLabel = computed(() => {
   if (isLost.value) return '定位丢失'
   if (obstacleDir.value) return OBSTACLE_META[obstacleDir.value].label
   if (topActiveFault.value) return `${topActiveFault.value.code} · ${topActiveFault.value.title}`
+  if (isLoc3dError.value) return '3D 定位异常'
   if (!isOnline.value) return robot.directOnline ? '主控启动中' : '车端离线'
   if (hasOtherAlarm.value) return `告警 · ${robot.alarm}`
   if (unresetTaskError.value) return `待复位 · ${unresetTaskError.value.code}`
+  if (isLoc3dLoading.value) return '3D 地图加载中'
+  if (isLoc3dWaitInitPose.value) return '待设初始位姿'
+  if (isLoc3dInitializing.value) return '定位初始化中'
   if (robot.charging) return '充电中'
   const raw = (robot.status || '').trim()
   if (!raw || /^(idle|stop|stopped)(\s*,\s*(idle|stop|stopped))*$/i.test(raw)) return '待命就绪'
@@ -346,6 +363,10 @@ const coaching = computed<{ tone: 'danger' | 'warn'; icon: HmiIconName; text: st
       action: 'faults'
     }
   }
+  if (isLoc3dError.value) {
+    const errText = loc3d.value?.lastMapError || loc3d.value?.detail || '定位节点异常'
+    return { tone: 'danger', icon: 'radar', text: `3D 定位异常（ERROR）：${errText}` }
+  }
   if (!isOnline.value) {
     if (robot.directOnline) {
       return { tone: 'warn', icon: 'diag', text: '车端主控正在启动中，底层驱动直连正常，请稍候发车', action: 'faults' }
@@ -369,6 +390,15 @@ const coaching = computed<{ tone: 'danger' | 'warn'; icon: HmiIconName; text: st
       text: `上次任务报错 ${unresetTaskError.value.code}（${unresetTaskError.value.title}），排查后请按车身复位键`,
       action: 'faults'
     }
+  }
+  if (isLoc3dLoading.value) {
+    return { tone: 'warn', icon: 'radar', text: '3D 地图正在加载生效中，请稍候再发车' }
+  }
+  if (isLoc3dWaitInitPose.value) {
+    return { tone: 'warn', icon: 'radar', text: '新 3D 地图已生效，等待设置初始位姿（尚未进入定位跟踪）' }
+  }
+  if (isLoc3dInitializing.value) {
+    return { tone: 'warn', icon: 'radar', text: '3D 定位正在初始化中，进入定位跟踪后再发车' }
   }
   if (!avoidEnabled.value) {
     return { tone: 'warn', icon: 'shield-off', text: '避障已关闭，请留意周边安全' }

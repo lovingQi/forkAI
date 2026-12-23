@@ -664,8 +664,8 @@ class VehicleMapService:
         return name, bool(name)
 
     def write_configured_map(self, name: str) -> str:
-        """原子更新 map.json（保留其他已有字段）：
-        - 2D 单文件：{"name": "<file>.json"}（移除残留 project 并清理旧 3D 兼容镜像）
+        """原子更新 map.json（严格只写规范字段，不残留多余字段）：
+        - 2D 单文件：{"name": "<file>.json"}（清理旧 3D 兼容镜像）
         - 3D 地图包：先同步扁平 2D 镜像，再写 {"name": "__3d_map_2d__<id>.json", "project": "<id>/project.json"}
         """
         with self._write_lock:
@@ -675,23 +675,26 @@ class VehicleMapService:
                 raise VehicleMapError("map_not_found", f"目标地图不存在：{map_entry}", 404)
             root = self._ensure_dir().resolve()
             cfg_path = root / "map.json"
-            existing: dict[str, Any] = {}
-            if cfg_path.is_file():
-                try:
-                    loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        existing = loaded
-                except Exception:
-                    existing = {}
             if entry["dimension"] == "3d":
                 compat_name = _sync_compat_3d_mirror(root, entry["id"], entry["map2dPath"], create_if_missing=True)
-                existing["name"] = compat_name or f"{_COMPAT_3D_MAP_PREFIX}{entry['id']}.json"
-                existing["project"] = map_entry
+                payload: dict[str, Any] = {
+                    "name": compat_name or f"{_COMPAT_3D_MAP_PREFIX}{entry['id']}.json",
+                    "project": map_entry,
+                }
             else:
                 _cleanup_compat_3d_mirrors(root)
+                existing: dict[str, Any] = {}
+                if cfg_path.is_file():
+                    try:
+                        loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+                        if isinstance(loaded, dict):
+                            existing = loaded
+                    except Exception:
+                        existing = {}
                 existing["name"] = map_entry
                 existing.pop("project", None)
-            _atomic_write_json(cfg_path, existing)
+                payload = existing
+            _atomic_write_json(cfg_path, payload)
             dfd = os.open(str(root), os.O_RDONLY)
             try:
                 os.fsync(dfd)
@@ -1176,7 +1179,16 @@ _MAX_3D_PROJECT_JSON_BYTES = 1024 * 1024
 _MAX_3D_NAV_JSON_BYTES = 128 * 1024 * 1024
 
 
-_RESERVED_ASSET_IDS = {"map.json", "map_mode.json", "mode", "3d", "publish-draft", "publish-3d"}
+_RESERVED_ASSET_IDS = {
+    "map.json",
+    "map_mode.json",
+    "mode",
+    "3d",
+    "publish-draft",
+    "publish-3d",
+    "localization-state",
+    "save-index",
+}
 
 
 def normalize_traverse_asset_id(raw: str) -> str:
@@ -1524,17 +1536,11 @@ class TraverseMapDeployService:
                         root_resolved, clean_id, final_dir / nav_rep["path"], create_if_missing=True
                     )
                     idx_path = root_resolved / "map.json"
-                    existing_idx: dict[str, Any] = {}
-                    if idx_path.is_file() and not idx_path.is_symlink():
-                        try:
-                            loaded_idx = json.loads(idx_path.read_text(encoding="utf-8"))
-                            if isinstance(loaded_idx, dict):
-                                existing_idx = loaded_idx
-                        except Exception:
-                            existing_idx = {}
-                    existing_idx["name"] = compat_name or f"{_COMPAT_3D_MAP_PREFIX}{clean_id}.json"
-                    existing_idx["project"] = rel_entry
-                    _atomic_write_json(idx_path, existing_idx)
+                    idx_payload: dict[str, Any] = {
+                        "name": compat_name or f"{_COMPAT_3D_MAP_PREFIX}{clean_id}.json",
+                        "project": rel_entry,
+                    }
+                    _atomic_write_json(idx_path, idx_payload)
                     selected_name = rel_entry
                 else:
                     _refresh_compat_3d_mirror(root_resolved, clean_id, final_dir / nav_rep["path"])

@@ -176,15 +176,69 @@
         </span>
       </div>
 
+      <!-- 3D 定位状态条：地图安装状态与定位跟踪状态分开显示 -->
+      <div
+        v-if="localizationMode === '3d' && listResp?.vehicleOnline && loc3dState"
+        class="loc3d-bar"
+        data-testid="loc3d-status-bar"
+      >
+        <div class="loc3d-pills">
+          <span class="loc3d-item">
+            <span class="loc3d-label">地图安装</span>
+            <span class="sync-badge" :class="loc3dInstallBadge.tone" data-testid="loc3d-install-badge">
+              {{ loc3dInstallBadge.text }}
+            </span>
+          </span>
+          <span class="loc3d-item">
+            <span class="loc3d-label">定位状态</span>
+            <span class="sync-badge" :class="loc3dTrackingBadge.tone" data-testid="loc3d-tracking-badge">
+              {{ loc3dTrackingBadge.text }}
+            </span>
+          </span>
+          <span v-if="loc3dState.activeMapName" class="loc3d-meta">
+            活动工程：<strong class="hmi-mono">{{ loc3dState.activeMapName }}</strong>
+            <template v-if="loc3dState.mapEpoch > 0"> · epoch {{ loc3dState.mapEpoch }}</template>
+          </span>
+        </div>
+        <div v-if="loc3dState.lastMapError || loc3dState.detail" class="loc3d-detail">
+          <span v-if="loc3dState.lastMapError" class="loc3d-err" data-testid="loc3d-last-error">
+            {{ loc3dState.lastMapError }}
+          </span>
+          <span v-if="loc3dState.detail && loc3dState.detail !== loc3dState.lastMapError" class="loc3d-desc">
+            {{ loc3dState.detail }}
+          </span>
+        </div>
+      </div>
+
+      <!-- 索引未保存告警条：运行地图已切换，启动选择未保存 -->
+      <div
+        v-if="localizationMode === '3d' && loc3dIndexUnsaved"
+        class="notice-bar warn"
+        data-testid="map-index-unsaved-banner"
+      >
+        <span>
+          运行地图已切换（<strong class="hmi-mono">{{ unsavedIndexTarget }}</strong>），但启动选择未保存，重启后不会自动加载该地图。
+        </span>
+        <button
+          type="button"
+          class="hmi-btn primary sm-btn"
+          data-testid="retry-save-map-index"
+          :disabled="savingIndex"
+          @click="handleRetrySaveIndex"
+        >
+          {{ savingIndex ? '保存中...' : '重试保存启动选择' }}
+        </button>
+      </div>
+
       <!-- 配置与车端加载不一致提示条 -->
-      <div v-if="listResp?.syncState === 'mismatch'" class="notice-bar warn" data-testid="map-mismatch-banner">
+      <div v-if="listResp?.syncState === 'mismatch' && !loc3dSwitchBusy" class="notice-bar warn" data-testid="map-mismatch-banner">
         <span>
           <strong>map.json（{{ configuredName }}）</strong>与车端当前内存地图（<strong>{{ listResp.loadedName }}</strong>）不一致，建议立即重载刷新缓存。
         </span>
         <button
           type="button"
           class="hmi-btn primary sm-btn"
-          :disabled="!!activatingName || !configuredCompatible"
+          :disabled="!!activatingName || loc3dSwitchBusy || !configuredCompatible"
           @click="handleActivate(configuredItemId, true)"
         >
           按配置重载
@@ -301,7 +355,7 @@
                     type="button"
                     class="hmi-btn ghost card-btn"
                     data-testid="map-reload-btn"
-                    :disabled="!item.valid || item.compatible === false || activatingName === item.name"
+                    :disabled="!item.valid || item.compatible === false || activatingName === item.name || loc3dSwitchBusy"
                     @click="handleActivate(item.name, true)"
                   >
                     {{ activatingName === item.name ? '重载中...' : '重载缓存' }}
@@ -312,13 +366,13 @@
                   type="button"
                   class="hmi-btn primary card-btn"
                   data-testid="map-activate-btn"
-                  :disabled="!item.valid || item.compatible === false || !!activatingName"
+                  :disabled="!item.valid || item.compatible === false || !!activatingName || loc3dSwitchBusy"
                   @click="confirmAndActivate(item)"
                 >
                   {{
                     item.compatible === false
                       ? '模式不匹配'
-                      : activatingName === item.name
+                      : activatingName === item.name || (loc3dSwitchBusy && loc3dState?.targetMapEntry === (item.mapEntry || item.name))
                         ? '切换中...'
                         : '设为当前地图'
                   }}
@@ -421,10 +475,12 @@ import {
   activateVehicleMap,
   fetchVehicleMapThumbnailBlob,
   getHmiSettings,
+  getLocalizationState,
   getVehicleMapDocument,
   listVehicleMaps,
   publish3dMappingDraft,
   publishMappingDraft,
+  saveVehicleMapIndex,
   setVehicleMapMode,
   type LocalizationMode,
   type VehicleMapDocument,
@@ -434,7 +490,7 @@ import {
 import { consoleErrorMessage } from '@/api/console'
 import { useHmiStore } from '@/hmi/stores/hmi'
 import { useMappingStore } from '@/stores/mapping'
-import { useRobotStore } from '@/stores/robot'
+import { useRobotStore, type LocalizationStateSnapshot } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
 
 const props = withDefaults(
@@ -471,8 +527,21 @@ const takingSite = ref(false)
 const selectedName = ref('')
 const activatingName = ref('')
 const openingEditorName = ref('')
+const savingIndex = ref(false)
 const editingDoc = ref<VehicleMapDocument | null>(null)
 const banner = reactive<{ text: string; tone: 'ok' | 'warn' | 'danger' }>({ text: '', tone: 'ok' })
+
+const polledLocState = ref<LocalizationStateSnapshot | null>(null)
+const polledLocReceivedAt = ref(0)
+const localUnsavedIndexTarget = ref('')
+const pendingSwitchId = ref('')
+const pendingSwitchTarget = ref('')
+const pendingSwitchStartedAt = ref(0)
+let locPollTimer: ReturnType<typeof setTimeout> | null = null
+let locPollInFlight = false
+let locPollOfflineCount = 0
+const LOC3D_MAX_POLL_MS = 135_000
+const LOC3D_MAX_OFFLINE_POLLS = 10
 
 const publishDraft = ref<{ projectId: string; name: string; dimension?: string } | null>(null)
 const publishTargetName = ref('')
@@ -522,6 +591,243 @@ const syncBadge = computed(() => {
   if (st === 'unknown') return { text: listResp.value?.vehicleOnline ? '未配置地图' : '车端离线', tone: 'muted' }
   return { text: '读取中', tone: 'muted' }
 })
+
+const loc3dState = computed<LocalizationStateSnapshot | null>(() => {
+  const polled = polledLocState.value
+  const live = robot.localizationState
+  if (!polled) return live
+  if (!live) return polled
+  return robot.localizationStateReceivedAt > polledLocReceivedAt.value ? live : polled
+})
+
+const loc3dSwitchBusy = computed(() => {
+  if (localizationMode.value !== '3d') return false
+  const st = loc3dState.value
+  return Boolean(pendingSwitchId.value || st?.mapLoading || st?.switchState === 'loading')
+})
+
+const loc3dIndexUnsaved = computed(() => {
+  if (localUnsavedIndexTarget.value) return true
+  const st = loc3dState.value
+  return Boolean(st && st.switchState === 'index_save_failed' && !st.indexSaved)
+})
+
+const unsavedIndexTarget = computed(() => {
+  if (localUnsavedIndexTarget.value) return localUnsavedIndexTarget.value
+  const st = loc3dState.value
+  return st?.targetMapEntry || listResp.value?.loadedName || robot.mapName || ''
+})
+
+const loc3dInstallBadge = computed<{ text: string; tone: 'ok' | 'warn' | 'danger' | 'muted' }>(() => {
+  const st = loc3dState.value
+  if (!st || !st.available) return { text: '未连接', tone: 'muted' }
+  if (st.mapLoading || st.switchState === 'loading' || pendingSwitchId.value) {
+    return { text: '3D 地图加载中...', tone: 'warn' }
+  }
+  if (st.phaseName === 'ERROR' || st.phase === 100 || st.switchState === 'error') {
+    return { text: '定位异常', tone: 'danger' }
+  }
+  if (st.switchState === 'failed' || st.switchState === 'timeout' || st.lastMapError) {
+    return { text: '加载失败', tone: 'danger' }
+  }
+  if (
+    localUnsavedIndexTarget.value ||
+    st.switchState === 'index_save_failed' ||
+    (st.mapReady && st.switchState === 'succeeded' && !st.indexSaved)
+  ) {
+    return { text: '已生效 · 启动选择未保存', tone: 'warn' }
+  }
+  if (st.mapReady) {
+    return { text: '地图已生效', tone: 'ok' }
+  }
+  return { text: '等待地图', tone: 'muted' }
+})
+
+const loc3dTrackingBadge = computed<{ text: string; tone: 'ok' | 'warn' | 'danger' | 'muted' }>(() => {
+  const st = loc3dState.value
+  if (!st || !st.available) return { text: '定位服务不可达', tone: 'muted' }
+  if (st.phase === 100 || st.phaseName === 'ERROR') {
+    return { text: '定位异常 (ERROR)', tone: 'danger' }
+  }
+  switch (st.phaseName) {
+    case 'TRACKING':
+      return { text: '定位跟踪中', tone: 'ok' }
+    case 'WAITING_INITIAL_POSE':
+      return { text: '待设置初始位姿', tone: 'warn' }
+    case 'INITIALIZING':
+      return { text: '定位初始化中', tone: 'warn' }
+    case 'LOADING_MAP':
+      return { text: '加载地图中', tone: 'warn' }
+    case 'WAITING_SENSORS':
+      return { text: '等待传感器', tone: 'muted' }
+    case 'WAITING_MAP':
+      return { text: '等待地图', tone: 'muted' }
+    default:
+      return { text: st.phaseName || '未知状态', tone: 'muted' }
+  }
+})
+
+function stopLoc3dPolling() {
+  if (locPollTimer !== null) {
+    clearTimeout(locPollTimer)
+    locPollTimer = null
+  }
+}
+
+function finishPendingSwitch(tone: 'ok' | 'warn' | 'danger', text: string) {
+  pendingSwitchId.value = ''
+  pendingSwitchTarget.value = ''
+  pendingSwitchStartedAt.value = 0
+  locPollOfflineCount = 0
+  activatingName.value = ''
+  stopLoc3dPolling()
+  banner.tone = tone
+  banner.text = text
+}
+
+async function pollLoc3dOnce(refresh = true) {
+  if (isUnmounted || locPollInFlight) return
+  locPollInFlight = true
+  try {
+    const resp = await getLocalizationState(refresh)
+    if (isUnmounted) return
+    if (resp?.state) {
+      polledLocState.value = resp.state
+      polledLocReceivedAt.value = Date.now()
+    }
+    const st = resp?.state
+    const trackedId = pendingSwitchId.value
+
+    // 客户端轮询超时兜底：避免车端异常卡死导致按钮永久锁定
+    if (trackedId && pendingSwitchStartedAt.value > 0 && Date.now() - pendingSwitchStartedAt.value > LOC3D_MAX_POLL_MS) {
+      finishPendingSwitch('danger', '3D 地图切换轮询超时，请刷新核对当前活动地图后再决定是否重试')
+      await refreshVehicleMaps()
+      return
+    }
+
+    // 车端瞬断/离线保护：不把离线空态误当切图结束，连续离线超限后解锁并告警
+    if (resp?.vehicleOnline === false) {
+      if (trackedId) {
+        locPollOfflineCount += 1
+        if (locPollOfflineCount >= LOC3D_MAX_OFFLINE_POLLS) {
+          finishPendingSwitch('danger', '车端通信断开，请检查车端状态并核对当前活动地图')
+          await refreshVehicleMaps()
+          return
+        }
+        stopLoc3dPolling()
+        locPollTimer = setTimeout(() => {
+          void pollLoc3dOnce(true)
+        }, 1000)
+      }
+      return
+    }
+    locPollOfflineCount = 0
+
+    const stillLoading = Boolean(st && (st.mapLoading || st.switchState === 'loading'))
+    if (trackedId && st) {
+      if (!stillLoading) {
+        const target = st.targetMapEntry || pendingSwitchTarget.value
+        const idMatches = !st.switchId || st.switchId === trackedId
+        if (!idMatches) {
+          // 远端已被更新的切图覆盖或收敛：退出本次轮询，避免死循环
+          finishPendingSwitch(
+            st.switchState === 'succeeded' ? 'ok' : 'warn',
+            st.switchMessage || '3D 地图切换状态已更新，请核对当前活动地图'
+          )
+          await refreshVehicleMaps()
+          if (st.switchState === 'succeeded' || st.switchState === 'index_save_failed') {
+            await robot.refreshMap(target || undefined)
+          }
+          return
+        }
+
+        if (st.switchState === 'succeeded') {
+          localUnsavedIndexTarget.value = ''
+          finishPendingSwitch(
+            'ok',
+            st.phaseName === 'TRACKING'
+              ? `3D 地图「${target}」已生效并进入定位跟踪`
+              : `3D 地图「${target}」已生效，当前待设置初始位姿（${st.phaseName || 'WAITING_INITIAL_POSE'}），请前往重定位`
+          )
+          await refreshVehicleMaps()
+          await robot.refreshMap(target || undefined)
+        } else if (st.switchState === 'index_save_failed') {
+          localUnsavedIndexTarget.value = target
+          finishPendingSwitch('warn', '运行地图已切换，启动选择未保存，请核对后点击「重试保存启动选择」')
+          await refreshVehicleMaps()
+          await robot.refreshMap(target || undefined)
+        } else if (st.switchState === 'error' || st.phaseName === 'ERROR' || st.phase === 100) {
+          finishPendingSwitch('danger', st.switchMessage || st.lastMapError || st.detail || '3D 定位节点进入 ERROR 状态，已停止切图')
+          await refreshVehicleMaps()
+        } else if (st.switchState === 'failed' || st.switchState === 'timeout') {
+          finishPendingSwitch('danger', st.switchMessage || st.lastMapError || '3D 地图切换失败或超时，已保留原启动索引')
+          await refreshVehicleMaps()
+        } else {
+          finishPendingSwitch('warn', st.switchMessage || '3D 地图切换已结束，请刷新确认当前活动地图')
+          await refreshVehicleMaps()
+        }
+        return
+      }
+    }
+    if (stillLoading || pendingSwitchId.value) {
+      stopLoc3dPolling()
+      locPollTimer = setTimeout(() => {
+        void pollLoc3dOnce(true)
+      }, 500)
+    }
+  } catch {
+    if (!isUnmounted && pendingSwitchId.value) {
+      locPollOfflineCount += 1
+      if (
+        locPollOfflineCount >= LOC3D_MAX_OFFLINE_POLLS ||
+        (pendingSwitchStartedAt.value > 0 && Date.now() - pendingSwitchStartedAt.value > LOC3D_MAX_POLL_MS)
+      ) {
+        finishPendingSwitch('danger', '查询 3D 定位状态连续失败，请检查网络连接并刷新核对当前地图')
+        return
+      }
+      stopLoc3dPolling()
+      locPollTimer = setTimeout(() => {
+        void pollLoc3dOnce(true)
+      }, 1000)
+    }
+  } finally {
+    locPollInFlight = false
+  }
+}
+
+function startLoc3dPolling(switchId: string, targetName: string) {
+  pendingSwitchId.value = switchId || `local_${Date.now()}`
+  pendingSwitchTarget.value = targetName
+  pendingSwitchStartedAt.value = Date.now()
+  locPollOfflineCount = 0
+  stopLoc3dPolling()
+  locPollTimer = setTimeout(() => {
+    void pollLoc3dOnce(true)
+  }, 350)
+}
+
+async function handleRetrySaveIndex() {
+  const target = unsavedIndexTarget.value
+  if (!target || savingIndex.value) return
+  if (!ensureRemoteWriteReady('保存启动选择')) return
+  savingIndex.value = true
+  try {
+    const res = await saveVehicleMapIndex(target)
+    localUnsavedIndexTarget.value = ''
+    banner.tone = 'ok'
+    banner.text = res.message || '已保存下次启动使用的地图索引'
+    ElMessage.success(banner.text)
+    await pollLoc3dOnce(true)
+    await refreshVehicleMaps()
+  } catch (err: any) {
+    const msg = err?.response?.data?.message || err?.response?.data?.error || '保存启动选择失败'
+    banner.tone = 'danger'
+    banner.text = msg
+    ElMessage.error(msg)
+  } finally {
+    savingIndex.value = false
+  }
+}
 
 function ensureRemoteWriteReady(actionLabel: string): boolean {
   if (!props.kioskMode && !session.iAmHolder) {
@@ -576,7 +882,9 @@ async function unlock(password: string) {
     lockMessage.value = ''
     locked.value = false
     showUnlockPad.value = false
-    void refreshVehicleMaps()
+    void refreshVehicleMaps().then(() => {
+      if (localizationMode.value === '3d') void pollLoc3dOnce(false)
+    })
     void mappingStore.refresh().catch(() => {})
   } catch (e: any) {
     if (e?.response?.data?.error === 'locked') {
@@ -734,12 +1042,31 @@ async function confirmAndActivate(item: VehicleMapItem) {
 }
 
 async function handleActivate(name: string, isReload: boolean) {
-  if (!name || activatingName.value) return
+  if (!name || activatingName.value || loc3dSwitchBusy.value) return
   if (!ensureRemoteWriteReady(isReload ? '重载地图' : '切换地图')) return
   activatingName.value = name
+  let keepActivatingForAsync = false
   try {
     const res = await activateVehicleMap(name)
-    banner.tone = res.reloaded && !res.loc3dSwitchPending ? 'ok' : 'warn'
+    if (res.status === 'loading' || res.accepted) {
+      keepActivatingForAsync = true
+      banner.tone = 'warn'
+      banner.text = res.message || `已提交 3D 地图「${name}」加载请求，正在等待定位节点生效...`
+      startLoc3dPolling(res.switchId || '', res.targetName || name)
+      return
+    }
+    if (res.status === 'index_save_failed' || res.indexSaved === false) {
+      localUnsavedIndexTarget.value = res.name || name
+      banner.tone = 'warn'
+      banner.text = res.message || '运行地图已切换，启动选择未保存'
+      await refreshVehicleMaps()
+      if (res.reloaded) {
+        await robot.refreshMap(res.name || name)
+      }
+      return
+    }
+    localUnsavedIndexTarget.value = ''
+    banner.tone = res.reloaded ? 'ok' : 'warn'
     banner.text =
       res.message ||
       (isReload ? `已重载地图「${name}」` : `已切换当前地图为「${name}」`)
@@ -751,7 +1078,9 @@ async function handleActivate(name: string, isReload: boolean) {
     banner.tone = 'danger'
     banner.text = err?.response?.data?.message || err?.response?.data?.error || '切换地图失败'
   } finally {
-    activatingName.value = ''
+    if (!keepActivatingForAsync) {
+      activatingName.value = ''
+    }
   }
 }
 
@@ -828,9 +1157,14 @@ async function confirmPublishDraft() {
       if (publishActivate.value && res.activation?.succeed === false) {
         banner.tone = 'warn'
         banner.text = `已发布 3D 地图「${res.assetId}」，但设为当前地图失败：${res.reloadMessage || res.activation.message || '车端拒绝'}`
-      } else if (publishActivate.value && res.activation?.loc3dSwitchPending) {
+      } else if (publishActivate.value && (res.activation?.status === 'loading' || res.activation?.accepted)) {
         banner.tone = 'warn'
-        banner.text = `已发布 3D 地图「${res.assetId}」并切换 2D 路网与 map.json（3D 定位热切换服务待接入）`
+        banner.text = res.activation.message || `已发布 3D 地图「${res.assetId}」，正在等待 3D 定位加载生效...`
+        activatingName.value = res.assetId
+        startLoc3dPolling(res.activation.switchId || '', res.relativeEntry)
+      } else if (publishActivate.value && res.activation?.status === 'index_save_failed') {
+        banner.tone = 'warn'
+        banner.text = `已发布并切换 3D 地图「${res.assetId}」，但启动选择未保存，请重试保存启动选择`
       } else if (publishActivate.value && res.activation && !res.activation.reloaded) {
         banner.tone = 'warn'
         banner.text = `已发布 3D 地图「${res.assetId}」并写入 map.json（车端离线，上线后生效）`
@@ -930,6 +1264,17 @@ watch(
   }
 )
 
+watch(
+  () => localizationMode.value,
+  (mode) => {
+    if (mode === '3d' && !needUnlock.value) {
+      void pollLoc3dOnce(false)
+    } else if (mode !== '3d') {
+      stopLoc3dPolling()
+    }
+  }
+)
+
 onMounted(() => {
   if (!props.kioskMode) {
     void getHmiSettings()
@@ -939,13 +1284,18 @@ onMounted(() => {
       .catch(() => {})
   }
   if (!needUnlock.value) {
-    void refreshVehicleMaps()
+    void refreshVehicleMaps().then(() => {
+      if (localizationMode.value === '3d') {
+        void pollLoc3dOnce(false)
+      }
+    })
     void mappingStore.refresh().catch(() => {})
   }
 })
 
 onBeforeUnmount(() => {
   isUnmounted = true
+  stopLoc3dPolling()
   thumbLoadGen += 1
   revokeAllThumbs()
 })
@@ -1062,6 +1412,66 @@ onBeforeUnmount(() => {
 .sync-badge.warn {
   background: var(--hmi-warn-soft);
   color: var(--hmi-warn);
+}
+
+.sync-badge.danger {
+  background: var(--hmi-danger-soft);
+  color: var(--hmi-danger);
+}
+
+.loc3d-bar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--hmi-surface-1);
+  border: 1px solid var(--hmi-line);
+}
+
+.loc3d-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.loc3d-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.loc3d-label {
+  font-size: 13px;
+  color: var(--hmi-muted);
+  font-weight: 600;
+}
+
+.loc3d-meta {
+  font-size: 13px;
+  color: var(--hmi-muted);
+}
+
+.loc3d-meta strong {
+  color: var(--hmi-text);
+}
+
+.loc3d-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.loc3d-err {
+  color: var(--hmi-danger);
+  font-weight: 600;
+}
+
+.loc3d-desc {
+  color: var(--hmi-muted);
 }
 
 .sync-badge.muted {
