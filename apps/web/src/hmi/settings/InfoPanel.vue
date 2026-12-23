@@ -11,6 +11,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { getHmiInfo } from '@/hmi/api/hmi'
 import { useRobotStore } from '@/stores/robot'
+import { formatMapLabelPreserve2dExt } from '@/utils/telemetry'
 
 const robot = useRobotStore()
 const info = ref<Record<string, any>>({})
@@ -19,7 +20,7 @@ const rows = computed(() => [
   { label: '车名', value: robot.name || info.value.robot?.name || '-', mono: false },
   { label: '车型', value: robot.robotType || info.value.robot?.robotType || '-', mono: true },
   { label: '车端地址', value: robot.ip || info.value.robot?.ip || '-', mono: true },
-  { label: '当前地图', value: robot.mapName || info.value.robot?.mapName || '-', mono: false }
+  { label: '当前地图', value: formatMapLabelPreserve2dExt(robot.mapName || info.value.robot?.mapName) || '-', mono: false }
 ])
 
 async function loadInfo() {

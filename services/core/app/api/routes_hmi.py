@@ -1116,7 +1116,7 @@ async def _activate_vehicle_map(request: Request, raw_name: str, *, reload_3d: b
         # 3D 异步切换已受理：禁止此时修改 map.json，交由车端确认安装生效后再写索引，前端轮询 localization-state
         if isinstance(res, dict) and (res.get("status") == "loading" or res.get("accepted") is True):
             switch_id = str(res.get("switch_id") or "")
-            target_proj_name = str(res.get("target_project_name") or doc.get("displayName") or "")
+            target_proj_name = str(res.get("target_project_name") or doc.get("projectName") or doc.get("displayName") or "")
             target_proj_path = str(res.get("target_project_path") or "")
             old_epoch = int(res.get("old_epoch") or 0)
             msg = str(res.get("message") or "已提交 3D 地图加载请求，正在等待定位节点生效")

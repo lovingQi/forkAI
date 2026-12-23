@@ -460,6 +460,18 @@ def run_unit_tests() -> None:
             f"before={doc3d_before.get('map2dFromLocalization')} after={proj_after.get('map2dFromLocalization')} bad={bad_tf_rejected}",
         )
 
+        # U27: 3D 地图列表与详情 displayName 统一使用目录名（assetId），同时在 projectName 保留工程内名
+        list_u27 = u_vsvc.list_maps(loaded_name="yard-unified-3d/project.json", vehicle_online=True, localization_mode="3d")
+        item_3d = next((m for m in list_u27["items"] if m.get("name") == "yard-unified-3d"), {})
+        check(
+            "U27.3D地图displayName使用目录名且保留projectName",
+            item_3d.get("displayName") == "yard-unified-3d"
+            and item_3d.get("projectName") == "3D试跑"
+            and doc3d_after.get("displayName") == "yard-unified-3d"
+            and doc3d_after.get("projectName") == "3D试跑",
+            f"item=({item_3d.get('displayName')}, {item_3d.get('projectName')}) doc=({doc3d_after.get('displayName')}, {doc3d_after.get('projectName')})",
+        )
+
 
 async def run_live_tests() -> None:
     async with httpx.AsyncClient(timeout=20) as c:

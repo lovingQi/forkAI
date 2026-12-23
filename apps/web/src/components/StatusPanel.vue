@@ -19,7 +19,7 @@
         >
           <div class="loc-detail-head">
             <strong>{{ locSummary.stageLabel }}</strong>
-            <span v-if="locSummary.activeMapName" class="loc-detail-map">{{ locSummary.activeMapName }}</span>
+            <span v-if="locDetailMapLabel" class="loc-detail-map">{{ locDetailMapLabel }}</span>
           </div>
           <div v-if="locSummary.reason" class="loc-detail-reason">{{ locSummary.reason }}</div>
           <div v-if="locSummary.suggestion" class="loc-detail-tip">{{ locSummary.suggestion }}</div>
@@ -81,6 +81,7 @@ import { computed } from 'vue'
 import { useRobotStore } from '@/stores/robot'
 import { formatDriverErrorHex } from '@/utils/faults'
 import { evaluateLocalizationStatus } from '@/utils/localization'
+import { extractMapDirName } from '@/utils/telemetry'
 import { stuckAlarmLabel } from '@/utils/truckState'
 
 const store = useRobotStore()
@@ -95,10 +96,23 @@ const locSummary = computed(() =>
   })
 )
 const mapDisplayLabel = computed(() => {
-  if (store.localizationMode === '3d' && locSummary.value.activeMapName) {
-    return locSummary.value.activeMapName
+  if (store.localizationMode === '3d') {
+    return (
+      locSummary.value.activeMapDir ||
+      extractMapDirName(store.mapName) ||
+      locSummary.value.activeMapName ||
+      '-'
+    )
   }
-  return store.mapName || '-'
+  return extractMapDirName(store.mapName) || '-'
+})
+const locDetailMapLabel = computed(() => {
+  if (store.localizationMode !== '3d') return ''
+  return (
+    locSummary.value.activeMapDir ||
+    extractMapDirName(store.mapName) ||
+    locSummary.value.activeMapName
+  )
 })
 const locToneClass = computed(() => {
   if (locSummary.value.tone === 'ok') return 'ok'

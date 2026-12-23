@@ -218,6 +218,7 @@ export interface VehicleMapItem {
   format?: 'legacy-2d' | 'schema2-3d'
   compatible?: boolean
   projectId?: string
+  projectName?: string
   pointcloudSizeBytes?: number
   localization?: { format_version: number; map_id: string; version: number; coordinate_frame: string } | null
   displayName: string
@@ -261,6 +262,7 @@ export interface VehicleMapDocument {
   dimension?: LocalizationMode
   format?: 'legacy-2d' | 'schema2-3d'
   displayName: string
+  projectName?: string
   updatedAt: number
   sizeBytes: number
   isConfigured: boolean

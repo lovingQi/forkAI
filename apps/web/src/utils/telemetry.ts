@@ -34,18 +34,53 @@ export interface FormattedMapName {
   dim: '2D' | '3D' | ''
 }
 
+/**
+ * 从地图入口或路径中提取面向操作员的目录名/文件主名：
+ * - "/usr/local/urobot/params/map/fmditu/project.json" -> "fmditu"
+ * - "fmditu/project.json" -> "fmditu"
+ * - "__3d_map_2d__fmditu.json" -> "fmditu"
+ * - "zone-b.json" -> "zone-b"
+ */
+export function extractMapDirName(raw?: string): string {
+  const s = String(raw || '').trim().replace(/\\/g, '/')
+  if (!s) return ''
+  if (/\/project\.json$/i.test(s)) {
+    const dir = s.replace(/\/project\.json$/i, '').replace(/\/+$/, '')
+    const parts = dir.split('/').filter(Boolean)
+    return parts.length ? parts[parts.length - 1] : ''
+  }
+  const compatMatch = s.match(/(?:^|\/)__3d_map_2d__(.+)\.json$/i)
+  if (compatMatch && compatMatch[1]) {
+    return compatMatch[1]
+  }
+  const clean = s.replace(/\/+$/, '')
+  const parts = clean.split('/').filter(Boolean)
+  const leaf = parts.length ? parts[parts.length - 1] : clean
+  if (/\.json$/i.test(leaf)) {
+    return leaf.replace(/\.json$/i, '')
+  }
+  return leaf
+}
+
+/**
+ * 3D 地图包入口显示目录名（fmditu/project.json -> fmditu），2D 保留原始文件名（zone-b.json）。
+ */
+export function formatMapLabelPreserve2dExt(raw?: string): string {
+  const s = String(raw || '').trim()
+  if (!s) return ''
+  if (/\/project\.json$/i.test(s) || /(?:^|\/)__3d_map_2d__.+\.json$/i.test(s)) {
+    return extractMapDirName(s) || s
+  }
+  return s
+}
+
 export function formatMapDisplay(rawName?: string, locMode?: string): FormattedMapName {
   const s = String(rawName || '').trim()
   if (!s) return { name: '-', dim: '' }
 
   const normMode = String(locMode || '').trim().toLowerCase()
-  const isPackage = /\/project\.json$/i.test(s)
-  let clean = s
-  if (isPackage) {
-    clean = s.replace(/\/project\.json$/i, '')
-  } else if (/\.json$/i.test(s)) {
-    clean = s.replace(/\.json$/i, '')
-  }
+  const isPackage = /\/project\.json$/i.test(s) || /(?:^|\/)__3d_map_2d__.+\.json$/i.test(s)
+  const clean = extractMapDirName(s)
 
   let dim: '2D' | '3D' | '' = ''
   if (isPackage || normMode === '3d') dim = '3D'

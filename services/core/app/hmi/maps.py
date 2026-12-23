@@ -569,7 +569,8 @@ class VehicleMapService:
             "mapEntry": f"{asset_id}/project.json",
             "dimension": "3d",
             "format": "schema2-3d",
-            "displayName": str(proj["name"]),
+            "displayName": asset_id,
+            "projectName": str(proj["name"]),
             "projectId": str(proj["projectId"]),
             "projectPath": proj_raw.resolve(),
             "map2dPath": nav_path,
@@ -846,7 +847,8 @@ class VehicleMapService:
                 meta["id"] = fname
                 meta["name"] = fname
                 meta["mapEntry"] = map_entry
-                meta["displayName"] = pkg["displayName"]
+                meta["displayName"] = fname
+                meta["projectName"] = pkg["projectName"]
                 meta["dimension"] = "3d"
                 meta["format"] = "schema2-3d"
                 meta["projectId"] = pkg["projectId"]
@@ -918,8 +920,10 @@ class VehicleMapService:
             "isLoaded": bool(loaded_name) and map_entry == loaded_name,
             "data": raw,
         }
-        if entry["dimension"] == "3d" and entry.get("map2dFromLocalization") is not None:
-            out["map2dFromLocalization"] = dict(entry["map2dFromLocalization"])
+        if entry["dimension"] == "3d":
+            out["projectName"] = str(entry.get("projectName") or "")
+            if entry.get("map2dFromLocalization") is not None:
+                out["map2dFromLocalization"] = dict(entry["map2dFromLocalization"])
         return out
 
     def render_thumbnail(self, name: str, theme: str = "dark") -> bytes:

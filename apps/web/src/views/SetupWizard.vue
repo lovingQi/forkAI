@@ -13,7 +13,7 @@
           <p>车型：{{ robot.robotType || '—' }}</p>
           <p>地址：{{ robot.ip || '—' }}</p>
           <p>电量：{{ robot.battery }}%</p>
-          <p>地图：{{ robot.mapName || '—' }}</p>
+          <p>地图：{{ extractMapDirName(robot.mapName) || '—' }}</p>
         </div>
         <VehicleOrbitView />
       </div>
@@ -79,6 +79,7 @@ import {
 import { useConsoleStore } from '@/stores/console'
 import { useRobotStore } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
+import { extractMapDirName } from '@/utils/telemetry'
 
 const step = ref(0)
 const editing = ref(false)

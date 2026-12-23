@@ -205,9 +205,9 @@
               {{ locSummary.shortLabel }}
             </span>
           </span>
-          <span v-if="loc3dState?.activeMapName" class="loc3d-meta">
-            活动工程：<strong class="hmi-mono">{{ loc3dState.activeMapName }}</strong>
-            <template v-if="loc3dState.mapEpoch > 0"> · epoch {{ loc3dState.mapEpoch }}</template>
+          <span v-if="loc3dActiveMapLabel" class="loc3d-meta">
+            活动地图：<strong class="hmi-mono">{{ loc3dActiveMapLabel }}</strong>
+            <template v-if="loc3dState && loc3dState.mapEpoch > 0"> · epoch {{ loc3dState.mapEpoch }}</template>
           </span>
           <button
             v-if="locSummary.showDetail && locSummary.canAutoLocalize"
@@ -314,7 +314,7 @@
               <img
                 v-if="thumbUrls[item.name]"
                 :src="thumbUrls[item.name]"
-                :alt="item.displayName"
+                :alt="cardDisplayName(item)"
                 class="thumb-img"
                 draggable="false"
               />
@@ -346,7 +346,7 @@
             <!-- 地图信息区 -->
             <div class="card-body">
               <div class="card-title-row">
-                <strong class="card-name" :title="item.displayName">{{ item.displayName }}</strong>
+                <strong class="card-name" :title="cardDisplayName(item)">{{ cardDisplayName(item) }}</strong>
                 <span class="card-size hmi-num">{{ formatDims(item) }}</span>
               </div>
               <div class="card-meta">
@@ -496,6 +496,7 @@ import HmiPasswordPad from '@/hmi/components/HmiPasswordPad.vue'
 import HmiAutoLocalizeModal from '@/hmi/components/HmiAutoLocalizeModal.vue'
 import HmiIcon from '@/hmi/components/HmiIcon.vue'
 import { evaluateLocalizationStatus } from '@/utils/localization'
+import { extractMapDirName } from '@/utils/telemetry'
 import {
   activateVehicleMap,
   fetchVehicleMapThumbnailBlob,
@@ -642,6 +643,22 @@ const unsavedIndexTarget = computed(() => {
   const st = loc3dState.value
   return st?.targetMapEntry || listResp.value?.loadedName || robot.mapName || ''
 })
+
+const loc3dActiveMapLabel = computed(() => {
+  const st = loc3dState.value
+  if (!st) return ''
+  return (
+    extractMapDirName(st.activeMapPath) ||
+    extractMapDirName(listResp.value?.loadedName || robot.mapName) ||
+    st.activeMapName ||
+    ''
+  )
+})
+
+function cardDisplayName(item: VehicleMapItem): string {
+  if (item.dimension === '3d') return item.name || extractMapDirName(item.mapEntry) || item.displayName
+  return item.displayName || extractMapDirName(item.name) || item.name
+}
 
 const locSummary = computed(() =>
   evaluateLocalizationStatus({

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { ensureSetupCompleted, pairViaUI, unlockSiteViaUI } from '../helpers'
+import { ensureSetupCompleted, kioskToken, pairViaUI, unlockSiteViaUI } from '../helpers'
 
 test('用例19：手机/PC 端统一车端地图管理、2D/3D 定位模式切换与 3D 发布编辑闭环', async ({ page, request }) => {
   test.setTimeout(120_000)
@@ -67,14 +67,36 @@ test('用例19：手机/PC 端统一车端地图管理、2D/3D 定位模式切�
     await expect(page.getByTestId('vehicle-map-library')).toBeVisible({ timeout: 20_000 })
     const card3d = page.locator(`[data-testid="vehicle-map-card"][data-map-name="${asset3d}"]`)
     await expect(card3d).toBeVisible({ timeout: 10_000 })
+    await expect(card3d.locator('.card-name')).toHaveText(asset3d)
     await expect(card3d.getByTestId('map-dimension-tag')).toHaveText('3D')
     await expect(card3d.locator('img.thumb-img')).toBeVisible({ timeout: 10_000 })
     await expect(card3d.getByRole('button', { name: /删除/ })).toHaveCount(0)
     await expect(page.getByTestId('configured-map-name')).toHaveText(`${asset3d}/project.json`, { timeout: 10_000 })
     await expect(page.getByTestId('loc3d-status-bar')).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByTestId('loc3d-status-bar')).toContainText(asset3d)
     await expect(page.getByTestId('loc3d-install-badge')).toContainText('地图已生效', { timeout: 10_000 })
     await expect(page.getByTestId('loc3d-tracking-badge')).toContainText('等待初始位姿', { timeout: 10_000 })
     await expect(page.getByTestId('loc3d-anomaly-detail')).toContainText('WAITING_INITIAL_POSE')
+
+    // 5a. 切回后台调试屏主页，验证车况面板「地图」显示 3D 目录名（asset3d）而非 project.json 内部名
+    await page.getByRole('link', { name: '主页' }).click()
+    await expect(page.locator('.status-panel')).toContainText(asset3d, { timeout: 10_000 })
+
+    // 5a-2. 用独立页面验证车载屏首页「当前地图」卡片同样显示 3D 目录名（asset3d）而非 project.json 内部名
+    const hmiPage = await page.context().newPage()
+    try {
+      await hmiPage.goto(`/?kiosk=${encodeURIComponent(kioskToken())}`)
+      await expect(hmiPage.getByTestId('hmi-home')).toBeVisible({ timeout: 15_000 })
+      await expect(hmiPage.getByTestId('hmi-home-map')).toContainText(asset3d, { timeout: 10_000 })
+    } finally {
+      await hmiPage.close()
+    }
+
+    // 切回手机/PC 端地图管理页继续后续验收
+    await page.getByRole('link', { name: '建图' }).click()
+    await expect(page.getByTestId('web-maps-workspace')).toBeVisible({ timeout: 10_000 })
+    await page.getByTestId('back-to-vehicle-maps').click()
+    await expect(page.getByTestId('vehicle-map-library')).toBeVisible({ timeout: 10_000 })
 
     // 5b. 模拟重定位后定位状态进入 TRACKING（正常态仅简显「定位成功」且不展开异常详情）
     await request.post('/api/control/localize', {

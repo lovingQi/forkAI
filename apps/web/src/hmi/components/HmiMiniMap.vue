@@ -3,7 +3,7 @@
     <div class="map-head">
       <span class="map-title">
         <HmiIcon name="map" :size="15" />
-        <span>{{ robot.mapName || '仓库点位缩略图' }}</span>
+        <span>{{ mapTitle }}</span>
       </span>
       <div class="legend">
         <span class="leg"><i class="dot veh"></i>本车</span>
@@ -92,6 +92,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRobotStore } from '@/stores/robot'
 import { useHmiStore } from '@/hmi/stores/hmi'
+import { formatMapLabelPreserve2dExt } from '@/utils/telemetry'
 import HmiIcon from '@/hmi/components/HmiIcon.vue'
 
 const props = defineProps<{ selected: string }>()
@@ -100,6 +101,7 @@ const emit = defineEmits<{ select: [string] }>()
 const robot = useRobotStore()
 const hmi = useHmiStore()
 const obsCanvas = ref<HTMLCanvasElement | null>(null)
+const mapTitle = computed(() => formatMapLabelPreserve2dExt(robot.mapName) || '仓库点位缩略图')
 
 const VW = 640
 const VH = 172

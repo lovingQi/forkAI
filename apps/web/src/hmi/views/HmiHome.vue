@@ -476,8 +476,13 @@ const forkBaffleTag = computed(() => {
 
 const mapDisplay = computed(() => {
   const base = formatMapDisplay(robot.mapName, robot.localizationMode)
-  if (robot.localizationMode === '3d' && locSummary.value.activeMapName) {
-    return { ...base, name: locSummary.value.activeMapName, dim: '3D' as const }
+  if (robot.localizationMode === '3d') {
+    const dirName =
+      locSummary.value.activeMapDir ||
+      (base.name !== '-' ? base.name : locSummary.value.activeMapName)
+    if (dirName) {
+      return { ...base, name: dirName, dim: '3D' as const }
+    }
   }
   return base
 })

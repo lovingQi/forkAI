@@ -45,11 +45,8 @@
             <span class="status-pill" :class="locSummary.tone">
               {{ locSummary.shortLabel }}
             </span>
-            <span v-if="locSummary.activeMapName" class="status-map hmi-mono">
-              当前工程：{{ locSummary.activeMapName }}
-            </span>
-            <span v-else-if="robot.mapName" class="status-map hmi-mono">
-              地图：{{ robot.mapName }}
+            <span v-if="displayMapName" class="status-map hmi-mono">
+              地图：{{ displayMapName }}
             </span>
           </div>
           <div
@@ -158,6 +155,7 @@ import { useHmiStore } from '@/hmi/stores/hmi'
 import { useRobotStore } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
 import { evaluateLocalizationStatus } from '@/utils/localization'
+import { extractMapDirName } from '@/utils/telemetry'
 import HmiIcon from '@/hmi/components/HmiIcon.vue'
 
 const props = withDefaults(
@@ -200,6 +198,17 @@ const locSummary = computed(() =>
     alarm: robot.alarm
   })
 )
+
+const displayMapName = computed(() => {
+  if (robot.localizationMode === '3d') {
+    return (
+      locSummary.value.activeMapDir ||
+      extractMapDirName(robot.mapName) ||
+      locSummary.value.activeMapName
+    )
+  }
+  return extractMapDirName(robot.mapName)
+})
 
 const blockReason = computed(() => {
   if (!robot.connected) return '车端离线，无法自动定位'

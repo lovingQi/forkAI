@@ -9,7 +9,7 @@
  */
 
 import type { LocalizationStateSnapshot } from '@/stores/robot'
-import { isLocScoreLow, normalizeLocScorePct } from '@/utils/telemetry'
+import { extractMapDirName, isLocScoreLow, normalizeLocScorePct } from '@/utils/telemetry'
 
 export interface LocalizationPhaseMeta {
   code: number
@@ -83,6 +83,8 @@ export interface LocalizationStatusSummary {
   lastSuccessText: string
   /** 当前 3D 活动工程名（取自 active_map_name） */
   activeMapName: string
+  /** 当前 3D 活动地图目录名（取自 active_map_path） */
+  activeMapDir: string
   phaseCode: number | null
   phaseName: string
   /** 当前是否适合展示一键自动定位校准入口 */
@@ -142,6 +144,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
   const effectiveSuccessMs = loc?.available ? (loc.updatedAtMs > 0 ? loc.updatedAtMs : lastSuccessAtMs) : lastSuccessAtMs
   const lastSuccessText = formatLocTimestamp(effectiveSuccessMs)
   const activeMapName = loc?.activeMapName || ''
+  const activeMapDir = extractMapDirName(loc?.activeMapPath)
 
   if (!connected) {
     return {
@@ -154,6 +157,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
       suggestion: '',
       lastSuccessText,
       activeMapName,
+      activeMapDir,
       phaseCode: null,
       phaseName: '',
       canAutoLocalize: false,
@@ -174,6 +178,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
       suggestion: '',
       lastSuccessText,
       activeMapName,
+      activeMapDir,
       phaseCode: null,
       phaseName: '',
       canAutoLocalize: false,
@@ -194,6 +199,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
         suggestion: '检查定位节点 /locator_ros/get_localization_state 是否运行正常。',
         lastSuccessText,
         activeMapName,
+        activeMapDir,
         phaseCode: null,
         phaseName: '',
         canAutoLocalize: false,
@@ -218,6 +224,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
         suggestion: meta.suggestion,
         lastSuccessText,
         activeMapName,
+        activeMapDir,
         phaseCode: 100,
         phaseName: 'ERROR',
         canAutoLocalize: false,
@@ -238,6 +245,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
           suggestion: '等待本次加载结束并检查地图包与点云资源。',
           lastSuccessText,
           activeMapName,
+          activeMapDir,
           phaseCode: 1,
           phaseName: 'LOADING_MAP',
           canAutoLocalize: false,
@@ -254,6 +262,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
         suggestion: LOC3D_PHASE_META[1].suggestion,
         lastSuccessText,
         activeMapName,
+        activeMapDir,
         phaseCode: 1,
         phaseName: 'LOADING_MAP',
         canAutoLocalize: false,
@@ -274,6 +283,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
           suggestion: '请排查最近一次地图加载错误并检查定位诊断。',
           lastSuccessText,
           activeMapName,
+          activeMapDir,
           phaseCode: 4,
           phaseName: 'INITIALIZING',
           canAutoLocalize: true,
@@ -290,6 +300,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
         suggestion: LOC3D_PHASE_META[4].suggestion,
         lastSuccessText,
         activeMapName,
+        activeMapDir,
         phaseCode: 4,
         phaseName: 'INITIALIZING',
         canAutoLocalize: true,
@@ -314,6 +325,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
         suggestion: LOC3D_PHASE_META[0].suggestion,
         lastSuccessText,
         activeMapName,
+        activeMapDir,
         phaseCode: 0,
         phaseName: 'WAITING_SENSORS',
         canAutoLocalize: false,
@@ -334,6 +346,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
         suggestion: LOC3D_PHASE_META[2].suggestion,
         lastSuccessText,
         activeMapName,
+        activeMapDir,
         phaseCode: 2,
         phaseName: 'WAITING_MAP',
         canAutoLocalize: false,
@@ -354,6 +367,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
         suggestion: LOC3D_PHASE_META[3].suggestion,
         lastSuccessText,
         activeMapName,
+        activeMapDir,
         phaseCode: 3,
         phaseName: 'WAITING_INITIAL_POSE',
         canAutoLocalize: true,
@@ -374,6 +388,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
           suggestion: '请点击「一键自动定位」或在地图上手动重定位。',
           lastSuccessText,
           activeMapName,
+          activeMapDir,
           phaseCode: 5,
           phaseName: 'TRACKING',
           canAutoLocalize: true,
@@ -391,6 +406,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
           suggestion: '当前仍沿用旧图跟踪，请排查最近一次切图失败原因。',
           lastSuccessText,
           activeMapName,
+          activeMapDir,
           phaseCode: 5,
           phaseName: 'TRACKING',
           canAutoLocalize: true,
@@ -410,6 +426,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
           suggestion: '请检查雷达遮挡或重新定位，确认恢复后再发车。',
           lastSuccessText,
           activeMapName,
+          activeMapDir,
           phaseCode: 5,
           phaseName: 'TRACKING',
           canAutoLocalize: true,
@@ -427,6 +444,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
           suggestion: '请检查雷达是否遮挡，必要时执行一键自动定位或手动重定位。',
           lastSuccessText,
           activeMapName,
+          activeMapDir,
           phaseCode: 5,
           phaseName: 'TRACKING',
           canAutoLocalize: true,
@@ -443,6 +461,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
         suggestion: '',
         lastSuccessText,
         activeMapName,
+        activeMapDir,
         phaseCode: 5,
         phaseName: 'TRACKING',
         canAutoLocalize: true,
@@ -461,6 +480,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
       suggestion: '请检查 3D 定位节点版本与状态输出。',
       lastSuccessText,
       activeMapName,
+      activeMapDir,
       phaseCode: code,
       phaseName,
       canAutoLocalize: false,
@@ -480,6 +500,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
       suggestion: '请点击「一键自动定位」或在地图上手动重定位。',
       lastSuccessText,
       activeMapName: '',
+      activeMapDir: '',
       phaseCode: null,
       phaseName: '',
       canAutoLocalize: true,
@@ -497,6 +518,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
       suggestion: '请检查主激光是否遮挡，必要时执行一键自动定位。',
       lastSuccessText,
       activeMapName: '',
+      activeMapDir: '',
       phaseCode: null,
       phaseName: '',
       canAutoLocalize: true,
@@ -513,6 +535,7 @@ export function evaluateLocalizationStatus(input: EvaluateLocalizationInput): Lo
     suggestion: '',
     lastSuccessText,
     activeMapName: '',
+    activeMapDir: '',
     phaseCode: null,
     phaseName: '',
     canAutoLocalize: true,
