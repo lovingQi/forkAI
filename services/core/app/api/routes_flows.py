@@ -121,7 +121,7 @@ async def delete_flow(flow_id: str, request: Request, _client_id: str = Depends(
 
 
 @router.post("/api/flows/{flow_id}/start")
-async def start_flow(flow_id: str, request: Request, _client_id: str = Depends(auth)):
+async def start_flow(flow_id: str, request: Request, client_id: str = Depends(auth)):
     aloc = getattr(request.app.state, "auto_localize", None)
     if aloc is not None and aloc.is_busy:
         return JSONResponse(
@@ -129,8 +129,10 @@ async def start_flow(flow_id: str, request: Request, _client_id: str = Depends(a
             content={"succeed": False, "error": "auto_localize_busy", "message": "自动定位校准进行中，禁止启动任务流"},
         )
     engine = _engine(request)
+    sessions = getattr(request.app.state, "sessions", None)
+    source_override = "hmi" if (sessions and sessions.is_local(client_id)) else None
     try:
-        await engine.start(flow_id)
+        await engine.start(flow_id, source_override=source_override)
     except FlowBusyError:
         return JSONResponse(
             status_code=409,

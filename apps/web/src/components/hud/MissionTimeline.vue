@@ -2,6 +2,7 @@
   <HudFrame title="MISSION" sub="任务" :glow="running" class="mission-frame">
     <template #actions>
       <span class="src">{{ sourceLabel }}</span>
+      <a href="#/history" class="hist-link">记录 →</a>
     </template>
     <div v-if="!mission" class="empty">暂无任务 · 说一句指令或执行任务流</div>
     <template v-else>
@@ -98,6 +99,15 @@ onBeforeUnmount(() => clearInterval(timer))
 .mission-frame { height: 100%; }
 .mission-frame :deep(.hud-frame-b) { display: flex; flex-direction: column; gap: 8px; }
 .src { font-family: var(--hud-mono); font-size: 11px; color: var(--hud-info); letter-spacing: 0.08em; }
+.hist-link {
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--hud-accent);
+  text-decoration: none;
+  border: 1px solid var(--hud-line);
+  padding: 1px 6px;
+}
+.hist-link:hover { border-color: var(--hud-line-strong); }
 .empty { color: var(--hud-muted); padding: 8px 2px; }
 .head { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
 .title { font-size: 22px; font-weight: 700; line-height: 1.25; }

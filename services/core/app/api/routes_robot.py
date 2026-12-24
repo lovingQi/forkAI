@@ -86,7 +86,17 @@ async def _control_localize(request: Request, body: dict):
         return _reject(502, str(e))
 
 
-async def _control_route_nav(request: Request, body: dict):
+def _cached_vehicle_ctx(request: Request) -> tuple[str | None, float | None]:
+    st = getattr(request.app.state.jarvis, "_state_cache", None)
+    if not isinstance(st, dict):
+        return None, None
+    mname = str(st.get("map_name") or "").strip() or None
+    bat = st.get("battery")
+    bat_f = float(bat) if isinstance(bat, (int, float)) and not isinstance(bat, bool) else None
+    return mname, bat_f
+
+
+async def _control_route_nav(request: Request, body: dict, client_id: str = ""):
     blocked = await _route_gate(request, route_nav_block_reason)
     if blocked is not None:
         return blocked
@@ -101,13 +111,28 @@ async def _control_route_nav(request: Request, body: dict):
         spec = route_nav_mission(payload)
         tracer = getattr(request.app.state, "tracer", None)
         if spec is not None and tracer is not None:
+            sessions = getattr(request.app.state, "sessions", None)
+            origin = "hmi" if (sessions and client_id and sessions.is_local(client_id)) else "backend"
+            mname, bat = _cached_vehicle_ctx(request)
             trace_id = tracer.begin("route", spec["title"], bind=False)
-            tracer.mission_begin(trace_id, spec["source"], spec["title"], spec["steps"])
+            tracer.mission_begin(
+                trace_id,
+                spec["source"],
+                spec["title"],
+                spec["steps"],
+                meta={
+                    "origin": origin,
+                    "category": "nav",
+                    "stepType": "route_nav",
+                    "mapName": mname,
+                    "batteryStart": bat,
+                },
+            )
             tracer.emit("ACT", f"下发{spec['title']} · {spec['steps'][0]['label']}", status="ok", trace_id=trace_id)
     return result
 
 
-async def _control_autodrive(request: Request, body: dict):
+async def _control_autodrive(request: Request, body: dict, client_id: str = ""):
     try:
         result = await request.app.state.jarvis.control("autodrive", body)
     except JarvisError as e:
@@ -117,8 +142,23 @@ async def _control_autodrive(request: Request, body: dict):
         spec = autodrive_mission(goal if isinstance(goal, str) else "")
         tracer = getattr(request.app.state, "tracer", None)
         if spec is not None and tracer is not None:
+            sessions = getattr(request.app.state, "sessions", None)
+            origin = "hmi" if (sessions and client_id and sessions.is_local(client_id)) else "backend"
+            mname, bat = _cached_vehicle_ctx(request)
             trace_id = tracer.begin("route", spec["title"], bind=False)
-            tracer.mission_begin(trace_id, spec["source"], spec["title"], spec["steps"])
+            tracer.mission_begin(
+                trace_id,
+                spec["source"],
+                spec["title"],
+                spec["steps"],
+                meta={
+                    "origin": origin,
+                    "category": "nav",
+                    "stepType": "auto_drive",
+                    "mapName": mname,
+                    "batteryStart": bat,
+                },
+            )
             tracer.emit("ACT", f"下发到达 · {spec['steps'][0]['label']}", status="ok", trace_id=trace_id)
     return result
 
@@ -151,9 +191,9 @@ async def control(action: str, request: Request, client_id: str = Depends(auth))
     if action == "localize":
         return await _control_localize(request, body)
     if action == "route_nav":
-        return await _control_route_nav(request, body)
+        return await _control_route_nav(request, body, client_id=client_id)
     if action == "autodrive":
-        return await _control_autodrive(request, body)
+        return await _control_autodrive(request, body, client_id=client_id)
     try:
         return await request.app.state.jarvis.control(action, body)
     except JarvisError as e:

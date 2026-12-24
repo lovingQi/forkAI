@@ -15,6 +15,7 @@ const router = createRouter({
     { path: '/params', name: 'params', component: () => import('@/views/ParamsView.vue') },
     { path: '/diagnosis', name: 'diagnosis', component: () => import('@/views/DiagnosisView.vue') },
     { path: '/flow', name: 'flow', component: () => import('@/views/FlowEditor.vue') },
+    { path: '/history', name: 'history', component: () => import('@/views/HistoryView.vue') },
     {
       path: '/hmi',
       component: () => import('@/hmi/HmiLayout.vue'),

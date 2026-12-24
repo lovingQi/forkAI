@@ -20,7 +20,8 @@ const items = [
   { label: '基本控制', short: '控制', to: '#/control', path: '/control' },
   { label: '参数', short: '参数', to: '#/params', path: '/params' },
   { label: '问题分析', short: '诊断', to: '#/diagnosis', path: '/diagnosis' },
-  { label: '任务流', short: '流程', to: '#/flow', path: '/flow' }
+  { label: '任务流', short: '流程', to: '#/flow', path: '/flow' },
+  { label: '任务记录', short: '记录', to: '#/history', path: '/history' }
 ]
 
 function onResize() {
@@ -70,7 +71,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 }
 .app-nav.bottom.compact {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   overflow-x: hidden;
   padding: 6px 4px max(6px, env(safe-area-inset-bottom, 0px));
 }

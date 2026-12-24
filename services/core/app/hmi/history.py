@@ -1,49 +1,926 @@
-"""任务流结束记录：data/flows/history.jsonl，超过 600 行裁到最近 500 行。"""
+"""任务执行记录：按天归档（data/flows/history/YYYY-MM-DD.jsonl）、自动迁移、筛选、统计与清理。"""
+from __future__ import annotations
+
+import calendar
+import datetime as dt
 import json
+import re
+import threading
+import uuid
 from pathlib import Path
+from typing import Any
 
-from ..config import CORE_ROOT
+from ..config import CORE_ROOT, now_ms
 
-_TRIM_AT = 600
-_KEEP = 500
+_DATE_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.jsonl$")
+_RUN_ID_DATE_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})-")
+
+CATEGORY_LABELS: dict[str, str] = {
+    "pallet": "搬运取放",
+    "nav": "点位导航",
+    "charge": "自动充电",
+    "workflow": "复合流程",
+    "external": "外部调度",
+    "assist": "辅助复位",
+}
+
+SOURCE_LABELS: dict[str, str] = {
+    "hmi": "车载屏",
+    "voice": "语音",
+    "backend": "后台",
+    "external": "外部调度",
+}
+
+CANCEL_REASON_LABELS: dict[str, str] = {
+    "user_cancel": "人工取消",
+    "voice_stop": "语音停止",
+    "manual_mode": "切入手动模式",
+    "estop": "急停中止",
+    "shutdown": "系统关闭中断",
+    "external_interrupt": "外部调度中断",
+    "interrupted": "任务中断",
+}
+
+
+def _to_int(val: Any) -> int | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        return int(round(float(val)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _to_float(val: Any) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return None
+    return v
+
+
+def _ts_to_local_dt(ts_ms: int | None) -> dt.datetime:
+    if ts_ms and ts_ms > 0:
+        try:
+            return dt.datetime.fromtimestamp(ts_ms / 1000.0).astimezone()
+        except (OSError, OverflowError, ValueError):
+            pass
+    return dt.datetime.now().astimezone()
+
+
+def _ts_to_date_str(ts_ms: int | None) -> str:
+    return _ts_to_local_dt(ts_ms).strftime("%Y-%m-%d")
+
+
+def _parse_date(date_str: str | None) -> dt.date | None:
+    if not date_str:
+        return None
+    try:
+        return dt.date.fromisoformat(str(date_str).strip()[:10])
+    except ValueError:
+        return None
+
+
+def _normalize_source(src: Any) -> str:
+    s = str(src or "").strip().lower()
+    if s in ("hmi", "kiosk"):
+        return "hmi"
+    if s == "voice":
+        return "voice"
+    if s == "external":
+        return "external"
+    return "backend"
+
+
+def infer_category(record: dict) -> str:
+    explicit = str(record.get("category") or "").strip().lower()
+    if explicit in CATEGORY_LABELS:
+        return explicit
+
+    src = _normalize_source(record.get("source"))
+    fid = str(record.get("flowId") or "").strip().lower()
+    fname = str(record.get("flowName") or "").strip()
+    fname_l = fname.lower()
+
+    if src == "external" or fid.startswith("external:"):
+        return "external"
+
+    steps = record.get("steps")
+    if isinstance(steps, list) and steps:
+        types = [str(s.get("type") or "").strip().lower() for s in steps if isinstance(s, dict)]
+        calls = [str(s.get("call") or "").strip().lower() for s in steps if isinstance(s, dict)]
+        joined = " ".join(types + calls)
+        if any(t in ("get_pallet", "follow_back") for t in types) or "get_pallet" in joined or "follow_back" in joined:
+            return "pallet"
+        if types and all(t == "charge" for t in types):
+            return "charge"
+        if len(steps) == 1:
+            t0 = types[0] if types else ""
+            c0 = calls[0] if calls else ""
+            if t0 in ("charge",) or c0.startswith("charge("):
+                return "charge"
+            if t0 in ("auto_drive", "route_nav", "autodrive", "goto") or c0.startswith(("auto_drive(", "autodrive(", "route_nav(")):
+                return "nav"
+            if t0 in ("reset_task", "head") or c0.startswith(("reset_task(", "head(")):
+                return "assist"
+        if len(steps) > 1:
+            return "workflow"
+
+    if any(k in fname_l for k in ("充电", "charge")):
+        return "charge"
+    if any(k in fname_l for k in ("取货", "取板", "栈板", "插齿", "盲叉", "点到点", "pallet", "follow_back")):
+        return "pallet"
+    if any(k in fname_l for k in ("前往", "导航", "入库", "待机", "auto_drive")) or fid.startswith("route:"):
+        return "nav"
+    if any(k in fname_l for k in ("复位", "旋转", "reset", "head")):
+        return "assist"
+    return "workflow"
+
+
+def _normalize_step(step: dict, idx: int) -> dict:
+    st_raw = str(step.get("status") or "pending").strip().lower()
+    if st_raw in ("done", "sent", "succeeded"):
+        st = "succeeded"
+    elif st_raw in ("failed",):
+        st = "failed"
+    elif st_raw in ("cancelled",):
+        st = "cancelled"
+    elif st_raw in ("skipped", "pending", "queued"):
+        st = "skipped"
+    else:
+        st = st_raw
+    s_ts = _to_int(step.get("startedTs"))
+    e_ts = _to_int(step.get("endedTs"))
+    dur = _to_int(step.get("durMs"))
+    if dur is None and s_ts and e_ts:
+        dur = max(0, e_ts - s_ts)
+    return {
+        "id": str(step.get("id") or f"s{idx + 1}"),
+        "type": str(step.get("type") or ""),
+        "label": str(step.get("label") or step.get("call") or step.get("id") or f"步骤 {idx + 1}"),
+        "call": str(step.get("call") or ""),
+        "status": st,
+        "startedTs": s_ts,
+        "endedTs": e_ts,
+        "durMs": dur,
+        "errorCode": str(step.get("errorCode") or "") or None,
+    }
+
+
+def _summarize_steps(steps: list[dict]) -> dict:
+    total = len(steps)
+    succeeded = sum(1 for s in steps if s.get("status") == "succeeded")
+    failed = sum(1 for s in steps if s.get("status") == "failed")
+    skipped = sum(1 for s in steps if s.get("status") in ("skipped", "cancelled"))
+    return {
+        "total": total,
+        "succeeded": succeeded,
+        "failed": failed,
+        "skipped": skipped,
+    }
+
+
+def _make_run_id(started_ts: int | None, flow_id: str | None = None, deterministic: bool = False) -> str:
+    d = _ts_to_local_dt(started_ts)
+    prefix = d.strftime("%Y%m%d-%H%M%S")
+    if deterministic:
+        suffix = f"{abs(hash((started_ts, flow_id or ''))) % 0xFFFFFF:06x}"
+        return f"{prefix}-legacy{suffix}"
+    return f"{prefix}-{uuid.uuid4().hex[:6]}"
+
+
+def normalize_record(raw: dict, *, include_trace: bool = True) -> dict:
+    rec = dict(raw) if isinstance(raw, dict) else {}
+    started_ts = _to_int(rec.get("startedTs")) or now_ms()
+    ended_ts = _to_int(rec.get("endedTs")) or started_ts
+    dur_ms = _to_int(rec.get("durMs"))
+    if dur_ms is None:
+        dur_ms = max(0, ended_ts - started_ts)
+
+    flow_id = str(rec.get("flowId") or "")
+    run_id = str(rec.get("runId") or "").strip() or _make_run_id(started_ts, flow_id, deterministic=True)
+    source = _normalize_source(rec.get("source"))
+    status = str(rec.get("status") or "cancelled").strip().lower()
+    if status not in ("succeeded", "failed", "cancelled"):
+        status = "cancelled"
+
+    raw_steps = rec.get("steps")
+    steps = [
+        _normalize_step(s, i)
+        for i, s in enumerate(raw_steps)
+        if isinstance(s, dict)
+    ] if isinstance(raw_steps, list) else []
+
+    category = infer_category({**rec, "source": source, "steps": steps})
+
+    cancel_reason = str(rec.get("cancelReason") or "").strip() or None
+    cancel_text = str(rec.get("cancelReasonText") or "").strip() or None
+    if cancel_reason and not cancel_text:
+        cancel_text = CANCEL_REASON_LABELS.get(cancel_reason, cancel_reason)
+
+    loop_raw = rec.get("loop")
+    loop_info = None
+    if isinstance(loop_raw, dict) and loop_raw.get("isLoop"):
+        loop_info = {
+            "isLoop": True,
+            "completedRounds": max(0, _to_int(loop_raw.get("completedRounds")) or 0),
+            "maxIterations": max(0, _to_int(loop_raw.get("maxIterations")) or 0),
+        }
+
+    trace_snap_raw = rec.get("traceSnapshot")
+    trace_snap = [e for e in trace_snap_raw if isinstance(e, dict)] if isinstance(trace_snap_raw, list) else []
+
+    bat_start = _to_float(rec.get("batteryStart"))
+    bat_end = _to_float(rec.get("batteryEnd"))
+
+    out: dict[str, Any] = {
+        "runId": run_id,
+        "flowId": flow_id,
+        "flowName": str(rec.get("flowName") or flow_id or "未命名任务"),
+        "source": source,
+        "sourceLabel": SOURCE_LABELS.get(source, source),
+        "category": category,
+        "categoryLabel": CATEGORY_LABELS.get(category, category),
+        "startedTs": started_ts,
+        "endedTs": ended_ts,
+        "durMs": dur_ms,
+        "date": _ts_to_date_str(started_ts),
+        "status": status,
+        "cancelReason": cancel_reason,
+        "cancelReasonText": cancel_text,
+        "mapName": str(rec.get("mapName") or "").strip() or None,
+        "batteryStart": round(bat_start, 1) if bat_start is not None else None,
+        "batteryEnd": round(bat_end, 1) if bat_end is not None else None,
+        "loop": loop_info,
+        "steps": steps,
+        "stepSummary": _summarize_steps(steps),
+        "failedNodeId": rec.get("failedNodeId"),
+        "routeName": str(rec.get("routeName") or "").strip() or None,
+        "routeId": str(rec.get("routeId") or "").strip() or None,
+        "traceId": str(rec.get("traceId") or "").strip() or None,
+        "traceCount": len(trace_snap),
+    }
+    if isinstance(rec.get("failure"), dict):
+        out["failure"] = rec["failure"]
+    if include_trace:
+        out["traceSnapshot"] = trace_snap
+    return out
 
 
 class FlowHistory:
-    def __init__(self, path: Path | None = None):
-        self._path = path or (CORE_ROOT / "data" / "flows" / "history.jsonl")
-        self._path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, path: Path | None = None, *, cfg: dict | None = None):
+        hcfg = ((cfg or {}).get("history") or {}) if isinstance(cfg, dict) else {}
+        self._retain_days = max(1, min(3650, _to_int(hcfg.get("retainDays")) or 90))
+        self._max_total_bytes = max(5, _to_int(hcfg.get("maxTotalMb")) or 200) * 1024 * 1024
+        self._trace_snapshot_cap = max(0, min(200, _to_int(hcfg.get("traceSnapshotCap")) or 60))
 
-    def append(self, record: dict) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        with self._path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
-        self._trim()
+        self._legacy_path: Path | None = None
+        if path is None:
+            self._dir = CORE_ROOT / "data" / "flows" / "history"
+            self._legacy_path = CORE_ROOT / "data" / "flows" / "history.jsonl"
+        else:
+            p = Path(path)
+            if p.suffix == ".jsonl":
+                self._legacy_path = p
+                self._dir = p.parent / ("history" if p.name == "history.jsonl" else p.stem)
+            else:
+                self._dir = p
 
-    def _trim(self) -> None:
+        self._lock = threading.RLock()
+        # {date_str: (mtime_ns, size, list[raw_dict])}
+        self._day_cache: dict[str, tuple[int, int, list[dict]]] = {}
+        self._last_prune_day: str = ""
+
+        self._dir.mkdir(parents=True, exist_ok=True)
+        self._migrate_legacy()
+        self.prune()
+
+    @property
+    def archive_dir(self) -> Path:
+        return self._dir
+
+    @property
+    def retain_days(self) -> int:
+        return self._retain_days
+
+    @property
+    def trace_snapshot_cap(self) -> int:
+        return self._trace_snapshot_cap
+
+    def _day_file(self, date_str: str) -> Path:
+        return self._dir / f"{date_str}.jsonl"
+
+    def _list_day_files(self) -> list[tuple[str, Path]]:
+        if not self._dir.is_dir():
+            return []
+        found: list[tuple[str, Path]] = []
+        for entry in self._dir.iterdir():
+            if not entry.is_file():
+                continue
+            m = _DATE_FILE_RE.match(entry.name)
+            if m:
+                found.append((m.group(1), entry))
+        found.sort(key=lambda x: x[0])
+        return found
+
+    def _migrate_legacy(self) -> None:
+        legacy = self._legacy_path
+        if legacy is None or not legacy.is_file():
+            return
+        with self._lock:
+            if not legacy.is_file():
+                return
+            try:
+                lines = legacy.read_text(encoding="utf-8").splitlines()
+            except OSError:
+                return
+            buckets: dict[str, list[str]] = {}
+            for ln in lines:
+                if not ln.strip():
+                    continue
+                try:
+                    raw = json.loads(ln)
+                except Exception:
+                    continue
+                if not isinstance(raw, dict):
+                    continue
+                ts = _to_int(raw.get("startedTs")) or _to_int(raw.get("endedTs")) or now_ms()
+                if not raw.get("runId"):
+                    raw["runId"] = _make_run_id(ts, str(raw.get("flowId") or ""), deterministic=True)
+                day = _ts_to_date_str(ts)
+                buckets.setdefault(day, []).append(json.dumps(raw, ensure_ascii=False))
+            for day, items in buckets.items():
+                fp = self._day_file(day)
+                with fp.open("a", encoding="utf-8") as f:
+                    f.write("\n".join(items) + "\n")
+                self._day_cache.pop(day, None)
+            migrated = legacy.with_suffix(".jsonl.migrated")
+            try:
+                if migrated.exists():
+                    legacy.unlink()
+                else:
+                    legacy.replace(migrated)
+            except OSError:
+                pass
+
+    def _read_day_raw(self, date_str: str, path: Path | None = None) -> list[dict]:
+        fp = path or self._day_file(date_str)
         try:
-            lines = self._path.read_text(encoding="utf-8").splitlines()
+            st = fp.stat()
         except OSError:
-            return
-        if len(lines) <= _TRIM_AT:
-            return
-        kept = [ln for ln in lines[-_KEEP:] if ln.strip()]
-        tmp = self._path.with_suffix(".jsonl.tmp")
-        tmp.write_text("\n".join(kept) + "\n", encoding="utf-8")
-        tmp.replace(self._path)
-
-    def recent(self, limit: int) -> list:
+            self._day_cache.pop(date_str, None)
+            return []
+        cached = self._day_cache.get(date_str)
+        if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
+        rows: list[dict] = []
         try:
-            lines = self._path.read_text(encoding="utf-8").splitlines()
+            text = fp.read_text(encoding="utf-8")
         except OSError:
             return []
-        out = []
-        for ln in reversed(lines):
+        for ln in text.splitlines():
             if not ln.strip():
                 continue
             try:
-                out.append(json.loads(ln))
+                obj = json.loads(ln)
+                if isinstance(obj, dict):
+                    rows.append(obj)
             except Exception:
                 continue
-            if len(out) >= limit:
-                break
-        return out
+        self._day_cache[date_str] = (st.st_mtime_ns, st.st_size, rows)
+        return rows
+
+    def prune(self, *, today: dt.date | None = None) -> dict:
+        ref_today = today or dt.datetime.now().astimezone().date()
+        cutoff = ref_today - dt.timedelta(days=self._retain_days - 1)
+        removed_days = 0
+        with self._lock:
+            files = self._list_day_files()
+            remaining: list[tuple[str, Path, int]] = []
+            for day_str, fp in files:
+                d = _parse_date(day_str)
+                if d is not None and d < cutoff:
+                    try:
+                        fp.unlink()
+                        removed_days += 1
+                    except OSError:
+                        pass
+                    self._day_cache.pop(day_str, None)
+                    continue
+                try:
+                    sz = fp.stat().st_size
+                except OSError:
+                    continue
+                remaining.append((day_str, fp, sz))
+
+            total_bytes = sum(x[2] for x in remaining)
+            while total_bytes > self._max_total_bytes and len(remaining) > 1:
+                day_str, fp, sz = remaining.pop(0)
+                try:
+                    fp.unlink()
+                    removed_days += 1
+                    total_bytes -= sz
+                except OSError:
+                    pass
+                self._day_cache.pop(day_str, None)
+
+            self._last_prune_day = ref_today.isoformat()
+        return {"removedDays": removed_days}
+
+    def append(self, record: dict) -> dict:
+        rec = dict(record or {})
+        started_ts = _to_int(rec.get("startedTs")) or now_ms()
+        ended_ts = _to_int(rec.get("endedTs")) or started_ts
+        rec["startedTs"] = started_ts
+        rec["endedTs"] = ended_ts
+        rec["durMs"] = max(0, _to_int(rec.get("durMs")) if _to_int(rec.get("durMs")) is not None else (ended_ts - started_ts))
+        if not rec.get("runId"):
+            rec["runId"] = _make_run_id(started_ts, str(rec.get("flowId") or ""))
+        rec["source"] = _normalize_source(rec.get("source"))
+        rec["category"] = infer_category(rec)
+
+        snap = rec.get("traceSnapshot")
+        if isinstance(snap, list):
+            if self._trace_snapshot_cap <= 0:
+                rec["traceSnapshot"] = []
+            elif len(snap) > self._trace_snapshot_cap:
+                rec["traceSnapshot"] = snap[-self._trace_snapshot_cap :]
+
+        day = _ts_to_date_str(started_ts)
+        with self._lock:
+            self._dir.mkdir(parents=True, exist_ok=True)
+            fp = self._day_file(day)
+            with fp.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            self._day_cache.pop(day, None)
+            today_str = dt.datetime.now().astimezone().date().isoformat()
+            if self._last_prune_day != today_str:
+                self.prune()
+        return normalize_record(rec, include_trace=False)
+
+    def recent(self, limit: int = 50) -> list[dict]:
+        res = self.query(limit=limit, offset=0, include_trace=False)
+        return res["items"]
+
+    def _matches(
+        self,
+        item: dict,
+        *,
+        status: str | None = None,
+        source: str | None = None,
+        category: str | None = None,
+        map_name: str | None = None,
+        q: str | None = None,
+        hour: int | None = None,
+    ) -> bool:
+        if status and item.get("status") != status:
+            return False
+        if source and item.get("source") != source:
+            return False
+        if category and item.get("category") != category:
+            return False
+        if map_name and (item.get("mapName") or "") != map_name:
+            return False
+        if hour is not None:
+            if _ts_to_local_dt(item.get("startedTs")).hour != hour:
+                return False
+        if q:
+            needle = q.strip().lower()
+            if needle:
+                hay_parts = [
+                    str(item.get("flowName") or ""),
+                    str(item.get("flowId") or ""),
+                    str(item.get("runId") or ""),
+                    str(item.get("routeName") or ""),
+                    str(item.get("mapName") or ""),
+                    str(item.get("cancelReasonText") or ""),
+                ]
+                failure = item.get("failure")
+                if isinstance(failure, dict):
+                    hay_parts.extend([
+                        str(failure.get("code") or ""),
+                        str(failure.get("title") or ""),
+                        str(failure.get("detail") or ""),
+                        str(failure.get("nodeLabel") or ""),
+                    ])
+                for step in item.get("steps") or []:
+                    if isinstance(step, dict):
+                        hay_parts.append(str(step.get("label") or ""))
+                if needle not in " ".join(hay_parts).lower():
+                    return False
+        return True
+
+    def query(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        status: str | None = None,
+        source: str | None = None,
+        category: str | None = None,
+        map_name: str | None = None,
+        q: str | None = None,
+        from_date: str | None = None,
+        to_date: str | None = None,
+        hour: int | None = None,
+        include_trace: bool = False,
+    ) -> dict:
+        lim = max(1, min(500, _to_int(limit) or 50))
+        off = max(0, _to_int(offset) or 0)
+        d_from = _parse_date(from_date)
+        d_to = _parse_date(to_date)
+
+        matched: list[dict] = []
+        maps_seen: set[str] = set()
+
+        with self._lock:
+            files = self._list_day_files()
+            for day_str, fp in reversed(files):
+                d = _parse_date(day_str)
+                if d is not None:
+                    if d_from and d < d_from:
+                        continue
+                    if d_to and d > d_to:
+                        continue
+                rows = self._read_day_raw(day_str, fp)
+                for raw in reversed(rows):
+                    item = normalize_record(raw, include_trace=include_trace)
+                    if item.get("mapName"):
+                        maps_seen.add(item["mapName"])
+                    if self._matches(
+                        item,
+                        status=status,
+                        source=source,
+                        category=category,
+                        map_name=map_name,
+                        q=q,
+                        hour=hour,
+                    ):
+                        matched.append(item)
+
+        matched.sort(key=lambda x: int(x.get("startedTs") or 0), reverse=True)
+        total = len(matched)
+        page = matched[off : off + lim]
+        return {
+            "items": page,
+            "total": total,
+            "offset": off,
+            "limit": lim,
+            "hasMore": (off + len(page)) < total,
+            "maps": sorted(maps_seen),
+        }
+
+    def get_by_id(self, run_id: str) -> dict | None:
+        rid = str(run_id or "").strip()
+        if not rid:
+            return None
+        with self._lock:
+            m = _RUN_ID_DATE_RE.match(rid)
+            candidates: list[tuple[str, Path]] = []
+            if m:
+                day_hint = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+                fp = self._day_file(day_hint)
+                if fp.is_file():
+                    candidates.append((day_hint, fp))
+            for day_str, fp in reversed(self._list_day_files()):
+                if not candidates or candidates[0][0] != day_str:
+                    candidates.append((day_str, fp))
+            for day_str, fp in candidates:
+                for raw in reversed(self._read_day_raw(day_str, fp)):
+                    item = normalize_record(raw, include_trace=True)
+                    if item["runId"] == rid:
+                        return item
+        return None
+
+    def delete_run(self, run_id: str) -> bool:
+        rid = str(run_id or "").strip()
+        if not rid:
+            return False
+        with self._lock:
+            for day_str, fp in reversed(self._list_day_files()):
+                rows = self._read_day_raw(day_str, fp)
+                kept: list[dict] = []
+                removed = False
+                for raw in rows:
+                    item = normalize_record(raw, include_trace=False)
+                    if not removed and item["runId"] == rid:
+                        removed = True
+                        continue
+                    kept.append(raw)
+                if removed:
+                    if kept:
+                        tmp = fp.with_suffix(".jsonl.tmp")
+                        tmp.write_text(
+                            "\n".join(json.dumps(r, ensure_ascii=False) for r in kept) + "\n",
+                            encoding="utf-8",
+                        )
+                        tmp.replace(fp)
+                    else:
+                        try:
+                            fp.unlink()
+                        except OSError:
+                            pass
+                    self._day_cache.pop(day_str, None)
+                    return True
+        return False
+
+    def cleanup(self, *, mode: str, date_str: str | None = None) -> dict:
+        m = str(mode or "").strip().lower()
+        deleted_records = 0
+        deleted_days = 0
+        with self._lock:
+            files = self._list_day_files()
+            target_date = _parse_date(date_str)
+            for day_str, fp in files:
+                d = _parse_date(day_str)
+                should_delete = False
+                if m == "all":
+                    should_delete = True
+                elif m == "day" and target_date is not None and d == target_date:
+                    should_delete = True
+                elif m == "before_date" and target_date is not None and d is not None and d < target_date:
+                    should_delete = True
+                if should_delete:
+                    deleted_records += len(self._read_day_raw(day_str, fp))
+                    try:
+                        fp.unlink()
+                        deleted_days += 1
+                    except OSError:
+                        pass
+                    self._day_cache.pop(day_str, None)
+        return {"deletedRecords": deleted_records, "deletedDays": deleted_days}
+
+    def _period_bounds(self, range_type: str, anchor: str | None) -> tuple[dt.date, dt.date, dt.date, dt.date, str]:
+        today = dt.datetime.now().astimezone().date()
+        base = _parse_date(anchor) or today
+        rt = str(range_type or "day").strip().lower()
+        if rt == "week":
+            start = base - dt.timedelta(days=base.weekday())
+            end = start + dt.timedelta(days=6)
+            prev_start = start - dt.timedelta(days=7)
+            prev_end = start - dt.timedelta(days=1)
+            label = f"{start.strftime('%m/%d')} – {end.strftime('%m/%d')}"
+            return start, end, prev_start, prev_end, label
+        if rt == "month":
+            start = base.replace(day=1)
+            last_day = calendar.monthrange(base.year, base.month)[1]
+            end = base.replace(day=last_day)
+            prev_end = start - dt.timedelta(days=1)
+            prev_start = prev_end.replace(day=1)
+            label = f"{base.year}年{base.month}月"
+            return start, end, prev_start, prev_end, label
+        # default: day
+        start = base
+        end = base
+        prev_start = base - dt.timedelta(days=1)
+        prev_end = prev_start
+        label = base.strftime("%Y-%m-%d")
+        return start, end, prev_start, prev_end, label
+
+    def _collect_range(
+        self,
+        start: dt.date,
+        end: dt.date,
+        *,
+        source: str | None = None,
+        category: str | None = None,
+        map_name: str | None = None,
+    ) -> tuple[list[dict], list[str]]:
+        items: list[dict] = []
+        maps_seen: set[str] = set()
+        with self._lock:
+            for day_str, fp in self._list_day_files():
+                d = _parse_date(day_str)
+                if d is None or d < start or d > end:
+                    continue
+                for raw in self._read_day_raw(day_str, fp):
+                    item = normalize_record(raw, include_trace=False)
+                    if item.get("mapName"):
+                        maps_seen.add(item["mapName"])
+                    if self._matches(item, source=source, category=category, map_name=map_name):
+                        items.append(item)
+        return items, sorted(maps_seen)
+
+    @staticmethod
+    def _calc_kpi(items: list[dict]) -> dict:
+        total = len(items)
+        succeeded = sum(1 for x in items if x["status"] == "succeeded")
+        failed = sum(1 for x in items if x["status"] == "failed")
+        cancelled = sum(1 for x in items if x["status"] == "cancelled")
+        total_dur_ms = sum(int(x.get("durMs") or 0) for x in items)
+        avg_dur_ms = round(total_dur_ms / total) if total else 0
+        success_rate = round((succeeded / total) * 100.0, 1) if total else 0.0
+
+        loop_rounds = 0
+        battery_used = 0.0
+        for x in items:
+            lp = x.get("loop")
+            if isinstance(lp, dict) and lp.get("isLoop"):
+                loop_rounds += int(lp.get("completedRounds") or 0)
+            bs, be = x.get("batteryStart"), x.get("batteryEnd")
+            if isinstance(bs, (int, float)) and isinstance(be, (int, float)) and bs > be:
+                battery_used += (bs - be)
+
+        return {
+            "total": total,
+            "succeeded": succeeded,
+            "failed": failed,
+            "cancelled": cancelled,
+            "successRate": success_rate,
+            "totalDurMs": total_dur_ms,
+            "avgDurMs": avg_dur_ms,
+            "loopRounds": loop_rounds,
+            "batteryUsedPct": round(battery_used, 1),
+        }
+
+    def stats(
+        self,
+        *,
+        range_type: str = "day",
+        anchor: str | None = None,
+        source: str | None = None,
+        category: str | None = None,
+        map_name: str | None = None,
+    ) -> dict:
+        rt = str(range_type or "day").strip().lower()
+        if rt not in ("day", "week", "month"):
+            rt = "day"
+        start, end, prev_start, prev_end, label = self._period_bounds(rt, anchor)
+        items, maps = self._collect_range(start, end, source=source, category=category, map_name=map_name)
+        prev_items, _ = self._collect_range(prev_start, prev_end, source=source, category=category, map_name=map_name)
+
+        kpi = self._calc_kpi(items)
+        prev_kpi = self._calc_kpi(prev_items)
+        total_delta = kpi["total"] - prev_kpi["total"]
+        total_delta_pct = (
+            round((total_delta / prev_kpi["total"]) * 100.0, 1)
+            if prev_kpi["total"] > 0
+            else (100.0 if kpi["total"] > 0 else 0.0)
+        )
+        kpi["delta"] = {
+            "total": total_delta,
+            "totalPct": total_delta_pct,
+            "successRate": round(kpi["successRate"] - prev_kpi["successRate"], 1) if (kpi["total"] and prev_kpi["total"]) else None,
+            "failed": kpi["failed"] - prev_kpi["failed"],
+            "prevTotal": prev_kpi["total"],
+        }
+
+        # 时间分桶
+        buckets: list[dict] = []
+        if rt == "day":
+            by_hour = {h: {"succeeded": 0, "failed": 0, "cancelled": 0} for h in range(24)}
+            for x in items:
+                h = _ts_to_local_dt(x["startedTs"]).hour
+                by_hour[h][x["status"]] += 1
+            for h in range(24):
+                c = by_hour[h]
+                tot = c["succeeded"] + c["failed"] + c["cancelled"]
+                buckets.append({
+                    "key": f"{h:02d}",
+                    "label": f"{h:02d}:00",
+                    "shortLabel": f"{h:02d}",
+                    "date": start.isoformat(),
+                    "hour": h,
+                    **c,
+                    "total": tot,
+                    "successRate": round((c["succeeded"] / tot) * 100.0, 1) if tot else None,
+                })
+        else:
+            weekday_zh = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+            by_day: dict[str, dict[str, int]] = {}
+            cur = start
+            while cur <= end:
+                by_day[cur.isoformat()] = {"succeeded": 0, "failed": 0, "cancelled": 0}
+                cur += dt.timedelta(days=1)
+            for x in items:
+                ds = x.get("date") or _ts_to_date_str(x["startedTs"])
+                if ds in by_day:
+                    by_day[ds][x["status"]] += 1
+            cur = start
+            while cur <= end:
+                ds = cur.isoformat()
+                c = by_day[ds]
+                tot = c["succeeded"] + c["failed"] + c["cancelled"]
+                buckets.append({
+                    "key": ds,
+                    "label": f"{cur.month}/{cur.day} {weekday_zh[cur.weekday()]}" if rt == "week" else f"{cur.month}/{cur.day}",
+                    "shortLabel": weekday_zh[cur.weekday()] if rt == "week" else str(cur.day),
+                    "date": ds,
+                    "hour": None,
+                    "weekday": cur.weekday(),
+                    **c,
+                    "total": tot,
+                    "successRate": round((c["succeeded"] / tot) * 100.0, 1) if tot else None,
+                })
+                cur += dt.timedelta(days=1)
+
+        # 按任务分类统计
+        cat_acc: dict[str, dict[str, int]] = {
+            k: {"total": 0, "succeeded": 0, "failed": 0, "cancelled": 0}
+            for k in CATEGORY_LABELS
+        }
+        for x in items:
+            ck = x.get("category") or "workflow"
+            if ck not in cat_acc:
+                cat_acc[ck] = {"total": 0, "succeeded": 0, "failed": 0, "cancelled": 0}
+            cat_acc[ck]["total"] += 1
+            cat_acc[ck][x["status"]] += 1
+
+        by_category = []
+        for ck, c in cat_acc.items():
+            if c["total"] == 0:
+                continue
+            by_category.append({
+                "key": ck,
+                "label": CATEGORY_LABELS.get(ck, ck),
+                **c,
+                "ratio": round((c["total"] / kpi["total"]) * 100.0, 1) if kpi["total"] else 0.0,
+                "successRate": round((c["succeeded"] / c["total"]) * 100.0, 1) if c["total"] else 0.0,
+            })
+        by_category.sort(key=lambda x: x["total"], reverse=True)
+
+        # 按来源统计
+        src_acc: dict[str, int] = {k: 0 for k in SOURCE_LABELS}
+        for x in items:
+            sk = x.get("source") or "backend"
+            src_acc[sk] = src_acc.get(sk, 0) + 1
+        by_source = [
+            {
+                "key": sk,
+                "label": SOURCE_LABELS.get(sk, sk),
+                "total": cnt,
+                "ratio": round((cnt / kpi["total"]) * 100.0, 1) if kpi["total"] else 0.0,
+            }
+            for sk, cnt in src_acc.items()
+            if cnt > 0
+        ]
+        by_source.sort(key=lambda x: x["total"], reverse=True)
+
+        # Top 5 失败原因
+        fail_acc: dict[str, dict[str, Any]] = {}
+        for x in items:
+            if x["status"] != "failed":
+                continue
+            f = x.get("failure") if isinstance(x.get("failure"), dict) else {}
+            code = str(f.get("code") or "UNKNOWN").strip() or "UNKNOWN"
+            title = str(f.get("title") or code).strip()
+            if code not in fail_acc:
+                fail_acc[code] = {"code": code, "title": title, "category": str(f.get("category") or "任务执行"), "count": 0}
+            fail_acc[code]["count"] += 1
+        top_failures = sorted(fail_acc.values(), key=lambda x: x["count"], reverse=True)[:5]
+        for tf in top_failures:
+            tf["ratio"] = round((tf["count"] / kpi["failed"]) * 100.0, 1) if kpi["failed"] else 0.0
+
+        # Top 5 高频任务
+        flow_acc: dict[str, dict[str, Any]] = {}
+        for x in items:
+            name = x.get("flowName") or x.get("flowId") or "未命名任务"
+            if name not in flow_acc:
+                flow_acc[name] = {
+                    "flowName": name,
+                    "category": x.get("category") or "workflow",
+                    "total": 0,
+                    "succeeded": 0,
+                    "failed": 0,
+                    "cancelled": 0,
+                    "totalDurMs": 0,
+                }
+            fa = flow_acc[name]
+            fa["total"] += 1
+            fa[x["status"]] += 1
+            fa["totalDurMs"] += int(x.get("durMs") or 0)
+        top_flows = []
+        for fa in sorted(flow_acc.values(), key=lambda x: x["total"], reverse=True)[:5]:
+            top_flows.append({
+                "flowName": fa["flowName"],
+                "category": fa["category"],
+                "categoryLabel": CATEGORY_LABELS.get(fa["category"], fa["category"]),
+                "total": fa["total"],
+                "succeeded": fa["succeeded"],
+                "failed": fa["failed"],
+                "cancelled": fa["cancelled"],
+                "successRate": round((fa["succeeded"] / fa["total"]) * 100.0, 1) if fa["total"] else 0.0,
+                "avgDurMs": round(fa["totalDurMs"] / fa["total"]) if fa["total"] else 0,
+            })
+
+        return {
+            "range": rt,
+            "anchor": (start if rt != "month" else start).isoformat(),
+            "period": {
+                "startDate": start.isoformat(),
+                "endDate": end.isoformat(),
+                "prevStartDate": prev_start.isoformat(),
+                "prevEndDate": prev_end.isoformat(),
+                "label": label,
+            },
+            "retainDays": self._retain_days,
+            "kpi": kpi,
+            "buckets": buckets,
+            "byCategory": by_category,
+            "bySource": by_source,
+            "topFailures": top_failures,
+            "topFlows": top_flows,
+            "maps": maps,
+        }

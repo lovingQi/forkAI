@@ -223,6 +223,11 @@ console:
 trace:
   capacity: 500
   observe_poll_ms: 1000
+# 任务记录按天归档存储与统计配置
+history:
+  retainDays: 90
+  maxTotalMb: 200
+  traceSnapshotCap: 60
 # 建图服务。只在本机，由 core 代理并做配对/现场锁门控。
 mapping:
   baseUrl: http://127.0.0.1:19010

@@ -33,6 +33,8 @@ services/core/models/kws/sherpa-onnx-kws-*/
 # forkAI V2: 运行时数据（任务流实例与引擎快照，车端产生）
 services/core/data/flows/*.json
 services/core/data/flows/.engine_state.json
+services/core/data/flows/history/
+services/core/data/flows/history.jsonl.migrated
 services/core/data/tts_cache/
 services/core/data/console/
 services/core/data/hmi_map_backups/

@@ -107,8 +107,13 @@ class FlowEngine:
         self._tracer = tracer
         self._history = history
         self._trace_id = None
+        self._parent_trace_id = None
         self._started_ts = 0
         self._flow_source = "backend"
+        self._step_timings: dict[str, dict[str, int]] = {}
+        self._start_map_name: str | None = None
+        self._start_battery: float | None = None
+        self._cancel_reason: str | None = None
         tf = cfg.get("taskflow", {}) or {}
         self._node_timeout_s = float(tf.get("node_timeout_s", 120))
         self._low_battery_pct = float(tf.get("low_battery_pct", 20))
@@ -313,21 +318,90 @@ class FlowEngine:
         else:
             self._save_snapshot()
 
+    def _cached_vehicle_ctx(self) -> tuple[str | None, float | None]:
+        st = getattr(self._jarvis, "_state_cache", None)
+        if not isinstance(st, dict):
+            return None, None
+        mname = str(st.get("map_name") or "").strip() or None
+        bat = st.get("battery")
+        bat_f = float(bat) if isinstance(bat, (int, float)) and not isinstance(bat, bool) else None
+        return mname, bat_f
+
     def _record_history(self, status: str) -> None:
         if self._history is None or not self._flow:
             return
+        ended_ts = int(time.time() * 1000)
         failed = (self._last_failure or {}).get("nodeId") if status == "failed" else None
         if failed is None and status == "failed":
             failed_ids = [nid for nid, st in self._node_states.items() if st == "failed"]
             failed = failed_ids[-1] if failed_ids else None
+
+        by_id = {n["id"]: n for n in (self._flow.get("nodes") or []) if isinstance(n, dict)}
+        ordered_steps = self._mission_steps(self._flow)
+        steps_out = []
+        for s in ordered_steps:
+            nid = s.get("id")
+            node = by_id.get(nid) or {}
+            timing = self._step_timings.get(nid) or {}
+            s_ts = timing.get("startedTs")
+            e_ts = timing.get("endedTs")
+            if s_ts and not e_ts and self._node_states.get(nid) in ("succeeded", "failed", "skipped", "cancelled"):
+                e_ts = ended_ts
+            dur_ms = max(0, e_ts - s_ts) if (s_ts and e_ts) else None
+            nf = self._node_failures.get(nid)
+            steps_out.append({
+                "id": nid,
+                "type": str(node.get("type") or ""),
+                "label": str(s.get("label") or nid or ""),
+                "call": str(s.get("call") or ""),
+                "status": self._node_states.get(nid) or "pending",
+                "startedTs": s_ts,
+                "endedTs": e_ts,
+                "durMs": dur_ms,
+                "errorCode": (nf.get("code") if isinstance(nf, dict) else None),
+            })
+
+        end_map, end_bat = self._cached_vehicle_ctx()
+        map_name = self._start_map_name or end_map
+        loop_info = None
+        if self._is_loop:
+            completed = self._loop_iteration if status == "succeeded" else max(0, self._loop_iteration - 1)
+            loop_info = {
+                "isLoop": True,
+                "completedRounds": completed,
+                "maxIterations": self._loop_max_iterations,
+            }
+
+        trace_snap = []
+        if self._tracer is not None:
+            cap = getattr(self._history, "trace_snapshot_cap", 60)
+            tids = [t for t in (self._parent_trace_id, self._trace_id) if t]
+            snap = self._tracer.snapshot_for(
+                tids,
+                started_ts=self._started_ts,
+                ended_ts=ended_ts,
+                limit=cap,
+            )
+            if isinstance(snap, list):
+                trace_snap = snap
+
         record = {
             "flowId": self._flow.get("id"),
             "flowName": self._flow.get("name") or "",
             "source": self._flow_source,
             "startedTs": self._started_ts,
-            "endedTs": int(time.time() * 1000),
+            "endedTs": ended_ts,
+            "durMs": max(0, ended_ts - (self._started_ts or ended_ts)),
             "status": status,
+            "cancelReason": (self._cancel_reason or "user_cancel") if status == "cancelled" else None,
+            "mapName": map_name,
+            "batteryStart": self._start_battery,
+            "batteryEnd": end_bat,
+            "loop": loop_info,
+            "steps": steps_out,
             "failedNodeId": failed,
+            "traceId": self._trace_id,
+            "traceSnapshot": trace_snap,
         }
         if status == "failed" and self._last_failure:
             record["failure"] = self._last_failure
@@ -337,6 +411,12 @@ class FlowEngine:
             pass
 
     def _set_node_state(self, nid: str, state: str) -> None:
+        now = int(time.time() * 1000)
+        if state == "running":
+            self._step_timings[nid] = {"startedTs": now}
+        elif state in ("succeeded", "failed"):
+            entry = self._step_timings.setdefault(nid, {"startedTs": now})
+            entry["endedTs"] = now
         self._node_states[nid] = state
         self._emit(nid, state)
         label = self._node_label(nid)
@@ -446,7 +526,13 @@ class FlowEngine:
         return True
 
     # ---- 控制 ----
-    async def start(self, flow_id: str) -> None:
+    async def start(
+        self,
+        flow_id: str,
+        *,
+        source_override: str | None = None,
+        parent_trace_id: str | None = None,
+    ) -> None:
         if self.is_busy():
             raise FlowBusyError("already_running")
         if await check_manual_mode(self._jarvis):
@@ -454,9 +540,19 @@ class FlowEngine:
         flow = await self._store.get(flow_id)
         if not flow:
             raise KeyError(flow_id)
-        await self._start_flow(flow)
+        await self._start_flow(
+            flow,
+            source_override=source_override,
+            parent_trace_id=parent_trace_id,
+        )
 
-    async def start_inline(self, flow: dict) -> None:
+    async def start_inline(
+        self,
+        flow: dict,
+        *,
+        source_override: str | None = None,
+        parent_trace_id: str | None = None,
+    ) -> None:
         """启动一次性内联任务流（不写入 store，如语音复合栈板取货：识别→抬升→缩回）。"""
         if self.is_busy():
             raise FlowBusyError("already_running")
@@ -465,13 +561,27 @@ class FlowEngine:
         errs = validate(flow)
         if errs:
             raise ValueError("; ".join(errs))
-        await self._start_flow(flow)
+        await self._start_flow(
+            flow,
+            source_override=source_override,
+            parent_trace_id=parent_trace_id,
+        )
 
-    async def _start_flow(self, flow: dict) -> None:
+    async def _start_flow(
+        self,
+        flow: dict,
+        *,
+        source_override: str | None = None,
+        parent_trace_id: str | None = None,
+    ) -> None:
         self._flow = flow
         meta = flow.get("meta") if isinstance(flow.get("meta"), dict) else {}
-        self._flow_source = meta.get("source") or "backend"
+        self._flow_source = source_override or meta.get("source") or "backend"
+        self._parent_trace_id = parent_trace_id or meta.get("parentTraceId")
         self._started_ts = int(time.time() * 1000)
+        self._start_map_name, self._start_battery = self._cached_vehicle_ctx()
+        self._step_timings = {}
+        self._cancel_reason = None
         self._node_states = {n["id"]: "pending" for n in flow["nodes"]}
         self._node_failures = {}
         self._last_failure = None
@@ -593,9 +703,10 @@ class FlowEngine:
                 pass
         return True
 
-    async def cancel(self) -> bool:
+    async def cancel(self, reason: str = "user_cancel") -> bool:
         if not self.is_busy():
             return False
+        self._cancel_reason = reason or "user_cancel"
         try:
             await self._jarvis.control("stop")
         except Exception:
@@ -611,7 +722,7 @@ class FlowEngine:
     async def shutdown(self) -> None:
         # 进程退出 ≠ 用户取消：保留 running/paused 快照供下次启动恢复
         self._shutting_down = True
-        await self.cancel()
+        await self.cancel(reason="shutdown")
 
     def _finalize_abort(self, flow: dict, code: str, detail: str) -> None:
         cur_id = self._current_node_id
@@ -713,6 +824,7 @@ class FlowEngine:
                     self._visited_in_round.clear()
                     self._node_states = {n["id"]: "pending" for n in flow["nodes"]}
                     self._node_failures = {}
+                    self._step_timings = {}
                     # 先推进当前单元并清空当前节点再广播/落盘，避免崩溃恢复重跑上一轮尾节点
                     self._current_unit = nxt
                     self._current_node_id = None

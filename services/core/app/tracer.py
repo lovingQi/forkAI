@@ -86,7 +86,7 @@ class Tracer:
             self._bus.broadcast("mission", self.current_mission())
 
     @_guard
-    def mission_begin(self, trace_id, source, title, steps) -> None:
+    def mission_begin(self, trace_id, source, title, steps, *, meta=None) -> None:
         if (
             source == "voice"
             and self._mission
@@ -116,6 +116,7 @@ class Tracer:
             "startedTs": now_ms(),
             "endedTs": None,
             "steps": [dict(s) for s in (steps or [])],
+            "meta": dict(meta) if isinstance(meta, dict) else {},
         }
         self._broadcast_mission()
 
@@ -194,12 +195,62 @@ class Tracer:
         return list(self._buf)[-n:]
 
     @_guard
+    def snapshot_for(
+        self,
+        trace_ids,
+        *,
+        started_ts: int | None = None,
+        ended_ts: int | None = None,
+        limit: int = 60,
+    ) -> list:
+        """提取指定 traceId 集合及同时间窗关键 GUARD/LINK 告警的精简日志快照。"""
+        id_set = {str(tid).strip() for tid in (trace_ids or []) if tid}
+        if not id_set and not (started_ts and ended_ts):
+            return []
+        cap = max(0, min(200, int(limit or 60)))
+        if cap == 0:
+            return []
+        win_start = (int(started_ts) - 1500) if started_ts else None
+        win_end = (int(ended_ts) + 1500) if ended_ts else None
+        out = []
+        for entry in list(self._buf):
+            tid = entry.get("traceId")
+            ts = int(entry.get("ts") or 0)
+            cat = str(entry.get("cat") or "")
+            matched = bool(tid and str(tid) in id_set)
+            if not matched and win_start is not None and win_end is not None:
+                if win_start <= ts <= win_end and cat in ("GUARD", "LINK"):
+                    matched = True
+            if not matched:
+                continue
+            item = {
+                "id": entry.get("id"),
+                "ts": ts,
+                "traceId": tid,
+                "cat": cat,
+                "status": entry.get("status") or "info",
+                "msg": str(entry.get("msg") or "")[:300],
+                "durMs": entry.get("durMs"),
+            }
+            data = entry.get("data")
+            if isinstance(data, dict):
+                compact = {}
+                for k in ("code", "title", "reason", "cmd", "nodeId", "nodeLabel"):
+                    if data.get(k) not in (None, ""):
+                        compact[k] = data[k]
+                if compact:
+                    item["data"] = compact
+            out.append(item)
+        return out[-cap:]
+
+    @_guard
     def current_mission(self):
         if self._mission is None:
             return None
         return {
             **self._mission,
             "steps": [dict(s) for s in self._mission["steps"]],
+            "meta": dict(self._mission.get("meta") or {}),
         }
 
     @_guard

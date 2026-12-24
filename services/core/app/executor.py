@@ -148,6 +148,7 @@ class IntentExecutor:
         self._flow_store = None
         self._tracer = None
         self._bus = None
+        self._history = None
 
     def set_flow_engine(self, engine) -> None:
         self._flow_engine = engine
@@ -160,6 +161,18 @@ class IntentExecutor:
 
     def set_bus(self, bus) -> None:
         self._bus = bus
+
+    def set_history(self, history) -> None:
+        self._history = history
+
+    def _cached_vehicle_ctx(self) -> tuple[str | None, float | None]:
+        st = getattr(self._jarvis, "_state_cache", None)
+        if not isinstance(st, dict):
+            return None, None
+        mname = str(st.get("map_name") or "").strip() or None
+        bat = st.get("battery")
+        bat_f = float(bat) if isinstance(bat, (int, float)) and not isinstance(bat, bool) else None
+        return mname, bat_f
 
     def _cancel_route_overlay(self, status: str = "cancelled") -> None:
         """语音 STOP 后立刻收口仍在跑的路线/外部任务，避免 HMI 等 TEMP_DEFAULT。"""
@@ -182,6 +195,48 @@ class IntentExecutor:
                 if sid:
                     self._tracer.mission_step(tid, sid, "skipped")
         self._tracer.mission_status(tid, status)
+        if self._history is not None and mission.get("source") == "route":
+            ended_ts = now_ms()
+            started_ts = int(mission.get("startedTs") or ended_ts)
+            meta = mission.get("meta") if isinstance(mission.get("meta"), dict) else {}
+            end_map, end_bat = self._cached_vehicle_ctx()
+            steps_out = []
+            for s in mission.get("steps") or []:
+                if isinstance(s, dict):
+                    steps_out.append({
+                        "id": s.get("id") or "route",
+                        "type": meta.get("stepType") or "route",
+                        "label": s.get("label") or mission.get("title") or "地图导航",
+                        "call": s.get("call") or "",
+                        "status": "cancelled",
+                        "startedTs": started_ts,
+                        "endedTs": ended_ts,
+                        "durMs": max(0, ended_ts - started_ts),
+                    })
+            tids = [t for t in (meta.get("parentTraceId"), tid) if t]
+            cap = getattr(self._history, "trace_snapshot_cap", 60)
+            snap = self._tracer.snapshot_for(tids, started_ts=started_ts, ended_ts=ended_ts, limit=cap) or []
+            try:
+                self._history.append({
+                    "flowId": f"route:{tid}",
+                    "flowName": str(mission.get("title") or "地图导航"),
+                    "source": meta.get("origin") or "voice",
+                    "category": meta.get("category"),
+                    "startedTs": started_ts,
+                    "endedTs": ended_ts,
+                    "durMs": max(0, ended_ts - started_ts),
+                    "status": "cancelled",
+                    "cancelReason": "voice_stop",
+                    "mapName": meta.get("mapName") or end_map,
+                    "batteryStart": meta.get("batteryStart"),
+                    "batteryEnd": end_bat,
+                    "steps": steps_out,
+                    "failedNodeId": None,
+                    "traceId": tid,
+                    "traceSnapshot": snap,
+                })
+            except Exception:
+                pass
 
     def _act(self, msg: str, data: dict, t0: float, ok: bool) -> None:
         if self._tracer is None:
@@ -306,7 +361,7 @@ class IntentExecutor:
             engine = self._flow_engine
             if engine is not None and engine.is_busy():
                 try:
-                    await engine.cancel()
+                    await engine.cancel(reason="voice_stop")
                 except Exception:
                     pass
             try:
@@ -465,8 +520,23 @@ class IntentExecutor:
             if self._tracer is not None:
                 spec = autodrive_mission(goal)
                 if spec is not None:
+                    voice_tid = self._tracer.current_id()
+                    mname, bat = self._cached_vehicle_ctx()
                     route_tid = self._tracer.begin("route", spec["title"], bind=False)
-                    self._tracer.mission_begin(route_tid, spec["source"], spec["title"], spec["steps"])
+                    self._tracer.mission_begin(
+                        route_tid,
+                        spec["source"],
+                        spec["title"],
+                        spec["steps"],
+                        meta={
+                            "origin": "voice",
+                            "category": "nav",
+                            "stepType": "auto_drive",
+                            "parentTraceId": voice_tid,
+                            "mapName": mname,
+                            "batteryStart": bat,
+                        },
+                    )
             return {
                 "ok": True,
                 "utterance_key": "goto",
@@ -839,10 +909,11 @@ class IntentExecutor:
                         }
                     )
                     edges.append({"from": prev_id, "to": rid, "on": "success"})
+                voice_tid = self._tracer.current_id() if self._tracer is not None else None
                 inline_flow = {
                     "id": f"voice_get_pallet_{now_ms()}",
                     "name": summary_for(intent_name, params),
-                    "meta": {"source": "voice"},
+                    "meta": {"source": "voice", "parentTraceId": voice_tid},
                     "nodes": nodes,
                     "edges": edges,
                 }
@@ -880,8 +951,30 @@ class IntentExecutor:
         if self._tracer is not None:
             spec = voice_task_mission(intent_name, params)
             if spec is not None:
+                voice_tid = self._tracer.current_id()
+                mname, bat = self._cached_vehicle_ctx()
+                cat_map = {
+                    "TASK_FOLLOW_BACK": "pallet",
+                    "TASK_GET_PALLET": "pallet",
+                    "TASK_CHARGE": "charge",
+                    "TASK_HEAD": "assist",
+                    "TASK_RESET": "assist",
+                }
                 route_tid = self._tracer.begin("route", spec["title"], bind=False)
-                self._tracer.mission_begin(route_tid, spec["source"], spec["title"], spec["steps"])
+                self._tracer.mission_begin(
+                    route_tid,
+                    spec["source"],
+                    spec["title"],
+                    spec["steps"],
+                    meta={
+                        "origin": "voice",
+                        "category": cat_map.get(intent_name, "workflow"),
+                        "stepType": cmd,
+                        "parentTraceId": voice_tid,
+                        "mapName": mname,
+                        "batteryStart": bat,
+                    },
+                )
         result = _ok(schema["utterance"], "move")
         result["utterance_params"] = utterance_params_for(intent_name, params)
         return result
@@ -891,7 +984,12 @@ class IntentExecutor:
         flow 启动与 API 一致不要求现场锁（任务流与点动分级）。"""
         if exec_payload["kind"] == "flow":
             try:
-                await self._flow_engine.start(exec_payload["flow_id"])
+                voice_tid = self._tracer.current_id() if self._tracer is not None else None
+                await self._flow_engine.start(
+                    exec_payload["flow_id"],
+                    source_override="voice",
+                    parent_trace_id=voice_tid,
+                )
             except FlowBusyError:
                 return _fail("flow_running", "fail_flow_running")
             except FlowManualModeError:
@@ -978,7 +1076,7 @@ class IntentExecutor:
             except FlowManualModeError:
                 return _fail("manual_mode", "fail_manual_mode")
         else:
-            ok = await engine.cancel()
+            ok = await engine.cancel(reason="voice_stop")
         if not ok:
             return _fail("flow_not_running", "flow_not_running")
         return _ok(f"flow_{action}d" if action != "cancel" else "flow_cancelled", "move")

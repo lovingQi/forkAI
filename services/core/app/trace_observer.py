@@ -209,20 +209,27 @@ class StateObserver:
         faults = extract_faults(state)
         te0 = faults["task_error"]
         lr0 = faults["last_route_result"]
+        started_ts = now_ms()
+        bat0 = state.get("battery")
         step = {
             "id": "ext-1",
+            "type": mode or "external",
             "call": call,
             "label": label,
             "status": "running",
             "inserted": False,
             "note": None,
+            "startedTs": started_ts,
+            "endedTs": None,
         }
         self._ext = {
             "trace_id": trace_id,
             "route": route_name,
             "route_id": route_id,
             "title": title,
-            "started_ts": now_ms(),
+            "started_ts": started_ts,
+            "map_name": str(state.get("map_name") or "").strip() or None,
+            "battery_start": float(bat0) if isinstance(bat0, (int, float)) and not isinstance(bat0, bool) else None,
             "base_task_err_seq": te0.get("seq") if isinstance(te0, dict) else None,
             "base_task_err_sig": (str(te0.get("code") or ""), str(te0.get("ts") or "")) if isinstance(te0, dict) else ("", ""),
             "base_route_seq": lr0.get("seq") if isinstance(lr0, dict) else None,
@@ -259,18 +266,23 @@ class StateObserver:
             return
         call, label = _format_ext_step(route_key, mode, raw_status)
         steps = ext["steps"]
+        now = now_ms()
         if route_key != ext["last_key"] or mode != ext["last_mode"]:
             if steps and steps[-1].get("status") == "running":
                 steps[-1]["status"] = "done"
+                steps[-1]["endedTs"] = now
             ext["step_seq"] += 1
             steps.append(
                 {
                     "id": f"ext-{ext['step_seq']}",
+                    "type": mode or "external",
                     "call": call,
                     "label": label,
                     "status": "running",
                     "inserted": False,
                     "note": None,
+                    "startedTs": now,
+                    "endedTs": None,
                 }
             )
             if len(steps) > _EXT_STEP_CAP:
@@ -371,6 +383,9 @@ class StateObserver:
                 if final_status == "succeeded"
                 else ("failed" if final_status == "failed" else "skipped")
             )
+            steps[-1]["endedTs"] = ended_ts
+            if final_status == "failed" and failure and failure.get("code"):
+                steps[-1]["errorCode"] = failure.get("code")
         if self._tracer is not None:
             self._tracer.mission_set_steps(ext["trace_id"], steps)
             self._tracer.mission_status(ext["trace_id"], final_status)
@@ -395,16 +410,57 @@ class StateObserver:
 
         if self._history is not None:
             rid = ext.get("route_id") or ""
+            bat_end = state.get("battery")
+            bat_end_f = float(bat_end) if isinstance(bat_end, (int, float)) and not isinstance(bat_end, bool) else None
+            map_name = ext.get("map_name") or (str(state.get("map_name") or "").strip() or None)
+            trace_snap = []
+            if self._tracer is not None:
+                cap = getattr(self._history, "trace_snapshot_cap", 60)
+                snap = self._tracer.snapshot_for(
+                    [ext["trace_id"]],
+                    started_ts=ext["started_ts"],
+                    ended_ts=ended_ts,
+                    limit=cap,
+                )
+                if isinstance(snap, list):
+                    trace_snap = snap
+            steps_out = [
+                {
+                    "id": s.get("id"),
+                    "type": s.get("type") or "external",
+                    "label": s.get("label") or "",
+                    "call": s.get("call") or "",
+                    "status": s.get("status") or "succeeded",
+                    "startedTs": s.get("startedTs"),
+                    "endedTs": s.get("endedTs"),
+                    "durMs": (
+                        max(0, int(s["endedTs"]) - int(s["startedTs"]))
+                        if s.get("startedTs") and s.get("endedTs")
+                        else None
+                    ),
+                    "errorCode": s.get("errorCode"),
+                }
+                for s in steps
+            ]
             record = {
                 "flowId": f"external:{ext['route']}:{rid}" if rid else f"external:{ext['route']}",
                 "flowName": ext["title"],
                 "source": "external",
+                "category": "external",
                 "routeName": ext["route"],
                 "routeId": rid,
                 "startedTs": ext["started_ts"],
                 "endedTs": ended_ts,
+                "durMs": dur_ms,
                 "status": final_status,
+                "cancelReason": "external_interrupt" if final_status == "cancelled" else None,
+                "mapName": map_name,
+                "batteryStart": ext.get("battery_start"),
+                "batteryEnd": bat_end_f,
+                "steps": steps_out,
                 "failedNodeId": (ext.get("last_key") or None) if final_status == "failed" else None,
+                "traceId": ext["trace_id"],
+                "traceSnapshot": trace_snap,
             }
             if final_status == "failed" and failure:
                 record["failure"] = failure
@@ -622,14 +678,52 @@ class StateObserver:
         tracer.mission_step(trace_id, "route", step_status)
         tracer.mission_status(trace_id, final_status)
         if self._history is not None:
+            started_ts = int(mission.get("startedTs") or ended_ts)
+            meta = mission.get("meta") if isinstance(mission.get("meta"), dict) else {}
+            origin = meta.get("origin") or "backend"
+            bat_end = st.get("battery")
+            bat_end_f = float(bat_end) if isinstance(bat_end, (int, float)) and not isinstance(bat_end, bool) else None
+            map_name = meta.get("mapName") or (str(st.get("map_name") or "").strip() or None)
+            steps_out = []
+            for s in steps:
+                if isinstance(s, dict):
+                    steps_out.append({
+                        "id": s.get("id") or "route",
+                        "type": meta.get("stepType") or "route",
+                        "label": s.get("label") or title,
+                        "call": s.get("call") or "",
+                        "status": step_status,
+                        "startedTs": started_ts,
+                        "endedTs": ended_ts,
+                        "durMs": max(0, ended_ts - started_ts),
+                        "errorCode": (failure.get("code") if (final_status == "failed" and failure) else None),
+                    })
+            trace_snap = []
+            cap = getattr(self._history, "trace_snapshot_cap", 60)
+            tids = [t for t in (meta.get("parentTraceId"), trace_id) if t]
+            snap = tracer.snapshot_for(tids, started_ts=started_ts, ended_ts=ended_ts, limit=cap)
+            if isinstance(snap, list):
+                trace_snap = snap
+            cancel_reason = None
+            if final_status == "cancelled":
+                cancel_reason = "voice_stop" if interrupt else "external_interrupt"
             record = {
                 "flowId": f"route:{trace_id}",
                 "flowName": title,
-                "source": "backend",
-                "startedTs": mission.get("startedTs") or ended_ts,
+                "source": origin,
+                "category": meta.get("category"),
+                "startedTs": started_ts,
                 "endedTs": ended_ts,
+                "durMs": max(0, ended_ts - started_ts),
                 "status": final_status,
+                "cancelReason": cancel_reason,
+                "mapName": map_name,
+                "batteryStart": meta.get("batteryStart"),
+                "batteryEnd": bat_end_f,
+                "steps": steps_out,
                 "failedNodeId": "route" if final_status == "failed" else None,
+                "traceId": trace_id,
+                "traceSnapshot": trace_snap,
             }
             if final_status == "failed" and failure:
                 record["failure"] = failure

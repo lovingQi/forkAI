@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api import routes_console, routes_flows, routes_hmi, routes_jarvis_mapping, routes_mapping, routes_pair, routes_robot, routes_site, routes_trace, routes_voice, ws_proxy
+from .api import routes_console, routes_flows, routes_history, routes_hmi, routes_jarvis_mapping, routes_mapping, routes_pair, routes_robot, routes_site, routes_trace, routes_voice, ws_proxy
 from .api.deps import LocalOnlyError, UnpairedError
 from .config import load_config
 from .console.controller import ConsoleController
@@ -83,10 +83,11 @@ tracer = Tracer(bus, _trace_cap)
 bus.add_listener(tracer.on_bus_event)
 executor.set_tracer(tracer)
 executor.set_bus(bus)
-flow_history = FlowHistory()
+flow_history = FlowHistory(cfg=cfg)
 flow_engine = FlowEngine(cfg, flow_store, jarvis, bus, tracer=tracer, history=flow_history)
 executor.set_flow_engine(flow_engine)
 executor.set_flow_store(flow_store)
+executor.set_history(flow_history)
 state_observer = StateObserver(cfg, jarvis, tracer, history=flow_history, flow_engine=flow_engine)
 console_store = ConsoleStore(cfg)
 hmi_store = HmiStore(cfg)
@@ -145,6 +146,7 @@ app.include_router(routes_robot.router)
 app.include_router(routes_flows.router)
 app.include_router(routes_trace.router)
 app.include_router(routes_console.router)
+app.include_router(routes_history.router)
 app.include_router(routes_hmi.router)
 app.include_router(routes_mapping.router)
 app.include_router(routes_jarvis_mapping.router)
