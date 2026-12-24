@@ -653,6 +653,39 @@
             />
             <span>车端安全/业务区（{{ safetyAreaCount }}）</span>
           </label>
+          <div v-if="presentSafetyAreaGroups.length" class="layer-sublist" data-testid="layer-safety-subgroups">
+            <label
+              v-for="item in presentSafetyAreaGroups"
+              :key="`layer-sa-${item.group}`"
+              class="layer-item sub"
+            >
+              <input
+                type="checkbox"
+                :data-testid="`layer-${item.group}`"
+                :disabled="!showSafetyAreas"
+                :checked="showSafetyAreas && layers[item.group] !== false"
+                @change="toggleLayer(item.group, $event)"
+              />
+              <span class="swatch-dot" :style="{ background: areaGroupColor(item.group) }"></span>
+              <span>{{ label(item.group) }}（{{ item.count }}）</span>
+            </label>
+          </div>
+          <div v-if="allAreaObjects.length" class="layer-area-picker" data-testid="layer-area-list">
+            <span class="bounds-title">地图区域直选（点击选中定位）</span>
+            <div class="overlap-chips">
+              <button
+                v-for="areaObj in allAreaObjects"
+                :key="areaObj.uid"
+                type="button"
+                class="chip-btn"
+                :class="{ on: selectedId === areaObj.uid }"
+                @click="selectAreaByUid(areaObj.uid, true)"
+              >
+                <span class="swatch-dot" :style="{ background: areaObj.kind === 'zone' ? '#38bdf8' : areaGroupColor(areaObj.group) }"></span>
+                {{ label(areaObj.group) }}{{ areaObj.name ? ` · ${areaObj.name}` : '' }}
+              </button>
+            </div>
+          </div>
           <label class="layer-item">
             <input
               type="checkbox"
@@ -1032,10 +1065,42 @@
             <button type="button" class="icon-close" @click="selectedId = ''; scheduleDraw()">×</button>
           </div>
 
+          <!-- 重叠区域一键切换条（解决多层区域叠放难选问题） -->
+          <div
+            v-if="overlappingAreas.length > 1"
+            class="bounds-card"
+            data-testid="overlap-switcher"
+          >
+            <div class="bounds-head">
+              <span class="bounds-title">重叠区域切换（{{ overlappingAreas.length }}）</span>
+              <span class="quad-pill ok">点击直切</span>
+            </div>
+            <div class="overlap-chips">
+              <button
+                v-for="ov in overlappingAreas"
+                :key="ov.uid"
+                type="button"
+                class="chip-btn"
+                :data-testid="`overlap-chip-${ov.uid}`"
+                :class="{ on: selected.uid === ov.uid }"
+                @click="selectAreaByUid(ov.uid)"
+              >
+                <span
+                  class="swatch-dot"
+                  :style="{ background: ov.kind === 'zone' ? '#38bdf8' : areaGroupColor(ov.group) }"
+                ></span>
+                {{ label(ov.group) }}{{ ov.name ? ` · ${ov.name}` : '' }}
+              </button>
+            </div>
+          </div>
+
           <label class="field">
             <span>名称</span>
-            <input data-testid="prop-name" v-model="draft.name" />
+            <input data-testid="prop-name" v-model="draft.name" @input="onDraftNameEdited" />
           </label>
+          <p v-if="selectedAreaNameWarning" class="drawer-warn" data-testid="area-name-warning">
+            {{ selectedAreaNameWarning }}
+          </p>
 
           <!-- 尺寸/顶点数快捷信息卡 -->
           <div v-if="selectedSizeSummary" class="bounds-card" data-testid="prop-size-summary">
@@ -1072,19 +1137,198 @@
             </div>
           </template>
 
-          <!-- 限速区速度设置 -->
-          <template v-if="selected.group === 'VelLimitArea'">
-            <label class="field">
-              <span>限速值 (mm/s)</span>
-              <input data-testid="prop-vel" v-model="draft.vel" inputmode="decimal" placeholder="例如 500" />
-            </label>
-            <div class="btn-row">
-              <button type="button" class="mini-btn" @click="setQuickVel(300)">0.3 m/s</button>
-              <button type="button" class="mini-btn" @click="setQuickVel(500)">0.5 m/s</button>
-              <button type="button" class="mini-btn" @click="setQuickVel(800)">0.8 m/s</button>
-              <button type="button" class="mini-btn" @click="setQuickVel(1000)">1.0 m/s</button>
+          <!-- 区域专属参数（严格对齐车端 jarvis-fork 源码） -->
+          <div
+            v-if="selected.kind === 'safety-area' && selectedAreaSchema"
+            class="bounds-card area-params-card"
+            data-testid="area-params-section"
+          >
+            <div class="bounds-head">
+              <span class="bounds-title">车端区域专属参数</span>
+              <span class="quad-pill ok">{{ selected.group }}</span>
             </div>
-          </template>
+            <p class="drawer-note">{{ selectedAreaSchema.description }}</p>
+
+            <!-- 1) 限速区 VelLimitArea（vel + V<速度> 命名联动） -->
+            <template v-if="selectedAreaSchema.nameCodec === 'vel'">
+              <label class="field">
+                <span>限速值 (mm/s)</span>
+                <input
+                  data-testid="prop-vel"
+                  v-model="draft.vel"
+                  inputmode="decimal"
+                  placeholder="例如 500"
+                  @input="onVelInputChanged"
+                />
+              </label>
+              <div class="btn-row">
+                <button type="button" class="mini-btn" @click="setQuickVel(300)">0.3 m/s</button>
+                <button type="button" class="mini-btn" @click="setQuickVel(500)">0.5 m/s</button>
+                <button type="button" class="mini-btn" @click="setQuickVel(800)">0.8 m/s</button>
+                <button type="button" class="mini-btn" @click="setQuickVel(1000)">1.0 m/s</button>
+              </div>
+              <div v-if="velNameMismatchHint" class="area-sync-row">
+                <span class="drawer-warn">{{ velNameMismatchHint }}</span>
+                <button type="button" class="mini-btn" data-testid="vel-sync-name" @click="syncVelNameFromDraft">
+                  同步为 V{{ Math.round(Number(draft.vel) || 500) }}
+                </button>
+              </div>
+            </template>
+
+            <!-- 2) 旧版避障区 AvoidArea（名称编码 #F #B #S） -->
+            <template v-else-if="selectedAreaSchema.nameCodec === 'avoid-hash'">
+              <div class="field-grid-3">
+                <label class="field">
+                  <span>前向 F (mm)</span>
+                  <input
+                    data-testid="area-avoid-f"
+                    v-model="draft.avoidF"
+                    inputmode="decimal"
+                    placeholder="-300"
+                    @input="syncAvoidHashToName"
+                  />
+                </label>
+                <label class="field">
+                  <span>后向 B (mm)</span>
+                  <input
+                    data-testid="area-avoid-b"
+                    v-model="draft.avoidB"
+                    inputmode="decimal"
+                    placeholder="-200"
+                    @input="syncAvoidHashToName"
+                  />
+                </label>
+                <label class="field">
+                  <span>侧向 S (mm)</span>
+                  <input
+                    data-testid="area-avoid-s"
+                    v-model="draft.avoidS"
+                    inputmode="decimal"
+                    placeholder="-200"
+                    @input="syncAvoidHashToName"
+                  />
+                </label>
+              </div>
+            </template>
+
+            <!-- 3) IOArea / FrozenIOArea / VIOArea / Door（名称编码 业务名_IO号_电平） -->
+            <template v-else-if="selectedAreaSchema.nameCodec === 'io-triple'">
+              <div class="field-grid-3">
+                <label class="field">
+                  <span>业务标识</span>
+                  <input
+                    data-testid="area-io-label"
+                    v-model="draft.ioLabel"
+                    placeholder="door1"
+                    @input="syncIoTripleToName"
+                  />
+                </label>
+                <label class="field">
+                  <span>IO 号 (1~32)</span>
+                  <input
+                    data-testid="area-io-channel"
+                    v-model="draft.ioChannel"
+                    inputmode="numeric"
+                    placeholder="1"
+                    @input="syncIoTripleToName"
+                  />
+                </label>
+                <label class="field">
+                  <span>电平</span>
+                  <select
+                    data-testid="area-io-level"
+                    v-model="draft.ioLevel"
+                    class="dir-select"
+                    @change="syncIoTripleToName"
+                  >
+                    <option value="1">1 (高)</option>
+                    <option value="0">0 (低)</option>
+                  </select>
+                </label>
+              </div>
+            </template>
+
+            <!-- 4) 转盘区 TurntableArea（名称编码 角度整数） -->
+            <template v-else-if="selectedAreaSchema.nameCodec === 'turntable-angle'">
+              <label class="field">
+                <span>转盘保持角度 (°)</span>
+                <input
+                  data-testid="area-turntable-angle"
+                  v-model="draft.turntableAngle"
+                  inputmode="decimal"
+                  placeholder="90"
+                  @input="syncTurntableToName"
+                />
+              </label>
+              <div class="btn-row">
+                <button type="button" class="mini-btn" @click="setQuickTurntable(0)">0°</button>
+                <button type="button" class="mini-btn" @click="setQuickTurntable(90)">90°</button>
+                <button type="button" class="mini-btn" @click="setQuickTurntable(-90)">-90°</button>
+                <button type="button" class="mini-btn" @click="setQuickTurntable(180)">180°</button>
+              </div>
+            </template>
+
+            <!-- 5) IOSheildArea 常用叉车避障 IO 快捷勾选 -->
+            <div v-if="selected.group === 'IOSheildArea'" class="btn-row">
+              <button
+                v-for="opt in COMMON_FORKLIFT_IO_SHIELD_OPTIONS"
+                :key="opt.value"
+                type="button"
+                class="mini-btn"
+                :data-testid="`ioshield-toggle-${opt.value}`"
+                :class="{ on: isIoShieldSelected(opt.value) }"
+                @click="toggleIoShieldOption(opt.value)"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+
+            <!-- 6) JSON 专属参数字段（AvoidFixArea / LaserShrinkArea / IOSheildArea / OutPalletArea / DetourArea / DevComArea） -->
+            <template v-if="selectedAreaSchema.fields.length">
+              <div v-if="selectedAreaSchema.presets?.length" class="btn-row">
+                <button
+                  v-for="preset in selectedAreaSchema.presets"
+                  :key="preset.label"
+                  type="button"
+                  class="mini-btn"
+                  @click="applyAreaPreset(preset.values)"
+                >
+                  {{ preset.label }}
+                </button>
+              </div>
+
+              <div class="area-fields-grid">
+                <template v-for="field in selectedAreaSchema.fields" :key="field.key">
+                  <label
+                    v-if="field.kind === 'boolean'"
+                    class="check-row area-field-full"
+                  >
+                    <input
+                      :data-testid="`area-param-${field.key}`"
+                      type="checkbox"
+                      :checked="Boolean(draft.areaParams[field.key])"
+                      @change="draft.areaParams[field.key] = ($event.target as HTMLInputElement).checked"
+                    />
+                    <span>{{ field.label }}</span>
+                  </label>
+                  <label
+                    v-else
+                    class="field"
+                    :class="{ 'area-field-full': field.kind === 'string' && selectedAreaSchema.fields.length <= 2 }"
+                  >
+                    <span>{{ field.label }}{{ field.unit ? ` (${field.unit})` : '' }}</span>
+                    <input
+                      :data-testid="`area-param-${field.key}`"
+                      :value="String(draft.areaParams[field.key] ?? '')"
+                      :inputmode="field.kind === 'string' ? 'text' : 'decimal'"
+                      :placeholder="field.placeholder || String(field.defaultValue)"
+                      @input="draft.areaParams[field.key] = ($event.target as HTMLInputElement).value"
+                    />
+                  </label>
+                </template>
+              </div>
+            </template>
+          </div>
 
           <template v-if="!selectedIsLine && !selectedIsRectArea && !selectedIsPolygon">
             <label class="field">
@@ -1121,23 +1365,35 @@
             data-testid="point-tangency-card"
           >
             <div class="bounds-head">
-              <span class="bounds-title">弯道相切检查</span>
+              <span class="bounds-title">相切 / 共线检查</span>
             </div>
             <div
               v-for="chk in selectedPointTangency"
-              :key="`${chk.junctionUid}:${chk.bezierOtherUid}:${chk.straightUid}`"
+              :key="`${chk.kind}:${chk.junctionUid}:${chk.bezierOtherUid}:${chk.straightUid}`"
               class="tangency-item"
             >
               <div class="bounds-head">
                 <span class="bounds-title">
-                  {{ chk.bezierOtherName }}-{{ chk.junctionName }} → {{ chk.straightName }}
+                  {{
+                    chk.kind === 'straight-mid'
+                      ? `${chk.bezierOtherName}-${chk.junctionName}-${chk.straightName}`
+                      : `${chk.bezierOtherName}-${chk.junctionName} → ${chk.straightName}`
+                  }}
                 </span>
                 <span class="quad-pill" :class="chk.isTangent ? 'ok' : 'warn'">
-                  {{ chk.isTangent ? '已相切' : `偏角 ${chk.angleDiffDeg.toFixed(1)}°` }}
+                  {{
+                    chk.isTangent
+                      ? chk.kind === 'bezier'
+                        ? '已相切'
+                        : '已共线'
+                      : chk.kind === 'straight-mid'
+                        ? `折角 ${chk.angleDiffDeg.toFixed(1)}°`
+                        : `偏角 ${chk.angleDiffDeg.toFixed(1)}°`
+                  }}
                 </span>
               </div>
               <button
-                v-if="!chk.isTangent && selected.uid === chk.straightUid"
+                v-if="!chk.isTangent && chk.kind === 'bezier' && selected.uid === chk.straightUid"
                 type="button"
                 class="mini-btn full"
                 data-testid="point-align-tangent"
@@ -1146,7 +1402,7 @@
                 对齐 {{ selected.name }} 到出弯切线
               </button>
               <button
-                v-else-if="!chk.isTangent && selected.uid === chk.junctionUid"
+                v-else-if="!chk.isTangent && chk.kind === 'bezier' && selected.uid === chk.junctionUid"
                 type="button"
                 class="mini-btn full"
                 data-testid="point-align-edge-tangent"
@@ -1154,9 +1410,27 @@
               >
                 对齐弯道 {{ chk.bezierOtherName }}-{{ chk.junctionName }} 切线
               </button>
+              <button
+                v-else-if="!chk.isTangent && chk.kind === 'straight-ext'"
+                type="button"
+                class="mini-btn full"
+                data-testid="point-align-tangent"
+                @click="alignSelectedPointToTangent(chk)"
+              >
+                对齐 {{ selected.name }} 到 {{ chk.bezierOtherName }}-{{ chk.junctionName }} 延长线
+              </button>
+              <button
+                v-else-if="!chk.isTangent && chk.kind === 'straight-mid'"
+                type="button"
+                class="mini-btn full"
+                data-testid="point-align-tangent"
+                @click="alignSelectedPointToTangent(chk)"
+              >
+                对齐 {{ selected.name }} 到 {{ chk.bezierOtherName }}-{{ chk.straightName }} 连线
+              </button>
             </div>
             <p class="drawer-note">
-              拖动点位靠近虚线时自动吸附到出弯切线（按住 Alt 可自由微调）。
+              拖动点位靠近虚线时自动吸附相切 / 共线（按住 Alt 可自由微调）。
             </p>
           </div>
 
@@ -1332,6 +1606,16 @@ import {
   type Sem
 } from '@/editor/umclObjects'
 import {
+  COMMON_FORKLIFT_IO_SHIELD_OPTIONS,
+  createDefaultAreaParams,
+  formatAvoidHashName,
+  formatIoTripleName,
+  getAreaSchema,
+  parseAvoidHashName,
+  parseIoTripleName,
+  parseVelLimitFromName
+} from '@/editor/areaSchemas'
+import {
   ALL_ADD_GROUPS,
   DEFAULT_FIRST_QUADRANT_MARGIN_MM,
   MapEditorSession,
@@ -1492,6 +1776,14 @@ const draft = reactive({
   x2: '',
   y2: '',
   vel: '',
+  avoidF: '',
+  avoidB: '',
+  avoidS: '',
+  ioLabel: '',
+  ioChannel: '',
+  ioLevel: '1' as '0' | '1',
+  turntableAngle: '',
+  areaParams: {} as Record<string, string | boolean>,
   pass: false,
   liftWarehouse: false,
   connections: [] as DraftConn[]
@@ -1552,6 +1844,30 @@ const selectedPointTangency = computed<PointTangencyCheck[]>(() => {
   if (!selected.value || selected.value.kind !== 'path' || !session.value) return []
   return session.value.getPointTangencyChecks(selected.value.uid)
 })
+const selectedAreaSchema = computed(() =>
+  selected.value?.kind === 'safety-area' ? getAreaSchema(selected.value.group) : undefined
+)
+const selectedAreaNameWarning = computed(() => {
+  void sessionTick.value
+  const obj = selected.value
+  const schema = selectedAreaSchema.value
+  if (!obj || !schema?.requiresUniqueName || !session.value) return ''
+  const nm = draft.name.trim()
+  if (!nm) return '车端按区域名称索引此区域参数，名称为空将导致配置不生效！'
+  const dup = session.value.objects.some(
+    (o) => o.uid !== obj.uid && o.group === obj.group && o.name.trim() === nm
+  )
+  if (dup) return `同类型区域存在重名「${nm}」，车端可能无法正确匹配参数！`
+  return ''
+})
+const velNameMismatchHint = computed(() => {
+  if (selected.value?.group !== 'VelLimitArea') return ''
+  const velNum = Number(draft.vel)
+  if (!Number.isFinite(velNum) || velNum <= 0) return ''
+  const parsed = parseVelLimitFromName(draft.name)
+  if (parsed === Math.round(velNum)) return ''
+  return `车端按名称 V<速度>（如 V${Math.round(velNum)}）生效限速`
+})
 const selectedEdgePostureDir = computed<'F' | 'B' | 'O'>(() => {
   const raw = selectedEdgeInfo.value?.conn.posture || ''
   const suf = raw.includes(':') ? raw.split(':').pop() : ''
@@ -1610,6 +1926,26 @@ const canRedo = computed(() => {
 const safetyAreaCount = computed(() => {
   void sessionTick.value
   return (session.value?.objects || []).filter((o) => o.kind === 'safety-area').length
+})
+const presentSafetyAreaGroups = computed(() => {
+  void sessionTick.value
+  const counts = new Map<string, number>()
+  for (const o of session.value?.objects || []) {
+    if (o.kind !== 'safety-area') continue
+    counts.set(o.group, (counts.get(o.group) || 0) + 1)
+  }
+  return [...counts.entries()].map(([group, count]) => ({ group, count }))
+})
+const allAreaObjects = computed(() => {
+  void sessionTick.value
+  return (session.value?.objects || []).filter(
+    (o) => !o.readonly && (o.kind === 'safety-area' || o.kind === 'zone')
+  )
+})
+const overlappingAreas = computed(() => {
+  void sessionTick.value
+  if (!selected.value || !session.value) return []
+  return session.value.getOverlappingAreas(selected.value.uid, visible)
 })
 const pointCountText = computed(() => {
   void sessionTick.value
@@ -1842,6 +2178,10 @@ function areaGroupColor(group: string): string {
   if (group === 'VelLimitArea') return '#f59e0b'
   if (group === 'Door') return '#22c55e'
   if (group === 'LaserShrinkArea' || group === 'NoTaskArea') return '#a855f7'
+  if (group === 'IOSheildArea' || group === 'IOArea' || group === 'FrozenIOArea' || group === 'VIOArea') return '#06b6d4'
+  if (group === 'OutPalletArea') return '#10b981'
+  if (group === 'DetourArea') return '#3b82f6'
+  if (group === 'DevComArea' || group === 'TurntableArea') return '#ec4899'
   return '#ea580c'
 }
 
@@ -1851,6 +2191,12 @@ function areaGroupFill(group: string, isSelected: boolean): string {
   if (group === 'VelLimitArea') return `rgba(245, 158, 11, ${alpha})`
   if (group === 'Door') return `rgba(34, 197, 94, ${alpha})`
   if (group === 'LaserShrinkArea' || group === 'NoTaskArea') return `rgba(168, 85, 247, ${alpha})`
+  if (group === 'IOSheildArea' || group === 'IOArea' || group === 'FrozenIOArea' || group === 'VIOArea') {
+    return `rgba(6, 182, 212, ${alpha})`
+  }
+  if (group === 'OutPalletArea') return `rgba(16, 185, 129, ${alpha})`
+  if (group === 'DetourArea') return `rgba(59, 130, 246, ${alpha})`
+  if (group === 'DevComArea' || group === 'TurntableArea') return `rgba(236, 72, 153, ${alpha})`
   return `rgba(234, 88, 12, ${alpha})`
 }
 
@@ -2145,7 +2491,31 @@ function toggleLayer(group: string, ev: Event) {
 
 function setLayers(visibleFlag: boolean) {
   for (const group of addGroups) layers[group] = visibleFlag
+  for (const item of presentSafetyAreaGroups.value) layers[item.group] = visibleFlag
   showSafetyAreas.value = visibleFlag
+  scheduleDraw()
+}
+
+function selectAreaByUid(uid: string, shouldLocate = false) {
+  if (!session.value) return
+  const target = session.value.objects.find((o) => o.uid === uid)
+  if (!target || target.readonly) return
+  if (target.kind === 'safety-area') {
+    showSafetyAreas.value = true
+    layers[target.group] = true
+  } else if (target.kind === 'zone') {
+    layers[target.group] = true
+  }
+  lastPick = uid
+  selectedId.value = uid
+  selectedEdge.value = null
+  sidePanel.value = ''
+  syncDraft()
+  if (shouldLocate) {
+    const center = objectCenter(target)
+    view.cx = center.x
+    view.cy = center.y
+  }
   scheduleDraw()
 }
 
@@ -2169,7 +2539,7 @@ function run(action: () => boolean | void | undefined) {
 }
 
 function visible(object: Sem) {
-  if (object.kind === 'safety-area') return showSafetyAreas.value
+  if (object.kind === 'safety-area') return showSafetyAreas.value && layers[object.group] !== false
   if (object.kind === 'raw') return false
   return layers[object.group] !== false
 }
@@ -2203,6 +2573,7 @@ function abortGesture() {
   if (
     drag &&
     (drag.kind === 'move' ||
+      drag.kind === 'move-or-cycle' ||
       drag.kind === 'handle' ||
       drag.kind === 'yaw' ||
       drag.kind === 'bezier-c1' ||
@@ -2246,7 +2617,7 @@ function snapPlaceWorld(
   if (!placeSnapAlign.value || !session.value) return { pt: world }
   const tolWorld = (touchUi.value ? 16 : 12) / view.scale
 
-  // 若正在从贝塞尔弯道端点继续拉直线段，优先吸附到弯道出弯切线
+  // 若正在从贝塞尔弯道或前一段直线端点继续拉直线段，优先吸附到出弯切线 / 直线延长线
   if (
     tool.value === 'place' &&
     pending.value === 'PathPoint' &&
@@ -2257,7 +2628,40 @@ function snapPlaceWorld(
     const tangentRays = session.value.getTangentSnapRaysForNewPoint(placeChainFromUid.value)
     const snapped = snapPointToTangentRay(world, tangentRays, tolWorld)
     if (snapped) {
-      return { pt: snapped.pt, tangentRay: snapped.ray }
+      let pt = { ...snapped.pt }
+      let xGuide: number | undefined
+      let yGuide: number | undefined
+      let refX: Pt | undefined
+      let refY: Pt | undefined
+      // 射线为水平/竖直时，仍允许沿垂直方向对齐到其他已有路径点（例如画矩形走廊）
+      if (Math.abs(snapped.ray.dir.y) < 1e-4) {
+        let bestDx = tolWorld
+        for (const obj of session.value.objects) {
+          if (!visible(obj) || !obj.position || obj.uid === placeChainFromUid.value) continue
+          if (obj.kind === 'zone' || obj.kind === 'safety-area' || obj.kind === 'raw') continue
+          const dx = Math.abs(obj.position.x - pt.x)
+          if (dx <= bestDx) {
+            bestDx = dx
+            xGuide = obj.position.x
+            refX = obj.position
+          }
+        }
+        if (xGuide !== undefined) pt.x = Math.round(xGuide)
+      } else if (Math.abs(snapped.ray.dir.x) < 1e-4) {
+        let bestDy = tolWorld
+        for (const obj of session.value.objects) {
+          if (!visible(obj) || !obj.position || obj.uid === placeChainFromUid.value) continue
+          if (obj.kind === 'zone' || obj.kind === 'safety-area' || obj.kind === 'raw') continue
+          const dy = Math.abs(obj.position.y - pt.y)
+          if (dy <= bestDy) {
+            bestDy = dy
+            yGuide = obj.position.y
+            refY = obj.position
+          }
+        }
+        if (yGuide !== undefined) pt.y = Math.round(yGuide)
+      }
+      return { pt, xGuide, yGuide, refX, refY, tangentRay: snapped.ray }
     }
   }
 
@@ -2767,6 +3171,7 @@ function onDown(ev: PointerEvent) {
       }
     }
 
+    const allHits = session.value?.pickAll(world, pickTol, visible) || []
     const found = session.value?.pick(world, pickTol, lastPick, visible)
     if (handle && (!found || found.uid === selectedId.value)) {
       drag.kind = 'handle'
@@ -2808,17 +3213,44 @@ function onDown(ev: PointerEvent) {
     }
 
     if (found) {
+      const areaHits = allHits.filter(
+        (o) => o.kind === 'zone' || (o.kind === 'safety-area' && !(o.start && o.end))
+      )
       const isArea =
         found.kind === 'zone' ||
         (found.kind === 'safety-area' && !(found.start && found.end))
-      if (isArea && found.uid !== selectedId.value) {
+      if (isArea && areaHits.length) {
+        const selIdx = areaHits.findIndex((o) => o.uid === selectedId.value)
+        if (selIdx >= 0) {
+          if (areaHits.length > 1) {
+            // 多个区域叠放且当前已选中其一：拖动仍移动当前区域，轻点松开则循环切换到下层区域
+            const nextArea = areaHits[(selIdx + 1) % areaHits.length]
+            drag = {
+              kind: 'move-or-cycle',
+              start: world,
+              last: world,
+              path: [world],
+              candidateUid: nextArea.uid,
+              moved: false
+            }
+            session.value?.beginObjectDrag()
+            scheduleDraw()
+            return
+          }
+          lastPick = selectedId.value
+          drag.kind = 'move'
+          session.value?.beginObjectDrag()
+          syncDraft()
+          scheduleDraw()
+          return
+        }
         // 防误拖保护：未选中的区域上拖拽优先平移画布，轻点松开才选中该区域
         drag = {
           kind: 'pan-or-select',
           start: world,
           last: world,
           path: [world],
-          candidateUid: found.uid,
+          candidateUid: areaHits[0].uid,
           moved: false
         }
         scheduleDraw()
@@ -2942,7 +3374,8 @@ function onMove(ev: PointerEvent) {
                   ? '拖动顶点 · 右键删除'
                   : ''
       } else {
-        const found = session.value.pick(world, 14 / view.scale, undefined, visible)
+        const allHits = session.value.pickAll(world, 14 / view.scale, visible)
+        const found = allHits[0]
         const isPt = found && found.kind !== 'zone' && found.kind !== 'safety-area' && found.kind !== 'feature-line'
         if (isPt) {
           hoverEdge.value = null
@@ -2959,7 +3392,15 @@ function onMove(ev: PointerEvent) {
             hoverEdge.value = null
             scheduleDraw()
           }
-          hoverText.value = found ? `${label(found.group)} ${found.name}` : ''
+          const areaHits = allHits.filter(
+            (o) => o.kind === 'zone' || (o.kind === 'safety-area' && !(o.start && o.end))
+          )
+          if (areaHits.length > 1) {
+            const active = areaHits.find((o) => o.uid === selectedId.value) || areaHits[0]
+            hoverText.value = `${label(active.group)} ${active.name}（共 ${areaHits.length} 个重叠区域，再次点击切换）`
+          } else {
+            hoverText.value = found ? `${label(found.group)} ${found.name}` : ''
+          }
         }
       }
     } else {
@@ -2982,6 +3423,7 @@ function onMove(ev: PointerEvent) {
   const totalDragPx = Math.hypot(ev.clientX - downScreen.x, ev.clientY - downScreen.y)
   if (
     (drag.kind === 'move' ||
+      drag.kind === 'move-or-cycle' ||
       drag.kind === 'handle' ||
       drag.kind === 'yaw' ||
       drag.kind === 'pan-or-select' ||
@@ -3131,7 +3573,7 @@ function onMove(ev: PointerEvent) {
     if (Math.abs(deg - snapped45) <= 4) deg = snapped45
     selected.value.yaw = Math.round(deg * 10) / 10
     draft.yaw = String(selected.value.yaw)
-  } else if (drag.kind === 'move' && selected.value) {
+  } else if ((drag.kind === 'move' || drag.kind === 'move-or-cycle') && selected.value) {
     // 使用屏幕增量换算世界偏移，即便容器尺寸变化也不会产生坐标系跳变
     const dxWorld = dxScreen / view.scale
     const dyWorld = -dyScreen / view.scale
@@ -3181,6 +3623,23 @@ function onUp(ev: PointerEvent) {
       message.value = '已断开连续连线，下一点将开启新路径段'
     } else if (tool.value === 'link' && linkFromUid.value) {
       linkFromUid.value = ''
+    }
+    scheduleDraw()
+    return
+  }
+
+  if (current.kind === 'move-or-cycle') {
+    if (current.moved) {
+      if (session.value.endObjectDrag()) bumpTick()
+    } else {
+      session.value.endObjectDrag()
+      if (current.candidateUid) {
+        lastPick = current.candidateUid
+        selectedId.value = current.candidateUid
+        selectedEdge.value = null
+        sidePanel.value = ''
+        syncDraft()
+      }
     }
     scheduleDraw()
     return
@@ -3509,6 +3968,30 @@ function syncDraft() {
   draft.x2 = p2 ? String(Math.round(p2.x)) : ''
   draft.y2 = p2 ? String(Math.round(p2.y)) : ''
   draft.vel = object.vel !== undefined ? String(Math.round(object.vel)) : ''
+  const schema = object.kind === 'safety-area' ? getAreaSchema(object.group) : undefined
+  if (schema?.nameCodec === 'vel' && !draft.vel) {
+    const parsedVel = parseVelLimitFromName(object.name)
+    if (parsedVel !== undefined) draft.vel = String(parsedVel)
+  }
+  const avoidParts = parseAvoidHashName(object.name)
+  draft.avoidF = avoidParts.front
+  draft.avoidB = avoidParts.back
+  draft.avoidS = avoidParts.side
+  const ioParts = parseIoTripleName(object.name)
+  draft.ioLabel = ioParts.label
+  draft.ioChannel = ioParts.channel
+  draft.ioLevel = ioParts.level
+  draft.turntableAngle = schema?.nameCodec === 'turntable-angle' ? object.name.trim() : ''
+
+  const nextParams: Record<string, string | boolean> = {}
+  if (schema?.fields.length) {
+    const defaults = createDefaultAreaParams(object.group) || {}
+    for (const field of schema.fields) {
+      const raw = object.areaParams?.[field.key] ?? defaults[field.key] ?? field.defaultValue
+      nextParams[field.key] = field.kind === 'boolean' ? Boolean(raw) : String(raw ?? '')
+    }
+  }
+  draft.areaParams = nextParams
   draft.pass = !!object.allowPassingThrough
   draft.liftWarehouse = !!object.liftWarehouse
   draft.connections = (object.connections || []).map((conn) => {
@@ -3537,7 +4020,105 @@ function setQuickYaw(deg: number) {
 
 function setQuickVel(vel: number) {
   draft.vel = String(vel)
+  if (!draft.name.trim() || /^V\d+$/i.test(draft.name.trim())) {
+    draft.name = `V${Math.round(vel)}`
+  }
   applyProps()
+}
+
+function onVelInputChanged() {
+  const v = Number(draft.vel)
+  if (!Number.isFinite(v) || v <= 0) return
+  if (!draft.name.trim() || /^V\d+$/i.test(draft.name.trim())) {
+    draft.name = `V${Math.round(v)}`
+  }
+}
+
+function syncVelNameFromDraft() {
+  const v = Number(draft.vel)
+  if (!Number.isFinite(v) || v <= 0) return
+  draft.name = `V${Math.round(v)}`
+  applyProps()
+}
+
+function syncAvoidHashToName() {
+  const next = formatAvoidHashName({
+    front: draft.avoidF,
+    back: draft.avoidB,
+    side: draft.avoidS
+  })
+  if (next) draft.name = next
+}
+
+function syncIoTripleToName() {
+  draft.name = formatIoTripleName({
+    label: draft.ioLabel,
+    channel: draft.ioChannel,
+    level: draft.ioLevel
+  })
+}
+
+function syncTurntableToName() {
+  draft.name = draft.turntableAngle.trim()
+}
+
+function setQuickTurntable(deg: number) {
+  draft.turntableAngle = String(deg)
+  draft.name = String(deg)
+  applyProps()
+}
+
+function onDraftNameEdited() {
+  const schema = selectedAreaSchema.value
+  if (!schema) return
+  if (schema.nameCodec === 'vel') {
+    const parsedVel = parseVelLimitFromName(draft.name)
+    if (parsedVel !== undefined) draft.vel = String(parsedVel)
+  } else if (schema.nameCodec === 'avoid-hash') {
+    const p = parseAvoidHashName(draft.name)
+    draft.avoidF = p.front
+    draft.avoidB = p.back
+    draft.avoidS = p.side
+  } else if (schema.nameCodec === 'io-triple') {
+    const p = parseIoTripleName(draft.name)
+    draft.ioLabel = p.label
+    draft.ioChannel = p.channel
+    draft.ioLevel = p.level
+  } else if (schema.nameCodec === 'turntable-angle') {
+    draft.turntableAngle = draft.name.trim()
+  }
+}
+
+function isIoShieldSelected(value: string): boolean {
+  return ['io_number_1', 'io_number_2', 'io_number_3', 'io_number_4'].some(
+    (k) => String(draft.areaParams[k] || '').trim() === value
+  )
+}
+
+function toggleIoShieldOption(value: string) {
+  const keys = ['io_number_1', 'io_number_2', 'io_number_3', 'io_number_4']
+  const existingKey = keys.find((k) => String(draft.areaParams[k] || '').trim() === value)
+  if (existingKey) {
+    draft.areaParams[existingKey] = ''
+    return
+  }
+  const emptyKey = keys.find((k) => !String(draft.areaParams[k] || '').trim())
+  if (emptyKey) {
+    draft.areaParams[emptyKey] = value
+  } else {
+    draft.areaParams[keys[keys.length - 1]] = value
+  }
+}
+
+function applyAreaPreset(values: Record<string, number | boolean | string>) {
+  const schema = selectedAreaSchema.value
+  if (!schema) return
+  for (const field of schema.fields) {
+    if (field.key in values) {
+      const val = values[field.key]
+      draft.areaParams[field.key] = field.kind === 'boolean' ? Boolean(val) : String(val)
+    }
+  }
 }
 
 function nudgeYaw(delta: number) {
@@ -3592,7 +4173,8 @@ function alignSelectedPointToTangent(chk: PointTangencyCheck) {
   const res = session.value.alignPointToTangent(
     selected.value.uid,
     chk.junctionUid,
-    chk.bezierOtherUid
+    chk.bezierOtherUid,
+    chk.kind
   )
   if (res.message) message.value = res.message
   if (res.ok) {
@@ -3644,6 +4226,31 @@ function applyProps() {
   if (object.group === 'VelLimitArea' && draft.vel.trim() !== '') {
     const v = Number(draft.vel)
     if (Number.isFinite(v) && v > 0) patch.vel = Math.round(v)
+  }
+
+  const areaSchema = object.kind === 'safety-area' ? getAreaSchema(object.group) : undefined
+  if (areaSchema && areaSchema.fields.length) {
+    const parsedParams: Record<string, number | boolean | string> = {}
+    for (const field of areaSchema.fields) {
+      const raw = draft.areaParams[field.key]
+      if (field.kind === 'boolean') {
+        parsedParams[field.key] = Boolean(raw)
+      } else if (field.kind === 'int' || field.kind === 'number') {
+        const trimmed = String(raw ?? '').trim()
+        const n = Number(trimmed)
+        if (trimmed === '' || !Number.isFinite(n)) {
+          parsedParams[field.key] = field.defaultValue
+        } else {
+          let clamped = field.kind === 'int' ? Math.round(n) : n
+          if (field.min !== undefined) clamped = Math.max(field.min, clamped)
+          if (field.max !== undefined) clamped = Math.min(field.max, clamped)
+          parsedParams[field.key] = clamped
+        }
+      } else {
+        parsedParams[field.key] = String(raw ?? '').trim()
+      }
+    }
+    patch.areaParams = parsedParams
   }
 
   if (object.kind === 'safety-area' && object.polygon && object.polygon.length >= 3) {
@@ -4271,13 +4878,24 @@ function draw() {
     }
   }
 
-  // 3. 车端安全/业务区与定位功能区
+  // 3. 车端安全/业务区与定位功能区（当前选中区域置顶绘制，避免被上层重叠区域遮挡缩放手柄）
+  let deferredSelectedArea: Sem | null = null
   for (const obj of current.objects) {
     if (!visible(obj)) continue
-    if (obj.kind === 'safety-area')
-      drawSafetyArea(ctx, obj, width, height, obj.uid === selectedId.value, light, activeRigid)
-    else if (obj.kind === 'zone')
-      drawZone(ctx, obj, width, height, obj.uid === selectedId.value, light, activeRigid)
+    if (obj.kind === 'safety-area' || obj.kind === 'zone') {
+      if (obj.uid === selectedId.value) {
+        deferredSelectedArea = obj
+        continue
+      }
+      if (obj.kind === 'safety-area')
+        drawSafetyArea(ctx, obj, width, height, false, light, activeRigid)
+      else drawZone(ctx, obj, width, height, false, light, activeRigid)
+    }
+  }
+  if (deferredSelectedArea) {
+    if (deferredSelectedArea.kind === 'safety-area')
+      drawSafetyArea(ctx, deferredSelectedArea, width, height, true, light, activeRigid)
+    else drawZone(ctx, deferredSelectedArea, width, height, true, light, activeRigid)
   }
 
   // 4. PathPoint 路网连线（支持直线与贝塞尔曲线 + 方向箭头 + 选中弯道控制柄）
@@ -5342,7 +5960,7 @@ function drawAuthoringOverlay(
     ctx.restore()
   }
 
-  // 1.5 选中或拖动路径点时，显示贝塞尔弯道出弯切线参考线与实时偏角提示（例如拖动 p4 或 p3 时）
+  // 1.5 选中或拖动路径点时，显示贝塞尔出弯切线 / 两段直线共线参考线与实时偏角提示
   if (
     selected.value?.kind === 'path' &&
     !selectedEdgeInfo.value &&
@@ -5352,6 +5970,43 @@ function drawAuthoringOverlay(
     if (checks.length) {
       ctx.save()
       for (const chk of checks) {
+        const [hx, hy] = screenFromWorld(chk.handleWorld.x, chk.handleWorld.y, width, height)
+        const [jx, jy] = screenFromWorld(chk.junctionPos.x, chk.junctionPos.y, width, height)
+        const [sx, sy] = screenFromWorld(chk.straightPos.x, chk.straightPos.y, width, height)
+
+        if (chk.kind === 'straight-mid') {
+          // 中间点：绘制两端点直连共线参考虚线（如 p4 -- p6）
+          ctx.strokeStyle = chk.isTangent
+            ? 'rgba(34, 197, 94, 0.92)'
+            : 'rgba(245, 158, 11, 0.85)'
+          ctx.lineWidth = chk.isTangent ? 2.2 : 1.8
+          ctx.setLineDash([7, 5])
+          ctx.beginPath()
+          ctx.moveTo(hx, hy)
+          ctx.lineTo(sx, sy)
+          ctx.stroke()
+          ctx.setLineDash([])
+
+          ctx.strokeStyle = chk.isTangent ? '#22c55e' : '#f59e0b'
+          ctx.lineWidth = 2
+          ctx.beginPath()
+          ctx.arc(jx, jy, 12, 0, Math.PI * 2)
+          ctx.stroke()
+
+          const pillText = chk.isTangent
+            ? `✓ ${chk.bezierOtherName}-${chk.junctionName}-${chk.straightName} 共线`
+            : `${chk.bezierOtherName}-${chk.junctionName}-${chk.straightName} 折角 ${chk.angleDiffDeg.toFixed(1)}°`
+          drawFloatingPill(
+            ctx,
+            jx,
+            jy - 30,
+            pillText,
+            chk.isTangent ? 'rgba(22, 163, 74, 0.92)' : 'rgba(245, 158, 11, 0.92)',
+            chk.isTangent ? '#ffffff' : '#0f172a'
+          )
+          continue
+        }
+
         const segLen = Math.hypot(
           chk.straightPos.x - chk.junctionPos.x,
           chk.straightPos.y - chk.junctionPos.y
@@ -5361,12 +6016,9 @@ function drawAuthoringOverlay(
           x: chk.junctionPos.x + chk.exitDir.x * rayLen,
           y: chk.junctionPos.y + chk.exitDir.y * rayLen
         }
-        const [hx, hy] = screenFromWorld(chk.handleWorld.x, chk.handleWorld.y, width, height)
-        const [jx, jy] = screenFromWorld(chk.junctionPos.x, chk.junctionPos.y, width, height)
         const [tx, ty] = screenFromWorld(tip.x, tip.y, width, height)
-        const [sx, sy] = screenFromWorld(chk.straightPos.x, chk.straightPos.y, width, height)
 
-        // 入弯控制柄到交汇点的切线参考段
+        // 前一段参考线（贝塞尔控制柄或前一段直线到交汇点）
         ctx.strokeStyle = light ? 'rgba(100, 116, 139, 0.45)' : 'rgba(148, 163, 184, 0.45)'
         ctx.lineWidth = 1.2
         ctx.setLineDash([4, 4])
@@ -5375,7 +6027,7 @@ function drawAuthoringOverlay(
         ctx.lineTo(jx, jy)
         ctx.stroke()
 
-        // 交汇点向直线方向的出弯切线射线
+        // 交汇点向直线方向的出弯切线 / 共线延长射线
         ctx.strokeStyle = chk.isTangent
           ? 'rgba(34, 197, 94, 0.92)'
           : 'rgba(245, 158, 11, 0.85)'
@@ -5394,7 +6046,7 @@ function drawAuthoringOverlay(
         ctx.arc(jx, jy, 12, 0, Math.PI * 2)
         ctx.stroke()
 
-        // 实时相切状态标牌（沿直线偏移，避免遮挡点名）
+        // 实时相切 / 共线状态标牌（沿直线偏移，避免遮挡点名）
         const midX = jx + (sx - jx) * 0.48
         const midY = jy + (sy - jy) * 0.48
         const ddx = sx - jx
@@ -5402,9 +6054,14 @@ function drawAuthoringOverlay(
         const dLen = Math.hypot(ddx, ddy) || 1
         const offX = (-ddy / dLen) * 26
         const offY = (ddx / dLen) * 26
-        const pillText = chk.isTangent
-          ? `✓ 与 ${chk.bezierOtherName}-${chk.junctionName} 相切`
-          : `与 ${chk.bezierOtherName}-${chk.junctionName} 出弯偏角 ${chk.angleDiffDeg.toFixed(1)}°`
+        const pillText =
+          chk.kind === 'bezier'
+            ? chk.isTangent
+              ? `✓ 与 ${chk.bezierOtherName}-${chk.junctionName} 相切`
+              : `与 ${chk.bezierOtherName}-${chk.junctionName} 出弯偏角 ${chk.angleDiffDeg.toFixed(1)}°`
+            : chk.isTangent
+              ? `✓ 与 ${chk.bezierOtherName}-${chk.junctionName} 共线`
+              : `与 ${chk.bezierOtherName}-${chk.junctionName} 偏角 ${chk.angleDiffDeg.toFixed(1)}°`
         drawFloatingPill(
           ctx,
           midX + offX,
@@ -5474,14 +6131,24 @@ function drawAuthoringOverlay(
       if (pending.value === 'PathPoint' && placeAutoLink.value && placeChainFromUid.value) {
         const prev = current.objects.find((o) => o.uid === placeChainFromUid.value)?.position
         if (prev) {
-          // 若上一点连有贝塞尔曲线且正在续画直线，绘制出弯切线参考射线
+          // 若上一点连有贝塞尔曲线或前一段直线且正在续画直线，绘制出弯切线 / 共线延长参考射线
           if (!linkCurveMode.value) {
             const tRays = current.getTangentSnapRaysForNewPoint(placeChainFromUid.value)
+            const vxCur = activePt.x - prev.x
+            const vyCur = activePt.y - prev.y
+            const curLen = Math.hypot(vxCur, vyCur)
             for (const ray of tRays) {
               const isSnapped =
                 !!snapGuides.value.tangentRay &&
-                snapGuides.value.tangentRay.otherUid === ray.otherUid
-              const rayLen = Math.max(Math.hypot(activePt.x - prev.x, activePt.y - prev.y) + 1200, 2400)
+                snapGuides.value.tangentRay.otherUid === ray.otherUid &&
+                snapGuides.value.tangentRay.kind === ray.kind
+              // 直线延长参考线仅在吸附或光标处于前向 30° 扇区内显示，避免直角拐弯时视觉干扰
+              if (ray.kind === 'straight-ext' && !isSnapped) {
+                if (curLen < 50) continue
+                const cosAng = (vxCur * ray.dir.x + vyCur * ray.dir.y) / curLen
+                if (cosAng < Math.cos((30 * Math.PI) / 180)) continue
+              }
+              const rayLen = Math.max(curLen + 1200, 2400)
               const [rx0, ry0] = screenFromWorld(ray.anchor.x, ray.anchor.y, width, height)
               const [rx1, ry1] = screenFromWorld(
                 ray.anchor.x + ray.dir.x * rayLen,
@@ -5520,7 +6187,9 @@ function drawAuthoringOverlay(
           ctx.setLineDash([])
           const distM = (Math.hypot(activePt.x - prev.x, activePt.y - prev.y) / 1000).toFixed(2)
           const pillTxt = snapGuides.value.tangentRay
-            ? `${distM} m · ✓ 相切`
+            ? snapGuides.value.tangentRay.kind === 'straight-ext'
+              ? `${distM} m · ✓ 共线`
+              : `${distM} m · ✓ 相切`
             : `${distM} m`
           drawFloatingPill(
             ctx,
@@ -6556,6 +7225,60 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.area-params-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.area-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.area-field-full {
+  grid-column: 1 / -1;
+}
+
+.field-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.area-sync-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.overlap-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.layer-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 14px;
+}
+
+.layer-item.sub {
+  font-size: 12px;
+  padding: 3px 6px;
+}
+
+.layer-area-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--ed-border);
 }
 
 .bounds-grid {

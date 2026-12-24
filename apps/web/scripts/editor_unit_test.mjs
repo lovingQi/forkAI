@@ -486,16 +486,202 @@ test('11. 贝塞尔与直线相切：自动生成相切弯道、拖动 p4/p3 检
   assert.equal(tangencyAfter.start.isTangent, true)
   assert.equal(tangencyAfter.end.isTangent, true)
 
-  // 续画直线场景：从 p3 获取新点切线吸附射线应与当前出弯方向一致
+  // 续画直线场景：从 p3 获取新点切线吸附射线应包含当前出弯方向（kind === 'bezier'）
   const newPtRays = session.getTangentSnapRaysForNewPoint(u3)
-  assert.equal(newPtRays.length, 1)
+  const bzRay = newPtRays.find((r) => r.kind === 'bezier')
+  assert.ok(bzRay, 'should include bezier exit tangent ray')
   const p3Pos = session.objects.find((o) => o.uid === u3).position
   const p4Pos = session.objects.find((o) => o.uid === u4).position
   const expectedLen = Math.hypot(p4Pos.x - p3Pos.x, p4Pos.y - p3Pos.y)
   const expectedDirX = (p4Pos.x - p3Pos.x) / expectedLen
   const expectedDirY = (p4Pos.y - p3Pos.y) / expectedLen
-  assert.ok(Math.abs(newPtRays[0].dir.x - expectedDirX) < 0.02)
-  assert.ok(Math.abs(newPtRays[0].dir.y - expectedDirY) < 0.02)
+  assert.ok(Math.abs(bzRay.dir.x - expectedDirX) < 0.02)
+  assert.ok(Math.abs(bzRay.dir.y - expectedDirY) < 0.02)
+})
+
+test('12. 两段直线共线辅助：续画延长吸附、拖动外端点/中间点共线吸附与一键对齐、直角拐角不误报', () => {
+  const mini = { Header: 'umcl-map3', MapRes: 50, ObsPoints: [[0, 0]], Objs: {} }
+  const session = new MapEditorSession(mini, { txMm: 0, tyMm: 0, yawRad: 0 })
+
+  // 构造 p3 -> p4（竖直）-> p5（水平，90°直角拐角）-> p6（略微歪斜 ~5.7°）
+  const u3 = session.addObject('PathPoint', { x: 4000, y: 2000 }, { name: 'p3' })
+  const u4 = session.addObject('PathPoint', { x: 4000, y: 0 }, { name: 'p4' })
+  const u5 = session.addObject('PathPoint', { x: 2000, y: 0 }, { name: 'p5' })
+  const u6 = session.addObject('PathPoint', { x: 0, y: -200 }, { name: 'p6' })
+
+  session.ensurePathConnection(u3, u4, { bidirectional: true, postureDir: 'F', curve: false })
+  session.ensurePathConnection(u4, u5, { bidirectional: true, postureDir: 'F', curve: false })
+  session.ensurePathConnection(u5, u6, { bidirectional: true, postureDir: 'F', curve: false })
+
+  // 1) 直角拐角 p3-p4-p5（90°）不应在 p4 产生误报折角告警
+  const p4Checks = session.getPointTangencyChecks(u4)
+  assert.equal(
+    p4Checks.some((c) => c.kind === 'straight-mid'),
+    false,
+    '90° corner p3-p4-p5 must not show false straight-mid warning'
+  )
+
+  // 2) 选中外端点 p6：应检出与 p4-p5 的偏角（~5.7°），支持磁吸和一键对齐延长线
+  const p6Checks = session.getPointTangencyChecks(u6)
+  assert.equal(p6Checks.length, 1)
+  assert.equal(p6Checks[0].kind, 'straight-ext')
+  assert.equal(p6Checks[0].isTangent, false)
+  assert.ok(p6Checks[0].angleDiffDeg > 5 && p6Checks[0].angleDiffDeg < 6.5)
+
+  const p6Rays = session.getTangentSnapRaysForPoint(u6)
+  const snappedP6 = snapPointToTangentRay({ x: -100, y: -60 }, p6Rays, 120)
+  assert.ok(snappedP6 && snappedP6.ray.kind === 'straight-ext')
+  assert.equal(snappedP6.pt.y, 0)
+
+  // 3) 选中中间点 p5：应检出 p4-p5-p6 折角（~5.7°），支持向 p4-p6 连线磁吸与一键投影对齐
+  const p5Checks = session.getPointTangencyChecks(u5)
+  const midChk = p5Checks.find((c) => c.kind === 'straight-mid')
+  assert.ok(midChk && !midChk.isTangent)
+  const p5Rays = session.getTangentSnapRaysForPoint(u5)
+  const snappedP5 = snapPointToTangentRay({ x: 2000, y: -80 }, p5Rays, 120)
+  assert.ok(snappedP5 && snappedP5.ray.kind === 'straight-mid')
+  assert.equal(snappedP5.pt.y, -100) // p4(4000,0) 与 p6(0,-200) 中点 y=-100
+
+  assert.equal(session.alignPointToTangent(u5, u5, u4, 'straight-mid').ok, true)
+  const midAfter = session.getPointTangencyChecks(u5).find((c) => c.kind === 'straight-mid')
+  assert.ok(midAfter && midAfter.isTangent, 'p5 should be collinear after straight-mid align')
+
+  // 4) 斜向两段直线续画新点：p7(0,0) -> p8(1000,1000) 续画新点靠近 (2040, 1980) 应吸附到 45° 延长线
+  const u7 = session.addObject('PathPoint', { x: 0, y: 10000 }, { name: 'p7' })
+  const u8 = session.addObject('PathPoint', { x: 1000, y: 11000 }, { name: 'p8' })
+  session.ensurePathConnection(u7, u8, { bidirectional: true, postureDir: 'F', curve: false })
+  const newRays = session.getTangentSnapRaysForNewPoint(u8)
+  assert.equal(newRays.length, 1)
+  assert.equal(newRays[0].kind, 'straight-ext')
+  const snappedNew = snapPointToTangentRay({ x: 2040, y: 11980 }, newRays, 120)
+  assert.ok(snappedNew, 'diagonal continuation should snap onto straight extension')
+  assert.equal(snappedNew.pt.x - 1000, snappedNew.pt.y - 11000)
+})
+
+test('13. 车端各安全/业务区域专属参数解析、新建默认值、编辑回写与撤销（对齐 jarvis-fork）', () => {
+  // 1) 从 umcl-map3.json 解析已有 IOSheildArea / LaserShrinkArea / OutPalletArea：开放编辑且提取专属参数
+  const session = new MapEditorSession(umcl3Raw, { txMm: 0, tyMm: 0, yawRad: 0 })
+  const ioObj = session.objects.find((o) => o.group === 'IOSheildArea')
+  const lsObj = session.objects.find((o) => o.group === 'LaserShrinkArea')
+  const opObj = session.objects.find((o) => o.group === 'OutPalletArea')
+  assert.ok(ioObj && !ioObj.readonly)
+  assert.ok(lsObj && !lsObj.readonly)
+  assert.ok(opObj && !opObj.readonly)
+  assert.equal(ioObj.areaParams.io_number_1, 'io_21_disable')
+  assert.equal(ioObj.areaParams.io_number_2, 'io_28_disable')
+  assert.equal(lsObj.areaParams.left_laser_right_limit, -10)
+  assert.equal(lsObj.areaParams.right_laser_left_limit, 10)
+  assert.equal(opObj.areaParams.back_laser_shrink, false)
+
+  // 未修改前必须仍字节级一致
+  const untouchedOut = session.toMap().map
+  assert.deepEqual(untouchedOut.Objs.IOSheildArea, umcl3Raw.Objs.IOSheildArea)
+  assert.deepEqual(untouchedOut.Objs.LaserShrinkArea, umcl3Raw.Objs.LaserShrinkArea)
+  assert.deepEqual(untouchedOut.Objs.OutPalletArea, umcl3Raw.Objs.OutPalletArea)
+
+  // 2) 编辑已有 LaserShrinkArea 限角与 IOSheildArea 槽位，再验证撤销恢复
+  assert.equal(
+    session.updateObject(lsObj.uid, {
+      name: 'L1',
+      areaParams: {
+        left_laser_left_limit: -70,
+        left_laser_right_limit: 90,
+        right_laser_left_limit: -80,
+        right_laser_right_limit: 85
+      }
+    }).ok,
+    true
+  )
+  assert.equal(
+    session.updateObject(ioObj.uid, {
+      name: 'io1',
+      areaParams: {
+        io_number_1: 'io_21_disable',
+        io_number_2: '',
+        io_number_3: 'io_12_disable',
+        io_number_4: ''
+      }
+    }).ok,
+    true
+  )
+  const editedOut = session.toMap().map
+  assert.equal(editedOut.Objs.LaserShrinkArea[0].name, 'L1')
+  assert.equal(editedOut.Objs.LaserShrinkArea[0].left_laser_left_limit, -70)
+  assert.equal(editedOut.Objs.LaserShrinkArea[0].right_laser_right_limit, 85)
+  assert.equal(editedOut.Objs.IOSheildArea[0].name, 'io1')
+  assert.equal(editedOut.Objs.IOSheildArea[0].io_number_2, '')
+  assert.equal(editedOut.Objs.IOSheildArea[0].io_number_3, 'io_12_disable')
+
+  // 撤销 IOSheildArea 修改应完整恢复 areaParams
+  assert.equal(session.undo(), true)
+  assert.equal(session.objects.find((o) => o.uid === ioObj.uid).areaParams.io_number_2, 'io_28_disable')
+
+  // 3) 新建 AvoidFixArea / OutPalletArea / DetourArea / DevComArea 默认值与回写
+  const afUid = session.addRectObject('AvoidFixArea', { x: 0, y: 0 }, { x: 2000, y: 2000 }, { name: 'AF_gate' })
+  const dtUid = session.addRectObject('DetourArea', { x: 3000, y: 0 }, { x: 5000, y: 2000 }, { name: 'DT1' })
+  const dcUid = session.addRectObject('DevComArea', { x: 6000, y: 0 }, { x: 8000, y: 2000 }, { name: 'P001' })
+  assert.equal(
+    session.updateObject(afUid, {
+      areaParams: {
+        clearance_fast_vel: 400,
+        clearance_slow_vel: 100,
+        clearance_front_min: 50,
+        clearance_front_max: 800,
+        clearance_back_min: 50,
+        clearance_back_max: 800,
+        clearance_side_min: 0,
+        clearance_side_max: 50
+      }
+    }).ok,
+    true
+  )
+  assert.equal(session.updateObject(dtUid, { areaParams: { wait_time_ms: 15000 } }).ok, true)
+  assert.equal(session.updateObject(dcUid, { areaParams: { devType: 'door', devParams: 'D01' } }).ok, true)
+  const newOut = session.toMap().map
+  assert.equal(newOut.Objs.AvoidFixArea[0].clearance_front_max, 800)
+  assert.equal(newOut.Objs.AvoidFixArea[0].clearance_side_max, 50)
+  assert.equal(newOut.Objs.DetourArea[0].wait_time_ms, 15000)
+  assert.equal(newOut.Objs.DevComArea[0].devType, 'door')
+  assert.equal(newOut.Objs.DevComArea[0].devParams, 'D01')
+
+  // 4) VelLimitArea 从 jarvis-fork 原生名称 V400 自动解析限速值
+  const velMap = {
+    Header: 'umcl-map3',
+    MapRes: 50,
+    ObsPoints: [[0, 0]],
+    Objs: {
+      VelLimitArea: [{ name: 'V400', points: '0 0 1000 1000', pose: '500 500 0' }]
+    }
+  }
+  const velSession = new MapEditorSession(velMap, { txMm: 0, tyMm: 0, yawRad: 0 })
+  assert.equal(velSession.objects[0].vel, 400)
+})
+
+test('14. 多层重叠区域支持 pickAll 全量命中、点击循环拾取与 getOverlappingAreas 重叠列表查询', () => {
+  const session = new MapEditorSession(umcl3Raw, { txMm: 0, tyMm: 0, yawRad: 0 })
+  // umcl-map3.json 中 IOSheildArea / LaserShrinkArea / OutPalletArea 三个区域在 (-15200, 3850) 处完全重叠
+  const overlapPt = { x: -15200, y: 3850 }
+  const all = session.pickAll(overlapPt, 100)
+  const areaGroups = all.map((o) => o.group)
+  assert.equal(all.length, 3, `expected 3 stacked areas, got ${areaGroups.join(',')}`)
+  assert.ok(areaGroups.includes('IOSheildArea'))
+  assert.ok(areaGroups.includes('LaserShrinkArea'))
+  assert.ok(areaGroups.includes('OutPalletArea'))
+
+  // 连续 pick 应按面积从小到大循环选中 3 个不同区域
+  const p1 = session.pick(overlapPt, 100)
+  const p2 = session.pick(overlapPt, 100, p1.uid)
+  const p3 = session.pick(overlapPt, 100, p2.uid)
+  const p4 = session.pick(overlapPt, 100, p3.uid)
+  assert.equal(new Set([p1.uid, p2.uid, p3.uid]).size, 3)
+  assert.equal(p4.uid, p1.uid)
+
+  // getOverlappingAreas 应返回全部重叠区域并按面积排序；按可见性过滤后只返回可见项
+  const overlaps = session.getOverlappingAreas(p1.uid)
+  assert.equal(overlaps.length, 3)
+  const onlyNonLaser = session.getOverlappingAreas(p1.uid, (o) => o.group !== 'LaserShrinkArea')
+  assert.equal(onlyNonLaser.length, 2)
+  assert.equal(onlyNonLaser.some((o) => o.group === 'LaserShrinkArea'), false)
 })
 
 // 若本机存在真实 28 万点地图 weiron.json，附加一次只读性能与零丢点回归

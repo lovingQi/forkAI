@@ -1,3 +1,9 @@
+import {
+  AREA_SCHEMAS,
+  extractAreaParamsFromSource,
+  parseVelLimitFromName
+} from './areaSchemas'
+
 export type Pt = { x: number; y: number }
 
 export type Conn = {
@@ -38,6 +44,7 @@ export type Sem = {
   max?: Pt
   polygon?: Pt[]
   vel?: number
+  areaParams?: Record<string, number | boolean | string>
   modified?: boolean
   transformed?: boolean
   allowPassingThrough?: boolean
@@ -61,12 +68,20 @@ export const ZONE_GROUPS = [
 export const EDITABLE_SAFETY_AREA_GROUPS = [
   'ForbiddenArea',
   'ForbiddenLine',
-  'AvoidArea',
   'AvoidFixArea',
-  'VelLimitArea',
   'LaserShrinkArea',
+  'IOSheildArea',
+  'OutPalletArea',
+  'VelLimitArea',
+  'AvoidArea',
+  'DetourArea',
+  'DevComArea',
   'NoTaskArea',
-  'Door'
+  'Door',
+  'IOArea',
+  'FrozenIOArea',
+  'VIOArea',
+  'TurntableArea'
 ] as const
 
 export const SAFETY_AREA_GROUPS = [
@@ -296,13 +311,23 @@ function parseEntry(group: string, entry: any): Sem | null {
     }
   }
 
-  // 车端安全/业务区域：常用组开放编辑（未修改时仍 100% 原样无损回写），其余硬件 IO 组保持只读保护
+  // 车端安全/业务区域：有几何点位的全部开放查看与编辑（未修改时仍 100% 原样无损回写）
   if (SAFETY_AREA_SET.has(group)) {
     const pts = pointList(entry.points)
     const poseCenter = posePoint(entry.pose) || undefined
-    const readonly = !EDITABLE_SAFETY_AREA_SET.has(group)
+    const readonly = false
     const velNum = Number(entry.vel)
-    const velPart = group === 'VelLimitArea' && Number.isFinite(velNum) ? { vel: velNum } : {}
+    const velFromName = group === 'VelLimitArea' ? parseVelLimitFromName(base.name) : undefined
+    const velPart =
+      group === 'VelLimitArea'
+        ? Number.isFinite(velNum) && entry.vel !== undefined && entry.vel !== ''
+          ? { vel: velNum }
+          : velFromName !== undefined
+            ? { vel: velFromName }
+            : {}
+        : {}
+    const areaParams = extractAreaParamsFromSource(group, entry)
+    const paramsPart = areaParams ? { areaParams } : {}
     if (group === 'ForbiddenLine' && pts.length === 2) {
       return {
         ...base,
@@ -311,7 +336,8 @@ function parseEntry(group: string, entry: any): Sem | null {
         start: pts[0],
         end: pts[1],
         position: poseCenter,
-        yaw: poseYaw(entry.pose)
+        yaw: poseYaw(entry.pose),
+        ...paramsPart
       }
     }
     if (pts.length >= 2) {
@@ -334,7 +360,8 @@ function parseEntry(group: string, entry: any): Sem | null {
         ...(pts.length >= 3 ? { polygon: pts } : {}),
         position: poseCenter,
         yaw: poseYaw(entry.pose),
-        ...velPart
+        ...velPart,
+        ...paramsPart
       }
     }
     if (poseCenter) {
@@ -344,7 +371,8 @@ function parseEntry(group: string, entry: any): Sem | null {
         readonly: true,
         position: poseCenter,
         yaw: poseYaw(entry.pose),
-        ...velPart
+        ...velPart,
+        ...paramsPart
       }
     }
     return { ...base, kind: 'raw', readonly: true }
@@ -405,6 +433,24 @@ function serializeObject(
       result.name = object.name
       if (object.group === 'VelLimitArea' && object.vel !== undefined && Number.isFinite(object.vel)) {
         result.vel = Math.round(object.vel)
+      }
+      const schema = AREA_SCHEMAS[object.group]
+      if (schema && schema.fields.length && object.areaParams) {
+        for (const field of schema.fields) {
+          const val = object.areaParams[field.key]
+          if (val === undefined) continue
+          if (field.kind === 'boolean') {
+            result[field.key] = Boolean(val)
+          } else if (field.kind === 'int') {
+            const n = Number(val)
+            result[field.key] = Number.isFinite(n) ? Math.round(n) : field.defaultValue
+          } else if (field.kind === 'number') {
+            const n = Number(val)
+            result[field.key] = Number.isFinite(n) ? n : field.defaultValue
+          } else {
+            result[field.key] = String(val)
+          }
+        }
       }
     }
     if (object.start && object.end) {

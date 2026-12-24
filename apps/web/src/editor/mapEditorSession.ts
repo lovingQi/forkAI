@@ -11,6 +11,7 @@ import {
   resolutionMm,
   serializeUmcl
 } from './umclObjects'
+import { createDefaultAreaParams } from './areaSchemas'
 
 export const MAX_POINTS = 2_000_000
 export const MAX_RADIUS_MM = 2_000
@@ -33,9 +34,13 @@ export type PickedEdge = {
 }
 export type BezierControls = { x1: number; y1: number; x2: number; y2: number }
 export const TANGENT_TOLERANCE_DEG = 0.5
+export const STRAIGHT_COLLINEAR_HINT_DEG = 35
+export type TangentRayKind = 'bezier' | 'straight-ext' | 'straight-mid'
 export type TangentRay = {
   anchor: Pt
   dir: Pt
+  maxT?: number
+  kind?: TangentRayKind
   label?: string
   otherUid?: string
   otherName?: string
@@ -55,6 +60,7 @@ export type BezierEndpointTangency = {
   isTangent: boolean
 }
 export type PointTangencyCheck = {
+  kind: TangentRayKind
   junctionUid: string
   junctionName: string
   junctionPos: Pt
@@ -361,6 +367,8 @@ export class MapEditorSession {
   }
 
   generateUniqueName(group: string): string {
+    if (group === 'VelLimitArea') return 'V500'
+    if (group === 'TurntableArea') return '90'
     const prefixMap: Record<string, string> = {
       PathPoint: 'p',
       GoalWithHeading: 'G',
@@ -372,12 +380,22 @@ export class MapEditorSession {
       FeatureLine: 'FL',
       ForbiddenArea: 'F',
       ForbiddenLine: 'FLN',
-      AvoidArea: 'AV',
+      AvoidArea: 'F-100#B-100#S-50_',
       AvoidFixArea: 'AF',
-      VelLimitArea: 'VL',
+      VelLimitArea: 'V',
       LaserShrinkArea: 'LS',
+      IOSheildArea: 'io',
+      OutPalletArea: 'OP',
+      DetourArea: 'DT',
+      DevComArea: 'DC',
+      IOArea: 'ioout',
+      FrozenIOArea: 'fio',
+      VIOArea: 'vio',
       NoTaskArea: 'NT',
       Door: 'DR'
+    }
+    if (group === 'AvoidArea') {
+      return 'F-100#B-100#S-50'
     }
     const prefix = prefixMap[group] || 'Z'
     const existing = new Set(this.objects.filter((o) => o.group === group).map((o) => o.name))
@@ -1221,13 +1239,17 @@ export class MapEditorSession {
     return rays
   }
 
-  getPointTangencyChecks(uid: string): PointTangencyCheck[] {
+  getPointTangencyChecks(
+    uid: string,
+    options?: { includeAllStraight?: boolean }
+  ): PointTangencyCheck[] {
     const target = this.objects.find((o) => o.uid === uid && o.kind === 'path')
     if (!target?.position) return []
+    const includeAllStraight = !!options?.includeAllStraight
     const checks: PointTangencyCheck[] = []
     const seen = new Set<string>()
 
-    // 情况 1：当前点是直线外端（例如 p4），其直连邻点（例如 p3）连着贝塞尔曲线（例如 p2-p3）
+    // 情况 1：当前点是直线外端（例如 p4 或 p6），其直连邻点连着贝塞尔曲线（p2-p3）或另一段直线（p4-p5）
     const straightNeighbors = listStraightNeighbors(this.objects, target.uid)
     for (const junction of straightNeighbors) {
       if (!junction.position) continue
@@ -1236,13 +1258,16 @@ export class MapEditorSession {
         y: target.position.y - junction.position.y
       })
       if (!segDir) continue
+
+      // 1a. 邻点连有贝塞尔弯道（p2-p3 -> p4）
       const bzList = listBezierNeighbors(this.objects, junction.uid, target.uid)
       for (const bz of bzList) {
-        const dedup = `${junction.uid}:${bz.other.uid}:${target.uid}`
+        const dedup = `bezier:${junction.uid}:${bz.other.uid}:${target.uid}`
         if (seen.has(dedup)) continue
         seen.add(dedup)
         const angleDiffDeg = vecAngleDeg(bz.exitDir, segDir)
         checks.push({
+          kind: 'bezier',
           junctionUid: junction.uid,
           junctionName: junction.name,
           junctionPos: { ...junction.position },
@@ -1253,6 +1278,37 @@ export class MapEditorSession {
           straightPos: { ...target.position },
           exitDir: bz.exitDir,
           handleWorld: bz.handleWorld,
+          angleDiffDeg,
+          isTangent: angleDiffDeg <= TANGENT_TOLERANCE_DEG
+        })
+      }
+
+      // 1b. 邻点连有另一段直线（p4-p5 -> p6 共线顺延）
+      const prevStraights = listStraightNeighbors(this.objects, junction.uid, target.uid)
+      for (const prev of prevStraights) {
+        if (!prev.position) continue
+        const extDir = unitVec({
+          x: junction.position.x - prev.position.x,
+          y: junction.position.y - prev.position.y
+        })
+        if (!extDir) continue
+        const angleDiffDeg = vecAngleDeg(extDir, segDir)
+        if (!includeAllStraight && angleDiffDeg > STRAIGHT_COLLINEAR_HINT_DEG) continue
+        const dedup = `straight-ext:${junction.uid}:${prev.uid}:${target.uid}`
+        if (seen.has(dedup)) continue
+        seen.add(dedup)
+        checks.push({
+          kind: 'straight-ext',
+          junctionUid: junction.uid,
+          junctionName: junction.name,
+          junctionPos: { ...junction.position },
+          bezierOtherUid: prev.uid,
+          bezierOtherName: prev.name,
+          straightUid: target.uid,
+          straightName: target.name,
+          straightPos: { ...target.position },
+          exitDir: extDir,
+          handleWorld: { ...prev.position },
           angleDiffDeg,
           isTangent: angleDiffDeg <= TANGENT_TOLERANCE_DEG
         })
@@ -1273,6 +1329,7 @@ export class MapEditorSession {
         const angleDiffDeg = vecAngleDeg(bz.exitDir, segDir)
         if (!best || angleDiffDeg < best.angleDiffDeg) {
           best = {
+            kind: 'bezier',
             junctionUid: target.uid,
             junctionName: target.name,
             junctionPos: { ...target.position },
@@ -1289,10 +1346,55 @@ export class MapEditorSession {
         }
       }
       if (best) {
-        const dedup = `${best.junctionUid}:${best.bezierOtherUid}:${best.straightUid}`
+        const dedup = `bezier:${best.junctionUid}:${best.bezierOtherUid}:${best.straightUid}`
         if (!seen.has(dedup)) {
           seen.add(dedup)
           checks.push(best)
+        }
+      }
+    }
+
+    // 情况 3：当前点是两段直线的中间点（例如 p4-p5-p6 中的 p5）
+    if (straightNeighbors.length >= 2) {
+      for (let i = 0; i < straightNeighbors.length; i += 1) {
+        const nA = straightNeighbors[i]
+        if (!nA.position) continue
+        for (let j = i + 1; j < straightNeighbors.length; j += 1) {
+          const nB = straightNeighbors[j]
+          if (!nB.position) continue
+          const dirA = unitVec({
+            x: target.position.x - nA.position.x,
+            y: target.position.y - nA.position.y
+          })
+          const dirB = unitVec({
+            x: nB.position.x - target.position.x,
+            y: nB.position.y - target.position.y
+          })
+          const lineDir = unitVec({
+            x: nB.position.x - nA.position.x,
+            y: nB.position.y - nA.position.y
+          })
+          if (!dirA || !dirB || !lineDir) continue
+          const angleDiffDeg = vecAngleDeg(dirA, dirB)
+          if (!includeAllStraight && angleDiffDeg > STRAIGHT_COLLINEAR_HINT_DEG) continue
+          const dedup = `straight-mid:${target.uid}:${nA.uid}:${nB.uid}`
+          if (seen.has(dedup)) continue
+          seen.add(dedup)
+          checks.push({
+            kind: 'straight-mid',
+            junctionUid: target.uid,
+            junctionName: target.name,
+            junctionPos: { ...target.position },
+            bezierOtherUid: nA.uid,
+            bezierOtherName: nA.name,
+            straightUid: nB.uid,
+            straightName: nB.name,
+            straightPos: { ...nB.position },
+            exitDir: lineDir,
+            handleWorld: { ...nA.position },
+            angleDiffDeg,
+            isTangent: angleDiffDeg <= TANGENT_TOLERANCE_DEG
+          })
         }
       }
     }
@@ -1301,13 +1403,29 @@ export class MapEditorSession {
   }
 
   getTangentSnapRaysForPoint(uid: string): Array<TangentRay & { check: PointTangencyCheck }> {
-    const checks = this.getPointTangencyChecks(uid)
+    const checks = this.getPointTangencyChecks(uid, { includeAllStraight: true })
     const rays: Array<TangentRay & { check: PointTangencyCheck }> = []
     for (const check of checks) {
-      if (uid === check.straightUid) {
+      if (check.kind === 'straight-mid') {
+        const span = dist(check.handleWorld, check.straightPos)
+        if (span > 120) {
+          rays.push({
+            anchor: check.handleWorld,
+            dir: check.exitDir,
+            maxT: span - 50,
+            kind: 'straight-mid',
+            label: `${check.bezierOtherName}-${check.straightName}`,
+            otherUid: check.straightUid,
+            otherName: check.straightName,
+            handleWorld: check.handleWorld,
+            check
+          })
+        }
+      } else if (uid === check.straightUid) {
         rays.push({
           anchor: check.junctionPos,
           dir: check.exitDir,
+          kind: check.kind,
           label: `${check.bezierOtherName}-${check.junctionName}`,
           otherUid: check.junctionUid,
           otherName: check.junctionName,
@@ -1318,6 +1436,7 @@ export class MapEditorSession {
         rays.push({
           anchor: check.straightPos,
           dir: { x: -check.exitDir.x, y: -check.exitDir.y },
+          kind: check.kind,
           label: `${check.bezierOtherName}-${check.junctionName}`,
           otherUid: check.straightUid,
           otherName: check.straightName,
@@ -1332,30 +1451,75 @@ export class MapEditorSession {
   getTangentSnapRaysForNewPoint(fromUid: string): TangentRay[] {
     const fromObj = this.objects.find((o) => o.uid === fromUid && o.kind === 'path')
     if (!fromObj?.position) return []
+    const rays: TangentRay[] = []
     const bzList = listBezierNeighbors(this.objects, fromUid)
-    return bzList.map((bz) => ({
-      anchor: { ...fromObj.position! },
-      dir: bz.exitDir,
-      label: `${bz.other.name}-${fromObj.name}`,
-      otherUid: bz.other.uid,
-      otherName: bz.other.name,
-      handleWorld: bz.handleWorld
-    }))
+    for (const bz of bzList) {
+      rays.push({
+        anchor: { ...fromObj.position },
+        dir: bz.exitDir,
+        kind: 'bezier',
+        label: `${bz.other.name}-${fromObj.name}`,
+        otherUid: bz.other.uid,
+        otherName: bz.other.name,
+        handleWorld: bz.handleWorld
+      })
+    }
+    const straightList = listStraightNeighbors(this.objects, fromUid)
+    for (const prev of straightList) {
+      if (!prev.position) continue
+      const extDir = unitVec({
+        x: fromObj.position.x - prev.position.x,
+        y: fromObj.position.y - prev.position.y
+      })
+      if (!extDir) continue
+      rays.push({
+        anchor: { ...fromObj.position },
+        dir: extDir,
+        kind: 'straight-ext',
+        label: `${prev.name}-${fromObj.name}`,
+        otherUid: prev.uid,
+        otherName: prev.name,
+        handleWorld: { ...prev.position }
+      })
+    }
+    return rays
   }
 
   alignPointToTangent(
     uid: string,
     junctionUid: string,
-    bezierOtherUid?: string
+    bezierOtherUid?: string,
+    kind?: TangentRayKind
   ): { ok: boolean; message?: string } {
-    const checks = this.getPointTangencyChecks(uid)
+    const checks = this.getPointTangencyChecks(uid, { includeAllStraight: true })
     const match = checks.find(
       (c) =>
-        c.straightUid === uid &&
+        (!kind || c.kind === kind) &&
         c.junctionUid === junctionUid &&
-        (!bezierOtherUid || c.bezierOtherUid === bezierOtherUid)
+        (!bezierOtherUid || c.bezierOtherUid === bezierOtherUid) &&
+        (c.kind === 'straight-mid' ? c.junctionUid === uid : c.straightUid === uid)
     )
-    if (!match) return { ok: false, message: '未找到可对齐的出弯切线' }
+    if (!match) return { ok: false, message: '未找到可对齐的切线或共线参考' }
+
+    if (match.kind === 'straight-mid') {
+      const span = dist(match.handleWorld, match.straightPos)
+      if (span < 100) return { ok: false, message: '两端点距离过近，无法对齐' }
+      const rawT =
+        (match.junctionPos.x - match.handleWorld.x) * match.exitDir.x +
+        (match.junctionPos.y - match.handleWorld.y) * match.exitDir.y
+      const t = clampNum(rawT, 50, span - 50)
+      const nextPos = {
+        x: Math.round(match.handleWorld.x + match.exitDir.x * t),
+        y: Math.round(match.handleWorld.y + match.exitDir.y * t)
+      }
+      const res = this.updateObject(uid, { position: nextPos })
+      if (!res.ok) return res
+      return {
+        ok: true,
+        message: `已将 ${match.junctionName} 对齐到 ${match.bezierOtherName}-${match.straightName} 连线`
+      }
+    }
+
     const segLen = Math.max(100, dist(match.junctionPos, match.straightPos))
     const nextPos = {
       x: Math.round(match.junctionPos.x + match.exitDir.x * segLen),
@@ -1363,9 +1527,13 @@ export class MapEditorSession {
     }
     const res = this.updateObject(uid, { position: nextPos })
     if (!res.ok) return res
+    const targetDesc =
+      match.kind === 'bezier'
+        ? `${match.bezierOtherName}-${match.junctionName} 出弯切线`
+        : `${match.bezierOtherName}-${match.junctionName} 延长线`
     return {
       ok: true,
-      message: `已将 ${match.straightName} 对齐到 ${match.bezierOtherName}-${match.junctionName} 出弯切线`
+      message: `已将 ${match.straightName} 对齐到 ${targetDesc}`
     }
   }
 
@@ -1408,12 +1576,11 @@ export class MapEditorSession {
     return changed
   }
 
-  pick(
+  pickAll(
     world: Pt,
     tolerance: number,
-    previous?: string,
     allow: (object: Sem) => boolean = () => true
-  ): Sem | undefined {
+  ): Sem[] {
     const handles = this.objects.filter(
       (object) => !object.readonly && object.kind !== 'raw' && allow(object) && nearObject(object, world, tolerance)
     )
@@ -1437,11 +1604,37 @@ export class MapEditorSession {
           (object.kind === 'safety-area' && !(object.start && object.end))
       )
       .sort((a, b) => area(a) - area(b))
-    const order = [...pathPoints, ...otherPoints, ...lines, ...areas]
+    return [...pathPoints, ...otherPoints, ...lines, ...areas]
+  }
+
+  pick(
+    world: Pt,
+    tolerance: number,
+    previous?: string,
+    allow: (object: Sem) => boolean = () => true
+  ): Sem | undefined {
+    const order = this.pickAll(world, tolerance, allow)
     if (!order.length) return undefined
     if (!previous) return order[0]
     const index = order.findIndex((object) => object.uid === previous)
     return order[(index + 1) % order.length]
+  }
+
+  getOverlappingAreas(uid: string, allow: (object: Sem) => boolean = () => true): Sem[] {
+    const target = this.objects.find((o) => o.uid === uid)
+    if (!target || !isAreaObject(target) || !target.min || !target.max) return []
+    const tMin = target.min
+    const tMax = target.max
+    const overlaps = this.objects.filter((o) => {
+      if (o.readonly || !allow(o) || !isAreaObject(o) || !o.min || !o.max) return false
+      return (
+        o.min.x <= tMax.x &&
+        o.max.x >= tMin.x &&
+        o.min.y <= tMax.y &&
+        o.max.y >= tMin.y
+      )
+    })
+    return overlaps.sort((a, b) => area(a) - area(b))
   }
 
   pickPathPoint(world: Pt, tolerance: number): Sem | undefined {
@@ -1576,6 +1769,7 @@ export function createObject(group: string, uid: string, center: Pt): Sem {
     }
   }
   if (isEditableSafetyAreaGroup(group)) {
+    const defaultAreaParams = createDefaultAreaParams(group)
     return {
       uid,
       group,
@@ -1588,6 +1782,7 @@ export function createObject(group: string, uid: string, center: Pt): Sem {
       position: center,
       yaw: 0,
       ...(group === 'VelLimitArea' ? { vel: 500 } : {}),
+      ...(defaultAreaParams ? { areaParams: defaultAreaParams } : {}),
       source
     }
   }
@@ -1684,9 +1879,11 @@ export function snapPointToTangentRay<T extends TangentRay>(
     const vy = raw.y - ray.anchor.y
     const t = vx * ray.dir.x + vy * ray.dir.y
     if (t < 50) continue
+    if (ray.maxT !== undefined && t > ray.maxT) continue
     const perp = Math.abs(vx * -ray.dir.y + vy * ray.dir.x)
     if (perp > tolWorld) continue
-    const angDeg = (Math.atan2(perp, t) * 180) / Math.PI
+    const refLen = ray.maxT !== undefined ? Math.min(t, ray.maxT + 50 - t) : t
+    const angDeg = (Math.atan2(perp, Math.max(1, refLen)) * 180) / Math.PI
     if (angDeg > maxAngleDeg) continue
     if (!best || perp < best.perp) {
       best = {
@@ -2070,6 +2267,7 @@ function cloneObjects(objects: Sem[]): Sem[] {
     min: object.min ? { ...object.min } : undefined,
     max: object.max ? { ...object.max } : undefined,
     polygon: object.polygon?.map((pt) => ({ ...pt })),
+    areaParams: object.areaParams ? { ...object.areaParams } : undefined,
     connections: object.connections?.map((conn) => ({
       ...conn,
       extra: conn.extra ? JSON.parse(JSON.stringify(conn.extra)) : undefined
@@ -2273,6 +2471,13 @@ function nearObject(object: Sem, world: Pt, tolerance: number) {
   }
   if (object.position) return dist(object.position, world) <= tolerance
   return false
+}
+
+function isAreaObject(object: Sem): boolean {
+  return (
+    object.kind === 'zone' ||
+    (object.kind === 'safety-area' && !(object.start && object.end) && !!object.min && !!object.max)
+  )
 }
 
 function area(object: Sem) {
