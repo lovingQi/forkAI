@@ -276,6 +276,7 @@ cmd 与 JMode 处理者对应（源码 AddTask 注册）：`drive/safedrive`→J
 | input / output / virtual | int 数组 | IO 位（bitset 反转后逐位 0/1；:262-308） |
 | laser_data | object | `size` 为组数。`data[]` 每项有 `name`（激光段名或 `sonar`）、`num`、`points`（全局毫米整数 `"x y"` 串）。无有效数据的激光不会出现，组序可变 |
 | path_points / route_plan / clearances / robot_size | object | 高频画布数据 |
+| pallet_detect | object | 可选只读栈板识别排查快照（`JPalletPosePublisher` + `JWebService::AppendPalletDetect`，仅在执行过栈板识别任务后出现，任务结束保留最近一次，老车端缺省）：以前沿面中心 `(x,y,th)`（`th` 为前沿面外法线指向来车 `+x`）为口径，若 `common.use_odom_pose=true` 则在序列化时以实时 `mRobot->GetRawTransform()` 投影到 `map` 坐标系；含融合位姿 `pose`、最新原始观测 `raw_pose`/`raw_local`、最多 24 帧 `raw_samples` 与控制参考线 `ref_line` |
 | fork_info | object | 仅 robot_type 含 "flt"：`fork_height`（当前叉高，源自 `liftHeight`，毫米口径）、`fork_up`（=robot.Max_ForkHeight）、`fork_down`=0、`flap`、`ctrl_flag`、`sub_type`（P1500/P2000=1、A1500=0、R1500=2；R1500 另有 `fork_max_dis`/`fork_cur_dis`）（:421-472） |
 | alarm | string | `normal/estop/lost/stuck`：电机未使能或 flt `TruckState::EStop`→estop；status 含 "lost"→lost；flt 车型 `Front/Back/Side/Left/RightTruck`→stuck；其余 status 含 brake/stuck→stuck（`JWebService.cpp:499-538`） |
 | truck_state | string | 只读透传 `mActSecure->GetTruckState()`：`none` / `front`（车头舵轮侧）/ `back`（货叉插齿侧）/ `left` / `right` / `side` / `estop`；非 `flt` 车型为 `none`；兼容老车端缺省此字段（`JWebService.cpp:474-538`）。注：`JActSecure` 为单值枚举而非位掩码，多方向受阻时按 `front > back > left > right` 报主方向 |
@@ -284,7 +285,7 @@ cmd 与 JMode 处理者对应（源码 AddTask 注册）：`drive/safedrive`→J
 ### 7.6 WS /ws/high 与 /ws/low（JWebHttpServer.cpp、JWebService.cpp:78-112）
 
 - 内嵌 CivetWeb 推送，文本帧 JSON，入站数据忽略。
-- `/ws/high`（默认 10Hz）：`{type:"high", vel, pose, laser_data, path_points, route_plan, clearances, robot_size}`（BuildHighFreqState，:78-96）。`laser_data` 为 `{size, data}`，`data[]` 每项含 `name`、`num`、`points`（全局毫米整数 `"x y"` 串）。`GET /api/state` 的全量状态同样包含这份 `laser_data`。
+- `/ws/high`（默认 10Hz）：`{type:"high", vel, pose, steer_angle?, wheel_speed?, laser_data, path_points, route_plan, pallet_detect?, clearances, robot_size}`（BuildHighFreqState，:78-118）。`laser_data` 为 `{size, data}`，`data[]` 每项含 `name`、`num`、`points`（全局毫米整数 `"x y"` 串）。`GET /api/state` 的全量状态同样包含这份 `laser_data` 与 `pallet_detect`。
 - `/ws/low`（默认 1Hz）：`{type:"low", 基础状态 + current_routes + IO + fork_info + alarm + truck_state + faults + cognition?}`（BuildLowFreqState，:98-112）。
 - 频率由 `Start(port, highHz, lowHz)` 参数决定（:22-29）。
 

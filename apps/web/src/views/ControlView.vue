@@ -1,7 +1,7 @@
 <template>
   <div class="control" :class="{ 'map-collapsed': isNarrow && mapCollapsed }">
     <div v-show="!isNarrow || !mapCollapsed" class="map">
-      <CanvasView :show-map="true" :show-avoid-box="true" enable-route-nav />
+      <CanvasView :show-map="true" :show-avoid-box="true" :enable-fpv="!isNarrow" enable-route-nav />
     </div>
     <aside class="side">
       <div class="status">

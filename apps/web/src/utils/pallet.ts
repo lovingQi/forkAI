@@ -1,0 +1,271 @@
+export interface PalletPose {
+  x: number
+  y: number
+  th: number
+}
+
+export interface PalletPoint2D {
+  x: number
+  y: number
+}
+
+export interface PalletDetectSnapshot {
+  version: number
+  updatedMs: number
+  active: boolean
+  source: string
+  stage: string
+  frame: string
+  sourceFrame: string
+  filtered: boolean
+  sampleCount: number
+  needFrames: number
+  palletWidth: number
+  palletLength: number
+  pose: PalletPose | null
+  rawPose: PalletPose | null
+  rawLocal: PalletPose | null
+  rawSamples: PalletPose[]
+  refLine: [PalletPoint2D, PalletPoint2D] | null
+}
+
+export const DEFAULT_PALLET_WIDTH_MM = 1000
+export const DEFAULT_PALLET_DEPTH_MM = 1200
+
+const STAGE_LABELS: Record<string, string> = {
+  Init: '初始化',
+  NotInit: '未初始化',
+  ForkPrevlift: '货叉预抬升',
+  PalletObserve: '相机观察攒帧',
+  PalletFocus: '前出对中调整',
+  GotoForward: '对准预备点',
+  ForkLift: '货叉高度对位',
+  ForkExtend: '货叉伸出',
+  PalletReach: '入叉逼近',
+  FinalApproach: '最终入叉',
+  ScanBarcode: '扫码中',
+  PalletActive: '挡板压实',
+  PalletReturn: '退回重测',
+  Succeed: '已完成',
+  Failed: '识别/取货失败',
+  Stopped: '已中止'
+}
+
+export function formatPalletStage(stage: string, active: boolean): string {
+  const base = STAGE_LABELS[stage] || stage || '未知'
+  if (active) return base
+  if (stage === 'Succeed' || stage === 'Failed' || stage === 'Stopped') {
+    return `${base}（保留）`
+  }
+  return `${base}（保留）`
+}
+
+function parsePose(raw: any): PalletPose | null {
+  if (!raw || typeof raw !== 'object') return null
+  const x = Number(raw.x)
+  const y = Number(raw.y)
+  const th = Number(raw.th)
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(th)) return null
+  return { x, y, th }
+}
+
+export function parsePalletDetect(raw: any): PalletDetectSnapshot | null {
+  if (!raw || typeof raw !== 'object') return null
+  const version = Number(raw.version)
+  if (!Number.isFinite(version) || version <= 0) return null
+
+  const pose = parsePose(raw.pose)
+  const rawPose = parsePose(raw.raw_pose ?? raw.rawPose)
+  const rawLocal = parsePose(raw.raw_local ?? raw.rawLocal)
+
+  const rawSamplesIn = Array.isArray(raw.raw_samples ?? raw.rawSamples)
+    ? (raw.raw_samples ?? raw.rawSamples)
+    : []
+  const rawSamples: PalletPose[] = []
+  for (const item of rawSamplesIn) {
+    const p = parsePose(item)
+    if (p) rawSamples.push(p)
+  }
+
+  let refLine: [PalletPoint2D, PalletPoint2D] | null = null
+  const rl = raw.ref_line ?? raw.refLine
+  if (Array.isArray(rl) && rl.length >= 2) {
+    const x1 = Number(rl[0]?.x)
+    const y1 = Number(rl[0]?.y)
+    const x2 = Number(rl[1]?.x)
+    const y2 = Number(rl[1]?.y)
+    if (Number.isFinite(x1) && Number.isFinite(y1) && Number.isFinite(x2) && Number.isFinite(y2)) {
+      refLine = [
+        { x: x1, y: y1 },
+        { x: x2, y: y2 }
+      ]
+    }
+  }
+
+  const w = Number(raw.pallet_width ?? raw.palletWidth)
+  const l = Number(raw.pallet_length ?? raw.palletLength)
+  return {
+    version,
+    updatedMs: Number(raw.updated_ms ?? raw.updatedMs) || 0,
+    active: Boolean(raw.active),
+    source: String(raw.source || 'get_pallet'),
+    stage: String(raw.stage || ''),
+    frame: String(raw.frame || 'map'),
+    sourceFrame: String(raw.source_frame ?? raw.sourceFrame ?? 'map'),
+    filtered: Boolean(raw.filtered),
+    sampleCount: Math.max(0, Number(raw.sample_count ?? raw.sampleCount) || 0),
+    needFrames: Math.max(1, Number(raw.need_frames ?? raw.needFrames) || 10),
+    palletWidth: Number.isFinite(w) && w > 0 ? w : DEFAULT_PALLET_WIDTH_MM,
+    palletLength: Number.isFinite(l) && l > 0 ? l : 0,
+    pose,
+    rawPose,
+    rawLocal,
+    rawSamples,
+    refLine
+  }
+}
+
+function poseEqual(a: PalletPose | null, b: PalletPose | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    Math.abs(a.x - b.x) < 0.2 &&
+    Math.abs(a.y - b.y) < 0.2 &&
+    Math.abs(a.th - b.th) < 0.05
+  )
+}
+
+export function palletDetectEqual(a: PalletDetectSnapshot | null, b: PalletDetectSnapshot | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (
+    a.version !== b.version ||
+    a.active !== b.active ||
+    a.stage !== b.stage ||
+    a.filtered !== b.filtered ||
+    a.sampleCount !== b.sampleCount ||
+    a.rawSamples.length !== b.rawSamples.length ||
+    a.palletWidth !== b.palletWidth ||
+    a.palletLength !== b.palletLength
+  ) {
+    return false
+  }
+  if (!poseEqual(a.pose, b.pose) || !poseEqual(a.rawPose, b.rawPose) || !poseEqual(a.rawLocal, b.rawLocal)) {
+    return false
+  }
+  if (Boolean(a.refLine) !== Boolean(b.refLine)) return false
+  if (a.refLine && b.refLine) {
+    if (
+      Math.abs(a.refLine[0].x - b.refLine[0].x) >= 0.5 ||
+      Math.abs(a.refLine[0].y - b.refLine[0].y) >= 0.5 ||
+      Math.abs(a.refLine[1].x - b.refLine[1].x) >= 0.5 ||
+      Math.abs(a.refLine[1].y - b.refLine[1].y) >= 0.5
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+export function fixAngleDeg(deg: number): number {
+  let a = deg
+  while (a > 180) a -= 360
+  while (a < -180) a += 360
+  return a
+}
+
+export interface PalletGeometry {
+  frontCenter: PalletPoint2D
+  corners: [PalletPoint2D, PalletPoint2D, PalletPoint2D, PalletPoint2D] // [frontLeft, frontRight, backRight, backLeft]
+  frontEdge: [PalletPoint2D, PalletPoint2D]
+  pockets: [PalletPoint2D[], PalletPoint2D[]]
+  normalTip: PalletPoint2D
+  axisEnd: PalletPoint2D
+  widthMm: number
+  depthMm: number
+  isDefaultDepth: boolean
+}
+
+/**
+ * 依据「栈板前沿面中心位姿 (x, y, th)」生成地图世界坐标几何：
+ * - th（度）为前沿面外法线方向（指向来车 +x）
+ * - 栈板主体沿 th + 180°（即 -u）方向向后延伸 depthMm
+ * - 前沿面沿 th ± 90°（即 ±v）方向展开 ±widthMm/2
+ */
+export function buildPalletGeometry(
+  pose: PalletPose,
+  widthMm: number,
+  lengthMm: number,
+  axisExtendMm = 2600
+): PalletGeometry {
+  const w = Number.isFinite(widthMm) && widthMm > 0 ? widthMm : DEFAULT_PALLET_WIDTH_MM
+  const isDefaultDepth = !(Number.isFinite(lengthMm) && lengthMm > 0)
+  const d = isDefaultDepth ? DEFAULT_PALLET_DEPTH_MM : lengthMm
+
+  const rad = (pose.th * Math.PI) / 180
+  const ux = Math.cos(rad)
+  const uy = Math.sin(rad)
+  const vx = -uy
+  const vy = ux
+
+  const pt = (alongU: number, alongV: number): PalletPoint2D => ({
+    x: pose.x + alongU * ux + alongV * vx,
+    y: pose.y + alongU * uy + alongV * vy
+  })
+
+  const hw = w / 2
+  const fl = pt(0, hw)
+  const fr = pt(0, -hw)
+  const br = pt(-d, -hw)
+  const bl = pt(-d, hw)
+
+  const pocketDepth = Math.min(d * 0.72, 850)
+  const pOuter = hw * 0.82
+  const pInner = hw * 0.22
+  const leftPocket: PalletPoint2D[] = [pt(0, pOuter), pt(0, pInner), pt(-pocketDepth, pInner), pt(-pocketDepth, pOuter)]
+  const rightPocket: PalletPoint2D[] = [
+    pt(0, -pInner),
+    pt(0, -pOuter),
+    pt(-pocketDepth, -pOuter),
+    pt(-pocketDepth, -pInner)
+  ]
+
+  return {
+    frontCenter: { x: pose.x, y: pose.y },
+    corners: [fl, fr, br, bl],
+    frontEdge: [fl, fr],
+    pockets: [leftPocket, rightPocket],
+    normalTip: pt(Math.min(480, Math.max(260, w * 0.35)), 0),
+    axisEnd: pt(axisExtendMm, 0),
+    widthMm: w,
+    depthMm: d,
+    isDefaultDepth
+  }
+}
+
+export interface PalletAlignmentMetrics {
+  /** 车体中心沿栈板外法线方向的纵向距离（mm，正值表示车在栈板进叉面前方） */
+  longitudinalMm: number
+  /** 车体中心相对栈板中轴线的横向偏差（mm，左正右负） */
+  lateralMm: number
+  /** 车体航向相对栈板法线航向的角度偏差（度，归一化到 [-180, 180]） */
+  headingDeg: number
+}
+
+export function computePalletAlignment(
+  robotPose: readonly [number, number, number],
+  palletPose: PalletPose
+): PalletAlignmentMetrics {
+  const rad = (palletPose.th * Math.PI) / 180
+  const ux = Math.cos(rad)
+  const uy = Math.sin(rad)
+  const vx = -uy
+  const vy = ux
+  const dx = robotPose[0] - palletPose.x
+  const dy = robotPose[1] - palletPose.y
+  return {
+    longitudinalMm: dx * ux + dy * uy,
+    lateralMm: dx * vx + dy * vy,
+    headingDeg: fixAngleDeg(robotPose[2] - palletPose.th)
+  }
+}

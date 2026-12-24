@@ -65,12 +65,14 @@
 
 | GET | /api/console/status | 返回控制台状态（急停锁存、避障开关、速度/货叉限值，并附只读 `directDriver` ROS 底层驱动直连快照） |
 | GET | /api/console/driver-status | 返回只读 ROS 底层驱动直连快照（`connected`, `system_status`, `system_error_code`, `battery`, `fault_system`, `fault_driver`, `active_faults`, `ts`），不依赖 `jarvis-g` |
+| GET | /api/console/pallet-camera/status | 返回调试屏栈板识别第一视角相机状态（`backend`, `available`, `streaming`, `mode`, `topic`, `hasFrame`, `width`, `height`, `fps`, `previewEnabled`, `palletTaskActive`） |
+| POST | /api/console/pallet-camera/enable | `{enable: bool}`，需本机或现场锁（否则 `403 no_site`）；空闲态显式调用 `/vzense_camera_node/enable`（或开发机模拟预览）；栈板识别任务运行中严格拒绝 `409 pallet_task_active` 防止与 `/pallet_camera_node` 冲突 |
 
 ### 1.6 mock 调试（仅 services/mock-jarvis）
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| POST | /api/debug/state | `{battery?,score?,vel?,steer_angle?,wheel_speed?,omitSteer?,alarm?,truck_state?,omitTruckState?,charing?,active_faults?,task_error?,omitFaults?,clearFaults?}` 直改内存状态（低电量/定位分/车速舵轮/四向避障/故障码/急停等联调用，非生产端点） |
+| POST | /api/debug/state | `{battery?,score?,vel?,steer_angle?,wheel_speed?,omitSteer?,alarm?,truck_state?,omitTruckState?,charing?,active_faults?,task_error?,omitFaults?,clearFaults?,pallet_detect?,omitPalletDetect?}` 直改内存状态（低电量/定位分/车速舵轮/四向避障/故障码/急停/栈板识别等联调用，非生产端点） |
 
 ## 2. WebSocket
 
@@ -108,7 +110,11 @@
 
 ### 2.3 /ws/high、/ws/low
 
-透传代理 jarvis `ws://{jarvis}/ws/high|low`：仅把下行数据转发给客户端；任一侧关闭则两侧关闭。对于叉车车型（`robot_type` 含 `flt`），`/ws/high` 与 `GET /api/state` 额外透出只读舵轮遥测 `steer_angle`（单位 `°`，左正右负，源自 `jodom_flt.wheel_angle`）与 `wheel_speed`（单位 `mm/s`，源自 `jodom_flt.wheel_speed * 1000`）；未收到 `jodom_flt` 或老车端缺省时省略两字段。
+透传代理 jarvis `ws://{jarvis}/ws/high|low`：仅把下行数据转发给客户端；任一侧关闭则两侧关闭。对于叉车车型（`robot_type` 含 `flt`），`/ws/high` 与 `GET /api/state` 额外透出只读舵轮遥测 `steer_angle`（单位 `°`，左正右负，源自 `jodom_flt.wheel_angle`）与 `wheel_speed`（单位 `mm/s`，源自 `jodom_flt.wheel_speed * 1000`）；未收到 `jodom_flt` 或老车端缺省时省略两字段。执行过栈板识别任务（`get_pallet` / 带相机 `follow_back`）后，`/ws/high` 与 `GET /api/state` 透出只读 `pallet_detect`（含 `version`、`active`、`source`、`stage`、`frame="map"`、`source_frame="odom"|"map"`、`filtered`、`sample_count`/`need_frames`、`pallet_width`/`pallet_length`、融合后前沿面中心位姿 `pose`、最新单帧原始观测 `raw_pose`/`raw_local`、最近原始样本 `raw_samples` 与控制器跟踪参考线 `ref_line`；任务结束后保留最近一次观测，老车端缺省时省略）。
+
+### 2.4 /ws/console/pallet-camera（调试屏栈板第一视角）
+
+按需懒启动（无客户端连接时零订阅、零 CPU/带宽开销）。连接后 5 秒内首帧须发 `{"type":"auth","pairToken":"...","mode":"rgb"|"depth"}` 鉴权（失败关闭码 `4401`）；运行中客户端可发 `{"type":"mode","mode":"rgb"|"depth"}` 切换彩色/深度伪彩视图。服务端下发文本 JSON 状态帧（`{"type":"status",...}`）与二进制图像帧 `[u32 大端头长度][UTF-8 头 JSON][JPEG/PNG 字节]`。真车环境通过系统 Python + ROS Noetic 只读订阅 `/vzense_camera_node/{rgb,depth}/image_raw`，无 ROS 的开发机自动降级为同步 `pallet_detect` 的模拟第一视角帧。
 
 ## 3. FlowJSON Schema
 

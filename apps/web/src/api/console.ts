@@ -200,3 +200,33 @@ export async function getParamLog() {
   const { data } = await http.get('/console/params/log')
   return data as { log: Record<string, any>[] }
 }
+
+export type PalletCameraStatus = {
+  succeed?: boolean
+  enabled: boolean
+  backend: 'ros' | 'mock' | string
+  available: boolean
+  streaming: boolean
+  mode: 'rgb' | 'depth'
+  topic: string
+  enableService: string
+  subscribers: number
+  hasFrame: boolean
+  lastFrameTs: number
+  width: number
+  height: number
+  fps: number
+  previewEnabled: boolean
+  palletTaskActive: boolean
+  error: string
+}
+
+export async function getPalletCameraStatus(): Promise<PalletCameraStatus> {
+  const { data } = await http.get('/console/pallet-camera/status')
+  return data as PalletCameraStatus
+}
+
+export async function setPalletCameraEnable(enable: boolean) {
+  const { data } = await http.post('/console/pallet-camera/enable', { enable })
+  return data as { succeed: boolean; enable: boolean; message?: string; status?: PalletCameraStatus }
+}

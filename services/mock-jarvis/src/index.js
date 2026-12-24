@@ -364,6 +364,9 @@ const state = {
   steer_angle: 0, // 舵轮实时转向角（度，左正右负，对齐真车 jodom_flt.wheel_angle）
   wheel_speed: 0, // 舵轮线速度（mm/s，对齐真车 jodom_flt.wheel_speed * 1000）
   omitSteer: false,
+  palletDetect: null,
+  palletDetectSeq: 0,
+  omitPalletDetect: false,
   fork_height: 120,
   fork_cur_dis: 0,
   fork_max_dis: 640,
@@ -400,6 +403,7 @@ let moveTimer = null
 let driveTimer = null
 let headTimer = null
 let waitTimer = null
+let palletTimer = null
 // 动画期间推给 /ws/high 的剩余路径折线；空闲为 []
 let pathPointsForHigh = []
 // 真车 current_routes.status 恒为 "running"（JWebService.cpp:171 硬编码）
@@ -433,6 +437,23 @@ function clearWaitTimer() {
   if (waitTimer) {
     clearTimeout(waitTimer)
     waitTimer = null
+  }
+}
+
+function clearPalletTimer(markStopped = false) {
+  if (palletTimer) {
+    clearInterval(palletTimer)
+    palletTimer = null
+  }
+  if (markStopped && state.palletDetect && state.palletDetect.active) {
+    state.palletDetectSeq += 1
+    state.palletDetect = {
+      ...state.palletDetect,
+      version: state.palletDetectSeq,
+      updated_ms: Date.now(),
+      active: false,
+      stage: 'Stopped'
+    }
   }
 }
 
@@ -535,6 +556,7 @@ function routeBegin(name, cmd) {
   clearMoveTimer()
   clearHeadTimer()
   clearWaitTimer()
+  clearPalletTimer(true)
   stopDriveMotion()
   currentRoutes = { routes: name, key: 'a', id: '', status: 'running' }
   state.mode = MODE_NAMES[cmd] || 'Idle'
@@ -948,6 +970,125 @@ function startWaitSim(name, node) {
   }
 }
 
+function startGetPalletSim(name, node) {
+  const fail = !!node.mock_fail
+  routeBegin(name, 'get_pallet')
+  state.substatus = 'PalletObserve'
+  console.log(`【mock车】get_pallet 模拟开始 name=${name} payload=${JSON.stringify(node)}`)
+
+  const [rx, ry, rth] = state.pose
+  const rad = (rth * Math.PI) / 180
+  const cos = Math.cos(rad)
+  const sin = Math.sin(rad)
+  const trueLocalX = -1950
+  const trueLocalY = 38
+  const trueLocalTh = 2.2
+  const toGlobal = (lx, ly, lth) => ({
+    x: Number((rx + lx * cos - ly * sin).toFixed(1)),
+    y: Number((ry + lx * sin + ly * cos).toFixed(1)),
+    th: Number((rth + lth).toFixed(2))
+  })
+  const palletWidth = 1000
+  const palletLength = Number(node.pallet_length) > 0 ? Number(node.pallet_length) : 0
+  const needFrames = 5
+  const rawSamples = []
+
+  const truePose = toGlobal(trueLocalX, trueLocalY, trueLocalTh)
+  const pRad = (truePose.th * Math.PI) / 180
+  const pCos = Math.cos(pRad)
+  const pSin = Math.sin(pRad)
+  const refLine = [
+    { x: Number((truePose.x + 2600 * pCos).toFixed(1)), y: Number((truePose.y + 2600 * pSin).toFixed(1)) },
+    { x: Number((truePose.x + 1150 * pCos).toFixed(1)), y: Number((truePose.y + 1150 * pSin).toFixed(1)) }
+  ]
+
+  state.palletDetectSeq += 1
+  state.palletDetect = {
+    version: state.palletDetectSeq,
+    updated_ms: Date.now(),
+    active: true,
+    source: 'get_pallet',
+    stage: 'PalletObserve',
+    frame: 'map',
+    source_frame: 'odom',
+    filtered: false,
+    sample_count: 0,
+    need_frames: needFrames,
+    pallet_width: palletWidth,
+    pallet_length: palletLength,
+    raw_samples: []
+  }
+
+  let tick = 0
+  const totalTicks = 10
+  const tickMs = Math.max(120, Math.round(FALLBACK_TASK_MS / totalTicks))
+  clearPalletTimer(false)
+  palletTimer = setInterval(() => {
+    tick += 1
+    const jitterX = (Math.sin(tick * 2.1) * 18)
+    const jitterY = (Math.cos(tick * 1.7) * 14)
+    const jitterTh = (Math.sin(tick * 1.3) * 0.9)
+    const loc = {
+      x: Number((trueLocalX + jitterX).toFixed(1)),
+      y: Number((trueLocalY + jitterY).toFixed(1)),
+      th: Number((trueLocalTh + jitterTh).toFixed(2))
+    }
+    const gRaw = toGlobal(loc.x, loc.y, loc.th)
+    rawSamples.push(gRaw)
+    if (rawSamples.length > 24) rawSamples.shift()
+
+    state.palletDetectSeq += 1
+    if (tick < needFrames) {
+      state.palletDetect = {
+        ...state.palletDetect,
+        version: state.palletDetectSeq,
+        updated_ms: Date.now(),
+        stage: 'PalletObserve',
+        sample_count: rawSamples.length,
+        raw_pose: gRaw,
+        raw_local: loc,
+        raw_samples: [...rawSamples]
+      }
+    } else if (tick < totalTicks) {
+      const stage = tick < 8 ? 'GotoForward' : 'PalletReach'
+      state.substatus = stage
+      state.palletDetect = {
+        ...state.palletDetect,
+        version: state.palletDetectSeq,
+        updated_ms: Date.now(),
+        stage,
+        filtered: true,
+        sample_count: rawSamples.length,
+        pose: truePose,
+        raw_pose: gRaw,
+        raw_local: loc,
+        raw_samples: [...rawSamples],
+        ref_line: refLine
+      }
+    } else {
+      clearPalletTimer(false)
+      if (fail && node.mock_error_code) {
+        setMockTaskError(node.mock_error_code, node.mock_error_detail || '')
+      }
+      state.palletDetect = {
+        ...state.palletDetect,
+        version: state.palletDetectSeq,
+        updated_ms: Date.now(),
+        active: false,
+        stage: fail ? 'Failed' : 'Succeed',
+        filtered: !fail || state.palletDetect.filtered,
+        pose: state.palletDetect.pose || truePose,
+        raw_pose: gRaw,
+        raw_local: loc,
+        raw_samples: [...rawSamples],
+        ref_line: refLine
+      }
+      routeEnd(fail ? 'FAIL' : 'SUCCESS')
+      console.log(`【mock车】get_pallet 模拟结束 fail=${fail}`)
+    }
+  }, tickMs)
+}
+
 /** head/follow_back/get_pallet/charge/auto_drive/wait 节点模拟。mock_fail:true → 无物理效果直接结束。 */
 function startTaskSim(name, node) {
   const cmd = node.cmd
@@ -969,6 +1110,10 @@ function startTaskSim(name, node) {
   }
   if (cmd === 'head') {
     startHeadSim(name, node)
+    return
+  }
+  if (cmd === 'get_pallet') {
+    startGetPalletSim(name, node)
     return
   }
   routeBegin(name, cmd)
@@ -1308,6 +1453,9 @@ function highPayload() {
     payload.steer_angle = Number(state.steer_angle.toFixed(2))
     payload.wheel_speed = Number(state.wheel_speed.toFixed(1))
   }
+  if (!state.omitPalletDetect && state.palletDetect) {
+    payload.pallet_detect = state.palletDetect
+  }
   return payload
 }
 
@@ -1322,6 +1470,9 @@ function statePayload() {
   if (!state.omitSteer) {
     payload.steer_angle = Number(state.steer_angle.toFixed(2))
     payload.wheel_speed = Number(state.wheel_speed.toFixed(1))
+  }
+  if (!state.omitPalletDetect && state.palletDetect) {
+    payload.pallet_detect = state.palletDetect
   }
   return payload
 }
@@ -1359,6 +1510,7 @@ function handleControl(action, payload) {
       clearMoveTimer()
       clearHeadTimer()
       clearWaitTimer()
+      clearPalletTimer(true)
       stopDriveMotion()
       routeEnd('INTERRUPT')
       state.vel = [0, 0, 0]
@@ -1928,6 +2080,33 @@ const server = http.createServer((req, res) => {
       if (p.steer_angle !== undefined) state.steer_angle = Number(p.steer_angle) || 0
       if (p.wheel_speed !== undefined) state.wheel_speed = Number(p.wheel_speed) || 0
       if (p.omitSteer !== undefined) state.omitSteer = !!p.omitSteer
+      if (p.omitPalletDetect !== undefined) state.omitPalletDetect = !!p.omitPalletDetect
+      if (p.pallet_detect !== undefined) {
+        if (p.pallet_detect === null) {
+          state.palletDetect = null
+        } else if (typeof p.pallet_detect === 'object') {
+          state.palletDetectSeq += 1
+          state.palletDetect = {
+            version: Number(p.pallet_detect.version) || state.palletDetectSeq,
+            updated_ms: Number(p.pallet_detect.updated_ms) || Date.now(),
+            active: Boolean(p.pallet_detect.active),
+            source: String(p.pallet_detect.source || 'get_pallet'),
+            stage: String(p.pallet_detect.stage || 'PalletObserve'),
+            frame: String(p.pallet_detect.frame || 'map'),
+            source_frame: String(p.pallet_detect.source_frame || 'odom'),
+            filtered: Boolean(p.pallet_detect.filtered),
+            sample_count: Number(p.pallet_detect.sample_count) || 0,
+            need_frames: Number(p.pallet_detect.need_frames) || 10,
+            pallet_width: Number(p.pallet_detect.pallet_width) || 1000,
+            pallet_length: Number(p.pallet_detect.pallet_length) || 0,
+            ...(p.pallet_detect.pose ? { pose: p.pallet_detect.pose } : {}),
+            ...(p.pallet_detect.raw_pose ? { raw_pose: p.pallet_detect.raw_pose } : {}),
+            ...(p.pallet_detect.raw_local ? { raw_local: p.pallet_detect.raw_local } : {}),
+            ...(Array.isArray(p.pallet_detect.raw_samples) ? { raw_samples: p.pallet_detect.raw_samples } : {}),
+            ...(Array.isArray(p.pallet_detect.ref_line) ? { ref_line: p.pallet_detect.ref_line } : {})
+          }
+        }
+      }
       if (p.alarm !== undefined) {
         state.alarm = String(p.alarm)
         if (state.alarm === 'normal' && p.truck_state === undefined) {
@@ -2008,6 +2187,7 @@ const server = http.createServer((req, res) => {
         true_pose: state.true_pose ? [...state.true_pose] : null,
         steer_angle: state.omitSteer ? undefined : Number(state.steer_angle.toFixed(2)),
         wheel_speed: state.omitSteer ? undefined : Number(state.wheel_speed.toFixed(1)),
+        pallet_detect: state.omitPalletDetect ? undefined : state.palletDetect,
         alarm: alarmOf(),
         truck_state: state.truck_state,
         charing: state.charing,

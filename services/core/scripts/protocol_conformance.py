@@ -683,6 +683,167 @@ async def main() -> int:
                 json={"auto_mode": True, "omitAutoMode": False, "input": []},
             )
 
+        # ---- (n) pallet_detect HTTP+WS 透传、get_pallet 多阶段保留、老车端缺省与第一视角相机门控/推帧 ----
+        try:
+            await c.post(
+                f"{MOCK}/api/debug/state",
+                json={"pallet_detect": None, "omitPalletDetect": False},
+            )
+            # 1) 注入 pallet_detect 并验证 HTTP /api/state + WS /ws/high 透传
+            sample_pd = {
+                "version": 99,
+                "active": True,
+                "source": "get_pallet",
+                "stage": "GotoForward",
+                "frame": "map",
+                "source_frame": "odom",
+                "filtered": True,
+                "sample_count": 10,
+                "need_frames": 10,
+                "pallet_width": 1000.0,
+                "pallet_length": 0.0,
+                "pose": {"x": -10000.5, "y": -624.0, "th": 90.5},
+                "raw_pose": {"x": -9998.0, "y": -620.0, "th": 90.8},
+                "raw_local": {"x": -1850.0, "y": 25.0, "th": 0.5},
+                "raw_samples": [{"x": -9998.0, "y": -620.0, "th": 90.8}],
+                "ref_line": [{"x": -10000.5, "y": 2876.0}, {"x": -10000.5, "y": 726.0}],
+            }
+            await c.post(f"{MOCK}/api/debug/state", json={"pallet_detect": sample_pd})
+            st_pd = (await c.get(f"{BASE}/api/state", headers=h)).json()
+            pd_http = st_pd.get("pallet_detect") or {}
+            http_pd_ok = (
+                pd_http.get("stage") == "GotoForward"
+                and pd_http.get("filtered") is True
+                and isinstance(pd_http.get("pose"), dict)
+                and abs(float(pd_http["pose"]["x"]) - (-10000.5)) < 0.2
+                and len(pd_http.get("ref_line") or []) == 2
+            )
+
+            ws_pd_ok = False
+            async with websockets.connect("ws://127.0.0.1:19000/ws/high?laser=0") as ws:
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    frame = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+                    pd_w = frame.get("pallet_detect")
+                    if isinstance(pd_w, dict) and pd_w.get("stage") == "GotoForward" and pd_w.get("filtered") is True:
+                        ws_pd_ok = True
+                        break
+
+            # 2) 无现场锁远程端 -> 403 no_site；非布尔 enable="false" -> 400 invalid_params
+            await c.post(f"{BASE}/api/site/end", headers=h, json={"force": True})
+            r_cam_nosite = await c.post(f"{BASE}/api/console/pallet-camera/enable", headers=h, json={"enable": True})
+            cam_nosite_ok = r_cam_nosite.status_code == 403 and r_cam_nosite.json().get("error") == "no_site"
+
+            # 获取现场锁后校验：非布尔参数 400 + 任务运行中 409 + ModeAutoGetPallet 兜底 409
+            site_info = (await c.get(f"{BASE}/api/site", headers=h)).json()
+            await c.post(f"{BASE}/api/site/unlock", headers=h, json={"code": site_info["code"], "force": True})
+            r_cam_bad = await c.post(f"{BASE}/api/console/pallet-camera/enable", headers=h, json={"enable": "false"})
+            cam_bad_ok = r_cam_bad.status_code == 400 and r_cam_bad.json().get("error") == "invalid_params"
+
+            r_cam_busy = await c.post(f"{BASE}/api/console/pallet-camera/enable", headers=h, json={"enable": False})
+            cam_busy_ok = (
+                r_cam_busy.status_code == 409 and r_cam_busy.json().get("error") == "pallet_task_active"
+            )
+
+            await c.post(
+                f"{MOCK}/api/debug/state",
+                json={"pallet_detect": None, "mode": "ModeAutoGetPallet"},
+            )
+            r_mode_busy = await c.post(f"{BASE}/api/console/pallet-camera/enable", headers=h, json={"enable": True})
+            cam_mode_busy_ok = (
+                r_mode_busy.status_code == 409 and r_mode_busy.json().get("error") == "pallet_task_active"
+            )
+            await c.post(f"{MOCK}/api/debug/state", json={"mode": "Idle"})
+
+            # WS 无效 token 必须以 4401 关闭
+            ws_unauth_ok = False
+            try:
+                async with websockets.connect("ws://127.0.0.1:19000/ws/console/pallet-camera?mode=rgb") as wsu:
+                    await wsu.send(json.dumps({"type": "auth", "pairToken": "invalid-token"}))
+                    await asyncio.wait_for(wsu.recv(), timeout=3.0)
+            except websockets.exceptions.ConnectionClosed as exc:
+                ws_unauth_ok = exc.code == 4401
+
+            # 3) 空闲态：允许开启预览并经 /ws/console/pallet-camera 收到合法二进制帧 + 切换 depth 模式
+            await c.post(
+                f"{MOCK}/api/debug/state",
+                json={"pallet_detect": {**sample_pd, "active": False, "stage": "Succeed"}},
+            )
+            r_cam_on = await c.post(f"{BASE}/api/console/pallet-camera/enable", headers=h, json={"enable": True})
+            cam_on_ok = r_cam_on.status_code == 200 and r_cam_on.json().get("succeed") is True
+
+            ws_cam_ok = False
+            async with websockets.connect("ws://127.0.0.1:19000/ws/console/pallet-camera?mode=rgb") as wsc:
+                await wsc.send(json.dumps({"type": "auth", "pairToken": token, "mode": "rgb"}))
+                got_rgb = False
+                got_depth = False
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and not (got_rgb and got_depth):
+                    msg_c = await asyncio.wait_for(wsc.recv(), timeout=3.0)
+                    if isinstance(msg_c, bytes) and len(msg_c) > 8:
+                        hlen = int.from_bytes(msg_c[:4], "big")
+                        meta = json.loads(msg_c[4 : 4 + hlen].decode("utf-8"))
+                        img_body = msg_c[4 + hlen :]
+                        if len(img_body) > 64:
+                            if meta.get("mode") == "rgb" and not got_rgb:
+                                got_rgb = True
+                                await wsc.send(json.dumps({"type": "mode", "mode": "depth"}))
+                            elif meta.get("mode") == "depth":
+                                got_depth = True
+                ws_cam_ok = got_rgb and got_depth
+
+            await c.post(f"{BASE}/api/console/pallet-camera/enable", headers=h, json={"enable": False})
+
+            # 4) 调度真实 get_pallet 路线：验证多阶段上报并在 Succeed 后保留最近观测
+            await c.post(f"{MOCK}/api/debug/state", json={"pallet_detect": None})
+            r_sched = await c.post(
+                f"{BASE}/api/control/scheduler",
+                headers=h,
+                json={"name": "voice_get_pallet_proto", "content": {"a": {"cmd": "get_pallet", "pallet_length": 0.0}}},
+            )
+            saw_active = False
+            saw_retained = False
+            if r_sched.status_code == 200:
+                deadline = time.monotonic() + 6.0
+                while time.monotonic() < deadline:
+                    st_gp = (await c.get(f"{BASE}/api/state", headers=h)).json()
+                    pd_gp = st_gp.get("pallet_detect")
+                    if isinstance(pd_gp, dict):
+                        if pd_gp.get("active") is True:
+                            saw_active = True
+                        elif saw_active and pd_gp.get("active") is False and pd_gp.get("stage") == "Succeed" and pd_gp.get("pose"):
+                            saw_retained = True
+                            break
+                    await asyncio.sleep(0.2)
+
+            # 5) 老车端缺省 pallet_detect 时不报错且缺省该键
+            await c.post(f"{MOCK}/api/debug/state", json={"omitPalletDetect": True})
+            st_leg_pd = (await c.get(f"{BASE}/api/state", headers=h)).json()
+            legacy_pd_ok = "pallet_detect" not in st_leg_pd
+
+            check(
+                "n. pallet_detect HTTP+WS 透传、多阶段保留、老车端缺省与第一视角门控/鉴权/推帧",
+                http_pd_ok
+                and ws_pd_ok
+                and cam_nosite_ok
+                and cam_bad_ok
+                and cam_busy_ok
+                and cam_mode_busy_ok
+                and ws_unauth_ok
+                and cam_on_ok
+                and ws_cam_ok
+                and saw_active
+                and saw_retained
+                and legacy_pd_ok,
+                f"http={http_pd_ok} ws={ws_pd_ok} nosite403={cam_nosite_ok} bad400={cam_bad_ok} busy409={cam_busy_ok}/{cam_mode_busy_ok} ws4401={ws_unauth_ok} cam_on={cam_on_ok} ws_cam={ws_cam_ok} sched={saw_active}/{saw_retained} legacy={legacy_pd_ok}",
+            )
+        finally:
+            await c.post(
+                f"{MOCK}/api/debug/state",
+                json={"pallet_detect": None, "omitPalletDetect": False},
+            )
+            await c.post(f"{BASE}/api/site/end", headers=h, json={"force": True})
+
     fails = [n for n, ok in RESULTS if not ok]
     print(f"[PROTO] ===== 汇总: {len(RESULTS) - len(fails)}/{len(RESULTS)} PASS"
           + (f"，失败: {fails}" if fails else "，全部通过 ====="), flush=True)

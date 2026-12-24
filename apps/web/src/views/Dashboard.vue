@@ -253,6 +253,19 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   left: 452px;
   bottom: var(--hud-legend-bottom, 224px);
 }
+.dash-map :deep(.fpv-panel) {
+  right: 16px;
+  bottom: 212px;
+}
+.dash-map.hud-on :deep(.fpv-panel) {
+  right: 492px;
+  bottom: var(--hud-legend-bottom, 224px);
+  width: min(360px, max(240px, calc(100% - 960px)));
+  max-height: calc(100% - 310px);
+}
+.dash-map.hud-on :deep(.fpv-panel.expanded) {
+  width: min(560px, max(280px, calc(100% - 960px)));
+}
 .hud-left,
 .hud-right {
   position: absolute;
@@ -296,6 +309,14 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   .hud-right { width: 400px; }
   .dash-map.hud-on :deep(.canvas-top-stack) { left: 392px; right: 432px; }
   .dash-map.hud-on :deep(.canvas-legend) { left: 392px; }
+  .dash-map.hud-on :deep(.fpv-panel) {
+    right: 432px;
+    width: min(300px, max(220px, calc(100% - 840px)));
+    max-height: calc(100% - 310px);
+  }
+  .dash-map.hud-on :deep(.fpv-panel.expanded) {
+    width: min(440px, max(240px, calc(100% - 840px)));
+  }
   .hud-caption { left: 392px; right: 432px; }
   .hud-bottom { grid-template-columns: 1fr 600px; }
 }
@@ -319,6 +340,10 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   left: 12px;
   bottom: var(--tablet-legend-bottom, 174px);
   transition: bottom 0.2s ease, left 0.2s ease;
+}
+.dashboard-tablet :deep(.fpv-panel) {
+  right: 12px;
+  bottom: var(--tablet-legend-bottom, 174px);
 }
 .dashboard-tablet.drawer-open :deep(.canvas-legend) {
   left: calc(min(380px, 48vw) + 20px);

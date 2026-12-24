@@ -41,6 +41,23 @@
         <el-tag v-if="store.routePlan.status !== 'idle'" size="small" type="warning">
           规划 {{ routeStatusText }}
         </el-tag>
+        <el-button
+          v-if="showFpvToggle"
+          size="small"
+          data-testid="btn-pallet-fpv"
+          :type="fpvOpen ? 'primary' : 'default'"
+          title="打开/关闭栈板识别相机第一视角"
+          @click="fpvOpen = !fpvOpen"
+        >{{ fpvOpen ? '关闭第一视角' : '第一视角' }}</el-button>
+        <el-button
+          v-if="visiblePallet"
+          size="small"
+          type="warning"
+          plain
+          data-testid="btn-clear-pallet"
+          title="清除当前地图上的栈板标注（下次识别自动重新显示）"
+          @click="clearPalletOverlay"
+        >清除栈板</el-button>
         <el-button size="small" @click="recenter">回中</el-button>
         <el-button size="small" @click="zoom(1.2)">放大</el-button>
         <el-button size="small" @click="zoom(1 / 1.2)">缩小</el-button>
@@ -115,8 +132,49 @@
           <el-button size="small" :disabled="autoLocBusy" @click="cancelAutoPreview">取消</el-button>
         </div>
       </div>
+      <!-- 栈板识别诊断读数条（区分观测偏差 vs 控制跟踪偏差） -->
+      <div
+        v-if="visiblePallet && !autoPreview"
+        data-testid="pallet-diag-bar"
+        class="pallet-diag-bar"
+        :class="{ active: visiblePallet.active, failed: visiblePallet.stage === 'Failed' }"
+      >
+        <div class="pd-row">
+          <strong class="pd-title">栈板观测 · {{ palletStageText }}</strong>
+          <span class="pd-chip">{{ visiblePallet.filtered ? 'KF融合' : `攒帧 ${visiblePallet.sampleCount}/${visiblePallet.needFrames}` }}</span>
+          <span class="pd-chip muted">{{ visiblePallet.sourceFrame }}→{{ visiblePallet.frame }}</span>
+          <span class="pd-chip muted">
+            {{ Math.round(visiblePallet.palletWidth) }}×{{ visiblePallet.palletLength > 0 ? Math.round(visiblePallet.palletLength) : '1200(默认)' }}mm
+          </span>
+        </div>
+        <div class="pd-metrics">
+          <span v-if="palletDisplayPose">
+            前沿中心 ({{ Math.round(palletDisplayPose.x) }}, {{ Math.round(palletDisplayPose.y) }}, {{ palletDisplayPose.th.toFixed(1) }}°)
+          </span>
+          <span v-else>等待有效栈板观测…</span>
+          <span v-if="palletAlignment" data-testid="pallet-alignment-readout">
+            · 横偏 <strong :class="Math.abs(palletAlignment.lateralMm) > 80 ? 'warn' : 'ok'">{{ signedVal(palletAlignment.lateralMm, 0) }}mm</strong>
+            · 航偏 <strong :class="Math.abs(palletAlignment.headingDeg) > 7 ? 'warn' : 'ok'">{{ signedVal(palletAlignment.headingDeg, 1) }}°</strong>
+          </span>
+          <span v-if="visiblePallet.rawLocal">
+            · 局部 ({{ Math.round(visiblePallet.rawLocal.x) }}, {{ Math.round(visiblePallet.rawLocal.y) }}, {{ visiblePallet.rawLocal.th.toFixed(1) }}°)
+          </span>
+        </div>
+      </div>
     </div>
-    <div class="canvas-legend" v-if="store.laserNames.length || hasChargePoints">
+    <div class="canvas-legend" v-if="store.laserNames.length || hasChargePoints || visiblePallet">
+      <div v-if="visiblePallet" class="legend-item">
+        <span class="legend-swatch pallet-swatch"></span>
+        <span>融合栈板</span>
+      </div>
+      <div v-if="visiblePallet && (visiblePallet.rawSamples.length || visiblePallet.rawPose)" class="legend-item">
+        <span class="legend-swatch pallet-raw-swatch"></span>
+        <span>原始观测</span>
+      </div>
+      <div v-if="visiblePallet && visiblePallet.refLine" class="legend-item">
+        <span class="legend-swatch pallet-ref-swatch"></span>
+        <span>进叉参考线</span>
+      </div>
       <div v-if="hasChargePoints" class="legend-item">
         <span class="legend-swatch charge-swatch"></span>
         <span>充电点</span>
@@ -126,6 +184,7 @@
         <span>{{ name || `组${i + 1}` }}</span>
       </div>
     </div>
+    <PalletFpvPanel v-if="fpvOpen && showFpvToggle" @close="fpvOpen = false" />
     <div
       v-if="ctxMenu.visible"
       class="ctx-menu"
@@ -151,6 +210,12 @@ import {
   type AutoLocalizeCandidate
 } from '@/hmi/api/hmi'
 import { evaluateLocalizationStatus } from '@/utils/localization'
+import {
+  buildPalletGeometry,
+  computePalletAlignment,
+  formatPalletStage
+} from '@/utils/pallet'
+import PalletFpvPanel from '@/components/PalletFpvPanel.vue'
 
 export interface ReplayPoint extends Point {
   timeMs?: number
@@ -166,6 +231,7 @@ const props = withDefaults(
     showAvoidBox?: boolean
     enableRelocate?: boolean
     enableRouteNav?: boolean
+    enableFpv?: boolean
     trajectory?: ReplayPoint[]
     eventPoints?: ReplayPoint[]
   }>(),
@@ -174,6 +240,7 @@ const props = withDefaults(
     showAvoidBox: false,
     enableRelocate: false,
     enableRouteNav: false,
+    enableFpv: true,
     trajectory: () => [],
     eventPoints: () => []
   }
@@ -183,6 +250,29 @@ const emit = defineEmits<{ (e: 'select-replay-point', point: ReplayPoint): void 
 const store = useRobotStore()
 const session = useSessionStore()
 const consoleStore = useConsoleStore()
+const fpvOpen = ref(false)
+const showFpvToggle = computed(() => props.enableFpv && !consoleStore.isKiosk)
+const visiblePallet = computed(() => store.visiblePalletDetect)
+const palletStageText = computed(() =>
+  visiblePallet.value ? formatPalletStage(visiblePallet.value.stage, visiblePallet.value.active) : ''
+)
+const palletDisplayPose = computed(
+  () => visiblePallet.value?.pose || visiblePallet.value?.rawPose || null
+)
+const palletAlignment = computed(() => {
+  if (!palletDisplayPose.value || !store.connected) return null
+  return computePalletAlignment(store.pose, palletDisplayPose.value)
+})
+
+function signedVal(v: number, digits: number): string {
+  const s = v.toFixed(digits)
+  return v > 0 ? `+${s}` : s
+}
+
+function clearPalletOverlay() {
+  store.dismissPalletOverlay()
+  scheduleRender(true)
+}
 let autoLocSeq = 0
 let canvasUnmounted = false
 
@@ -1664,6 +1754,184 @@ function drawAutoPreview(c: HTMLCanvasElement, cw: Point, sc: number) {
   ctx.restore()
 }
 
+function drawPalletOverlay() {
+  const pd = visiblePallet.value
+  if (!ctx || !pd) return
+
+  // 1. 原始单帧观测散点（青色实心圆点，直观判断相机输出抖动/离群）
+  if (pd.rawSamples.length > 0) {
+    ctx.save()
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.72)'
+    ctx.strokeStyle = 'rgba(14, 165, 233, 0.95)'
+    ctx.lineWidth = 1
+    for (const s of pd.rawSamples) {
+      const sp = worldToScreen(s)
+      ctx.beginPath()
+      ctx.arc(sp.x, sp.y, 3.2, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
+    }
+    ctx.restore()
+  }
+
+  // 2. 最新原始单帧栈板虚影（若尚未 KF 融合，或与融合位姿对比）
+  if (pd.rawPose) {
+    const rawGeo = buildPalletGeometry(pd.rawPose, pd.palletWidth, pd.palletLength, 1400)
+    const corners = rawGeo.corners.map((p) => worldToScreen(p))
+    const fc = worldToScreen(rawGeo.frontCenter)
+    const tip = worldToScreen(rawGeo.normalTip)
+    ctx.save()
+    ctx.setLineDash([4, 4])
+    ctx.strokeStyle = pd.pose ? 'rgba(56, 189, 248, 0.65)' : 'rgba(56, 189, 248, 0.95)'
+    ctx.fillStyle = pd.pose ? 'rgba(56, 189, 248, 0.08)' : 'rgba(56, 189, 248, 0.18)'
+    ctx.lineWidth = 1.5
+    ctx.beginPath()
+    corners.forEach((p, idx) => (idx === 0 ? ctx!.moveTo(p.x, p.y) : ctx!.lineTo(p.x, p.y)))
+    ctx.closePath()
+    ctx.fill()
+    ctx.stroke()
+    ctx.setLineDash([])
+    // 最新原始帧前沿中心与法向短线
+    ctx.strokeStyle = '#38bdf8'
+    ctx.beginPath()
+    ctx.moveTo(fc.x, fc.y)
+    ctx.lineTo(tip.x, tip.y)
+    ctx.stroke()
+    ctx.fillStyle = '#38bdf8'
+    ctx.beginPath()
+    ctx.arc(fc.x, fc.y, 3.5, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.restore()
+  }
+
+  // 3. 控制器实际跟踪的参考线（p1 -> p2）
+  if (pd.refLine) {
+    const p1 = worldToScreen(pd.refLine[0])
+    const p2 = worldToScreen(pd.refLine[1])
+    ctx.save()
+    ctx.setLineDash([8, 5])
+    ctx.strokeStyle = '#facc15'
+    ctx.lineWidth = 2.4
+    ctx.beginPath()
+    ctx.moveTo(p1.x, p1.y)
+    ctx.lineTo(p2.x, p2.y)
+    ctx.stroke()
+    ctx.setLineDash([])
+    // 起止点标记
+    ctx.fillStyle = '#facc15'
+    ctx.beginPath()
+    ctx.arc(p1.x, p1.y, 3.5, 0, Math.PI * 2)
+    ctx.arc(p2.x, p2.y, 4.5, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.restore()
+  }
+
+  // 4. 融合后的栈板本体（以前沿面中心为基准：进叉前沿高亮 + 双插孔 + 外法线箭头 + 对中延长线）
+  if (pd.pose) {
+    const geo = buildPalletGeometry(pd.pose, pd.palletWidth, pd.palletLength, 2600)
+    const corners = geo.corners.map((p) => worldToScreen(p))
+    const frontA = worldToScreen(geo.frontEdge[0])
+    const frontB = worldToScreen(geo.frontEdge[1])
+    const fc = worldToScreen(geo.frontCenter)
+    const tip = worldToScreen(geo.normalTip)
+    const axisEnd = worldToScreen(geo.axisEnd)
+
+    ctx.save()
+    // 栈板中轴延长线（方便与车体货叉中心线目视对中）
+    ctx.setLineDash([5, 5])
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)'
+    ctx.lineWidth = 1.6
+    ctx.beginPath()
+    ctx.moveTo(fc.x, fc.y)
+    ctx.lineTo(axisEnd.x, axisEnd.y)
+    ctx.stroke()
+    ctx.setLineDash([])
+
+    // 栈板矩形本体（未传 pallet_length 时用虚线边区分默认 1200mm 深度）
+    const isFailed = pd.stage === 'Failed'
+    ctx.fillStyle = isFailed
+      ? 'rgba(248, 113, 113, 0.22)'
+      : pd.active
+        ? 'rgba(245, 158, 11, 0.28)'
+        : 'rgba(245, 158, 11, 0.18)'
+    ctx.strokeStyle = isFailed ? '#f87171' : '#f59e0b'
+    ctx.lineWidth = 2
+    if (geo.isDefaultDepth) ctx.setLineDash([6, 4])
+    ctx.beginPath()
+    corners.forEach((p, idx) => (idx === 0 ? ctx!.moveTo(p.x, p.y) : ctx!.lineTo(p.x, p.y)))
+    ctx.closePath()
+    ctx.fill()
+    ctx.stroke()
+    ctx.setLineDash([])
+
+    // 两个货叉插孔示意区
+    ctx.fillStyle = 'rgba(5, 8, 6, 0.62)'
+    ctx.strokeStyle = isFailed ? 'rgba(248, 113, 113, 0.7)' : 'rgba(251, 191, 36, 0.72)'
+    ctx.lineWidth = 1.2
+    for (const pocket of geo.pockets) {
+      const sp = pocket.map((p) => worldToScreen(p))
+      ctx.beginPath()
+      sp.forEach((p, idx) => (idx === 0 ? ctx!.moveTo(p.x, p.y) : ctx!.lineTo(p.x, p.y)))
+      ctx.closePath()
+      ctx.fill()
+      ctx.stroke()
+    }
+
+    // 进叉前沿面加粗高亮实线
+    ctx.strokeStyle = isFailed ? '#fca5a5' : '#fde047'
+    ctx.lineWidth = 3.2
+    ctx.beginPath()
+    ctx.moveTo(frontA.x, frontA.y)
+    ctx.lineTo(frontB.x, frontB.y)
+    ctx.stroke()
+
+    // 外法线朝向箭头
+    ctx.strokeStyle = '#fde047'
+    ctx.fillStyle = '#fde047'
+    ctx.lineWidth = 2.2
+    ctx.beginPath()
+    ctx.moveTo(fc.x, fc.y)
+    ctx.lineTo(tip.x, tip.y)
+    ctx.stroke()
+    const ang = Math.atan2(tip.y - fc.y, tip.x - fc.x)
+    const headLen = 9
+    ctx.beginPath()
+    ctx.moveTo(tip.x, tip.y)
+    ctx.lineTo(tip.x - headLen * Math.cos(ang - 0.45), tip.y - headLen * Math.sin(ang - 0.45))
+    ctx.lineTo(tip.x - headLen * Math.cos(ang + 0.45), tip.y - headLen * Math.sin(ang + 0.45))
+    ctx.closePath()
+    ctx.fill()
+
+    // 前沿面中心基准圆点
+    ctx.fillStyle = '#ffffff'
+    ctx.strokeStyle = isFailed ? '#ef4444' : '#f59e0b'
+    ctx.lineWidth = 2
+    ctx.beginPath()
+    ctx.arc(fc.x, fc.y, 4.5, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.stroke()
+
+    // 栈板标签胶囊
+    const label = geo.isDefaultDepth
+      ? `栈板 ${Math.round(geo.widthMm)}×${Math.round(geo.depthMm)}*(默认)`
+      : `栈板 ${Math.round(geo.widthMm)}×${Math.round(geo.depthMm)}`
+    ctx.font = '600 11px sans-serif'
+    const tw = ctx.measureText(label).width
+    const bx = fc.x - (tw + 10) / 2
+    const by = fc.y - 26
+    ctx.fillStyle = 'rgba(10, 12, 8, 0.88)'
+    ctx.strokeStyle = isFailed ? 'rgba(248, 113, 113, 0.8)' : 'rgba(251, 191, 36, 0.85)'
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    ctx.roundRect(bx, by, tw + 10, 18, 4)
+    ctx.fill()
+    ctx.stroke()
+    ctx.fillStyle = isFailed ? '#fecaca' : '#fef08a'
+    ctx.fillText(label, bx + 5, by + 13)
+    ctx.restore()
+  }
+}
+
 function paintFrame() {
   const c = cv.value
   if (!ctx || !c || c.width <= 0 || c.height <= 0) return
@@ -1676,6 +1944,7 @@ function paintFrame() {
   drawClearances()
   drawAvoidBox()
   drawLaser(c, cw, sc)
+  drawPalletOverlay()
   drawRobot()
   drawAutoPreview(c, cw, sc)
   drawGhost()
@@ -1740,7 +2009,15 @@ watch(
   }
 )
 watch(
-  () => [store.pathPoints, store.routePlan, store.clearances, store.paramsInfo, store.robotSize],
+  () => [
+    store.pathPoints,
+    store.routePlan,
+    store.palletDetect,
+    store.palletDismissedKey,
+    store.clearances,
+    store.paramsInfo,
+    store.robotSize
+  ],
   () => scheduleRender(false)
 )
 watch(
@@ -2007,6 +2284,81 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   background: #10b981;
   box-shadow: 0 0 0 1.5px #dcfce7;
+}
+.legend-swatch.pallet-swatch {
+  background: rgba(245, 158, 11, 0.85);
+  box-shadow: 0 0 0 1px #fde047;
+}
+.legend-swatch.pallet-raw-swatch {
+  border-radius: 50%;
+  background: #38bdf8;
+}
+.legend-swatch.pallet-ref-swatch {
+  height: 3px;
+  background: #facc15;
+}
+.pallet-diag-bar {
+  align-self: center;
+  width: min(560px, 100%);
+  padding: 6px 10px;
+  background: rgba(12, 15, 10, 0.9);
+  border: 1px solid rgba(245, 158, 11, 0.6);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-family: Consolas, 'SFMono-Regular', monospace;
+  pointer-events: auto;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pallet-diag-bar.active {
+  border-color: rgba(74, 222, 128, 0.7);
+}
+.pallet-diag-bar.failed {
+  border-color: rgba(248, 113, 113, 0.78);
+  background: rgba(28, 10, 12, 0.92);
+}
+.pd-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pd-title {
+  color: #fde047;
+  font-size: 12px;
+}
+.pallet-diag-bar.failed .pd-title {
+  color: #fca5a5;
+}
+.pd-chip {
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+  font-size: 10px;
+}
+.pd-chip.muted {
+  background: rgba(148, 163, 184, 0.14);
+  border-color: rgba(148, 163, 184, 0.35);
+  color: #cbd5e1;
+}
+.pd-metrics {
+  color: #cbd5e1;
+  line-height: 1.45;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.pd-metrics strong.ok {
+  color: #4ade80;
+}
+.pd-metrics strong.warn {
+  color: #fbbf24;
 }
 .ctx-menu {
   position: absolute;

@@ -442,6 +442,80 @@ async def ws_low(ws: WebSocket):
     await _pipe_jarvis(ws, "low")
 
 
+@router.websocket("/ws/console/pallet-camera")
+async def ws_pallet_camera(ws: WebSocket):
+    """栈板识别第一视角实时画面通道（按需懒启动 ROS 相机订阅 / 开发机 Mock 帧）。"""
+    await ws.accept()
+    try:
+        raw = await asyncio.wait_for(ws.receive_text(), 5)
+        msg = json.loads(raw)
+        rec = (
+            ws.app.state.sessions.resolve_token(str((msg or {}).get("pairToken") or ""))
+            if isinstance(msg, dict)
+            else None
+        )
+        if not rec:
+            await ws.close(code=4401)
+            return
+    except Exception:
+        await ws.close(code=4401)
+        return
+
+    svc = getattr(ws.app.state, "pallet_camera", None)
+    if svc is None:
+        await ws.close(code=1011)
+        return
+
+    init_mode = str(ws.query_params.get("mode") or (msg.get("mode") if isinstance(msg, dict) else "rgb") or "rgb")
+    sub = await svc.subscribe(init_mode)
+
+    async def writer():
+        while True:
+            item = await sub.queue.get()
+            if isinstance(item, bytes):
+                await ws.send_bytes(item)
+            elif isinstance(item, dict):
+                await ws.send_text(json.dumps(item, ensure_ascii=False, separators=(",", ":")))
+
+    async def reader():
+        while True:
+            ev = await ws.receive()
+            if ev.get("type") == "websocket.disconnect":
+                return
+            txt = ev.get("text")
+            if not txt:
+                continue
+            try:
+                data = json.loads(txt)
+            except Exception:
+                continue
+            if not isinstance(data, dict):
+                continue
+            if data.get("type") == "mode" and data.get("mode") in ("rgb", "depth"):
+                await svc.set_mode(str(data["mode"]))
+            elif data.get("type") == "ping":
+                await ws.send_text('{"type":"pong"}')
+
+    try:
+        tasks = [asyncio.ensure_future(writer()), asyncio.ensure_future(reader())]
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        for task in done:
+            if not task.cancelled():
+                task.exception()
+    except Exception:
+        pass
+    finally:
+        await svc.unsubscribe(sub)
+        try:
+            await ws.close()
+        except Exception:
+            pass
+
+
 @router.websocket("/ws/mapping/tasks/{task_id}/live")
 async def ws_mapping_live(ws: WebSocket, task_id: str):
     await ws.accept()

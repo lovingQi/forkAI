@@ -244,3 +244,13 @@ network:
 maps:
   jarvisMapDir: /usr/local/urobot/params/map
   backupKeep: 20
+# 调试屏栈板识别第一视角相机预览（按需懒启动，平时零开销）
+pallet_camera:
+  enabled: true
+  rgb_topic: /vzense_camera_node/rgb/image_raw
+  depth_topic: /vzense_camera_node/depth/image_raw
+  info_topic: /vzense_camera_node/rgb/camera_info
+  enable_service: /vzense_camera_node/enable
+  fps: 8
+  max_width: 640
+  jpeg_quality: 75

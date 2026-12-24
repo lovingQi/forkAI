@@ -14,8 +14,13 @@ import {
   type VehicleFaults
 } from '@/utils/faults'
 import { VALID_TRUCK_STATES, type TruckState } from '@/utils/truckState'
+import {
+  palletDetectEqual,
+  parsePalletDetect,
+  type PalletDetectSnapshot
+} from '@/utils/pallet'
 
-export type { DirectDriverSnapshot, DriverStatus, TruckState, VehicleFaults }
+export type { DirectDriverSnapshot, DriverStatus, PalletDetectSnapshot, TruckState, VehicleFaults }
 
 export interface Point {
   x: number
@@ -281,6 +286,8 @@ export const useRobotStore = defineStore('robot', {
     laserVersion: 0,
     pathPoints: [] as Point[],
     routePlan: { status: 'idle', version: 0, points: [] as Point[] },
+    palletDetect: null as PalletDetectSnapshot | null,
+    palletDismissedKey: '',
     clearances: [] as Point[],
     robotSize: { width: 0, length: 0, length_front: 0, length_rear: 0 } as RobotSize,
     map: markRaw({ name: '', data: null as any }),
@@ -335,6 +342,13 @@ export const useRobotStore = defineStore('robot', {
     },
     isManualMode(): boolean {
       return this.autoMode === false
+    },
+    visiblePalletDetect(state): PalletDetectSnapshot | null {
+      const pd = state.palletDetect
+      if (!pd) return null
+      const key = `${pd.version}:${pd.updatedMs}`
+      if (state.palletDismissedKey && key === state.palletDismissedKey) return null
+      return pd
     }
   },
 
@@ -421,6 +435,19 @@ export const useRobotStore = defineStore('robot', {
           const points = rawPts.map((p: any) => ({ x: Number(p.x) || 0, y: Number(p.y) || 0 }))
           this.routePlan = markRaw({ status, version, points })
         }
+      }
+      if (msg.pallet_detect !== undefined) {
+        const parsedPd = parsePalletDetect(msg.pallet_detect)
+        const prevVer = this.palletDetect?.version || 0
+        if (!parsedPd || (prevVer > 0 && parsedPd.version < prevVer)) {
+          this.palletDismissedKey = ''
+        }
+        if (!palletDetectEqual(this.palletDetect, parsedPd)) {
+          this.palletDetect = parsedPd ? markRaw(parsedPd) : null
+        }
+      } else if (msg.type === 'high' && this.palletDetect !== null) {
+        this.palletDetect = null
+        this.palletDismissedKey = ''
       }
       if (msg.clearances && Array.isArray(msg.clearances.points)) {
         const rawClr = msg.clearances.points
@@ -643,6 +670,14 @@ export const useRobotStore = defineStore('robot', {
       this.faults = emptyVehicleFaults()
       this.driverStatus = null
       this.faultsKnown = false
+      this.palletDetect = null
+      this.palletDismissedKey = ''
+    },
+
+    dismissPalletOverlay() {
+      if (this.palletDetect) {
+        this.palletDismissedKey = `${this.palletDetect.version}:${this.palletDetect.updatedMs}`
+      }
     },
 
     bumpMapList() {

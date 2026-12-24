@@ -160,3 +160,43 @@ async def console_restore(request: Request, client_id: str = Depends(auth)):
 @router.get("/api/console/params/log")
 async def console_param_log(request: Request, _client_id: str = Depends(auth)):
     return {"succeed": True, "log": request.app.state.params_svc.read_log()}
+
+
+@router.get("/api/console/pallet-camera/status")
+async def pallet_camera_status(request: Request, _client_id: str = Depends(auth)):
+    svc = getattr(request.app.state, "pallet_camera", None)
+    if svc is None:
+        return {"succeed": True, "enabled": False, "available": False}
+    return {"succeed": True, **(await svc.status())}
+
+
+@router.post("/api/console/pallet-camera/enable")
+async def pallet_camera_enable(request: Request, client_id: str = Depends(auth)):
+    sessions = request.app.state.sessions
+    if not (sessions.is_local(client_id) or sessions.has_site(client_id)):
+        return JSONResponse(
+            status_code=403,
+            content={"succeed": False, "error": "no_site", "message": "远程端手动开启/关闭相机预览需先获取现场锁"},
+        )
+    svc = getattr(request.app.state, "pallet_camera", None)
+    if svc is None:
+        return JSONResponse(status_code=503, content={"succeed": False, "error": "camera_unavailable"})
+    body = await read_body(request)
+    if not isinstance(body, dict) or not isinstance(body.get("enable"), bool):
+        return JSONResponse(status_code=400, content={"succeed": False, "error": "invalid_params"})
+    res = await svc.set_camera_enable(body["enable"])
+    if res.get("ok"):
+        return {
+            "succeed": True,
+            "enable": bool(res.get("enable")),
+            "message": str(res.get("message") or ""),
+            "status": res.get("statusInfo") or (await svc.status()),
+        }
+    return JSONResponse(
+        status_code=int(res.get("status") or 500),
+        content={
+            "succeed": False,
+            "error": res.get("error") or "camera_enable_failed",
+            "message": str(res.get("message") or "相机预览开关操作失败"),
+        },
+    )

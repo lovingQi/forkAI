@@ -19,6 +19,7 @@ from .api import routes_console, routes_flows, routes_history, routes_hmi, route
 from .api.deps import LocalOnlyError, UnpairedError
 from .config import load_config
 from .console.controller import ConsoleController
+from .console.pallet_camera import PalletCameraService
 from .console.params_service import ParamsService
 from .console.store import ConsoleStore
 from .events import EventBus
@@ -97,6 +98,7 @@ traverse_maps = TraverseMapDeployService(cfg)
 network = NetworkService(cfg, console_store.root)
 load_overrides(console_store.root / "utterance_overrides.json")
 console = ConsoleController(cfg, sessions, jarvis, watchdog, bus, flow_engine)
+pallet_camera = PalletCameraService(cfg, jarvis, flow_engine)
 params_svc = ParamsService(cfg, jarvis, console_store, sessions)
 tls_sidecar = TlsSidecar(cfg)
 
@@ -118,6 +120,7 @@ app.state.traverse_maps = traverse_maps
 app.state.network = network
 app.state.flow_history = flow_history
 app.state.console = console
+app.state.pallet_camera = pallet_camera
 app.state.direct_driver = direct_driver
 app.state.params_svc = params_svc
 app.state.tls = tls_sidecar
@@ -196,6 +199,7 @@ async def _shutdown():
         await client.aclose()
     await stop_prewarm(app)
     await console.shutdown()
+    await pallet_camera.stop()
     await state_observer.stop()
     await direct_driver.stop()
     await alarm_monitor.stop()
