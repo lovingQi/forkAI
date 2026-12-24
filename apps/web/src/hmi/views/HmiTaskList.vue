@@ -49,6 +49,8 @@
         <span>创建第一个任务</span>
       </button>
     </div>
+
+    <HmiPasswordModal :open="pwdModalOpen" @unlocked="onPwdResolved(true)" @cancel="onPwdResolved(false)" />
   </div>
 </template>
 
@@ -61,12 +63,22 @@ import { deleteFlow, listFlows, startFlow, type FlowSummary } from '@/api/flows'
 import { useHmiStore } from '@/hmi/stores/hmi'
 import { useRobotStore } from '@/stores/robot'
 import HmiIcon from '@/hmi/components/HmiIcon.vue'
+import HmiPasswordModal from '@/hmi/components/HmiPasswordModal.vue'
 
 const router = useRouter()
 const hmi = useHmiStore()
 const robot = useRobotStore()
 const box = { confirmButtonText: '确定', cancelButtonText: '取消' }
 const flows = ref<FlowSummary[]>([])
+const pwdModalOpen = ref(false)
+let pwdResolver: ((ok: boolean) => void) | null = null
+
+function onPwdResolved(ok: boolean) {
+  pwdModalOpen.value = false
+  const resolve = pwdResolver
+  pwdResolver = null
+  resolve?.(ok)
+}
 
 function isHmiSource(flow: FlowSummary) {
   return flow.meta?.source === 'hmi'
@@ -92,15 +104,10 @@ function timeText(ts?: number) {
 
 async function ensureUnlock() {
   if (hmi.canEdit) return true
-  try {
-    const { value } = await ElMessageBox.prompt('请输入车载屏密码', '需要解锁', box)
-    await hmi.verifyPassword(value || '')
-    return true
-  } catch (e: any) {
-    if (e === 'cancel' || e === 'close') return false
-    ElMessage.error('密码不正确')
-    return false
-  }
+  return await new Promise<boolean>((resolve) => {
+    pwdResolver = resolve
+    pwdModalOpen.value = true
+  })
 }
 
 async function run(flow: FlowSummary) {

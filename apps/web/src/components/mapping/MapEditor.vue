@@ -1464,13 +1464,13 @@
               <details class="conn-adv">
                 <summary>高级参数（代价 / 贝塞尔）</summary>
                 <div class="conn-adv-grid">
-                  <input :data-testid="`conn-cost-${index}`" v-model="conn.cost" placeholder="cost (mm)" />
-                  <input :data-testid="`conn-posture-${index}`" v-model="conn.posture" placeholder="posture" />
-                  <input :data-testid="`conn-type-${index}`" v-model="conn.type" placeholder="type (0直线/1曲线)" />
-                  <input :data-testid="`conn-x1-${index}`" v-model="conn.x1" placeholder="x1" />
-                  <input :data-testid="`conn-y1-${index}`" v-model="conn.y1" placeholder="y1" />
-                  <input :data-testid="`conn-x2-${index}`" v-model="conn.x2" placeholder="x2" />
-                  <input :data-testid="`conn-y2-${index}`" v-model="conn.y2" placeholder="y2" />
+                  <input :data-testid="`conn-cost-${index}`" v-model="conn.cost" data-hmi-kb="decimal" placeholder="cost (mm)" />
+                  <input :data-testid="`conn-posture-${index}`" v-model="conn.posture" data-hmi-kb="decimal" placeholder="posture" />
+                  <input :data-testid="`conn-type-${index}`" v-model="conn.type" data-hmi-kb="numeric" placeholder="type (0直线/1曲线)" />
+                  <input :data-testid="`conn-x1-${index}`" v-model="conn.x1" data-hmi-kb="decimal" placeholder="x1" />
+                  <input :data-testid="`conn-y1-${index}`" v-model="conn.y1" data-hmi-kb="decimal" placeholder="y1" />
+                  <input :data-testid="`conn-x2-${index}`" v-model="conn.x2" data-hmi-kb="decimal" placeholder="x2" />
+                  <input :data-testid="`conn-y2-${index}`" v-model="conn.y2" data-hmi-kb="decimal" placeholder="y2" />
                 </div>
               </details>
             </div>
@@ -1533,7 +1533,7 @@
         <p class="modal-sub">新地图将保存到车端地图目录，原地图不受影响。</p>
         <label class="field">
           <span>新地图名称（自动补齐 .json）</span>
-          <input data-testid="save-as-name" v-model="saveAsName" placeholder="例如 warehouse-v2.json" @input="saveAsError = ''" />
+          <input data-testid="save-as-name" data-hmi-kb="ascii" v-model="saveAsName" placeholder="例如 warehouse-v2.json" @input="saveAsError = ''" />
         </label>
         <label class="check-row">
           <input type="checkbox" v-model="saveAsActivate" />

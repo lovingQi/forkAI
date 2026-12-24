@@ -254,6 +254,7 @@ export interface AudioFinalMessage {
   succeed?: boolean
   intent?: { name: string }
   errorCode?: string
+  message?: string
   utterance?: string
   audioBase64?: string
   target?: string
@@ -268,7 +269,7 @@ export class AudioWs {
     private onClosed?: () => void
   ) {}
 
-  connect(pairToken: string, channel: 'ptt' | 'cabin'): Promise<void> {
+  connect(pairToken: string, channel: 'ptt' | 'cabin' | 'dictate'): Promise<void> {
     return new Promise((resolve, reject) => {
       let settled = false
       try {

@@ -753,7 +753,7 @@ async def _ws_send_json(ws: WebSocket, obj: dict) -> None:
 @router.websocket("/ws/audio")
 async def ws_audio(ws: WebSocket):
     await ws.accept()
-    # 第一条消息必须为 JSON：{"pairToken": "...", "channel": "ptt"|"cabin"}
+    # 第一条消息必须为 JSON：{"pairToken": "...", "channel": "ptt"|"cabin"|"dictate"}
     try:
         raw_hello = await asyncio.wait_for(ws.receive_text(), timeout=10)
         hello = json.loads(raw_hello)
@@ -768,7 +768,9 @@ async def ws_audio(ws: WebSocket):
         await ws.close(code=4401)
         return
     client_id = rec["clientId"]
-    channel = "ptt"
+    raw_channel = str(hello.get("channel") or "ptt").strip().lower()
+    is_dictate = raw_channel == "dictate"
+    channel = "dictate" if is_dictate else "ptt"
     cfg = ws.app.state.cfg
     bus = ws.app.state.bus
     pcm_buf = bytearray()
@@ -877,6 +879,18 @@ async def ws_audio(ws: WebSocket):
                     dur_ms=int((time.perf_counter() - t_asr) * 1000),
                     data={"metric": {"kind": "asr", "model": model, "where": "cloud", "ok": False}},
                 )
+                if is_dictate:
+                    await _ws_send_json(
+                        ws,
+                        {
+                            "type": "final",
+                            "text": "",
+                            "succeed": False,
+                            "errorCode": "asr_disabled",
+                            "message": "未配置云端语音识别，请使用离线拼音输入",
+                        },
+                    )
+                    continue
                 out = await speak_asr_fail()
                 await _ws_send_json(ws, {"type": "final", "text": "", **out})
                 continue
@@ -903,6 +917,18 @@ async def ws_audio(ws: WebSocket):
                     dur_ms=int((time.perf_counter() - t_asr) * 1000),
                     data={"metric": {"kind": "asr", "model": model, "where": "cloud", "ok": False}},
                 )
+                if is_dictate:
+                    await _ws_send_json(
+                        ws,
+                        {
+                            "type": "final",
+                            "text": "",
+                            "succeed": False,
+                            "errorCode": "asr_failed",
+                            "message": f"语音识别失败（{reason}），请改用离线拼音",
+                        },
+                    )
+                    continue
                 out = await speak_asr_fail()
                 await _ws_send_json(ws, {"type": "final", "text": "", **out})
                 continue
@@ -920,6 +946,12 @@ async def ws_audio(ws: WebSocket):
                     dur_ms=asr_ms,
                     data={"metric": {"kind": "asr", "model": model, "where": "cloud", "ok": True, "ms": asr_ms}},
                 )
+            if is_dictate:
+                if not heard:
+                    await skip_empty_asr("empty_transcription")
+                else:
+                    await _ws_send_json(ws, {"type": "final", "text": heard, "succeed": True})
+                continue
             await run_final(text, tid)
     except WebSocketDisconnect:
         pass

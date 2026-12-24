@@ -446,6 +446,7 @@
           <span>{{ publishDraft.dimension === '3d' ? '部署资产目录名（字母、数字、._-）' : '目标地图文件名（自动补齐 .json）' }}</span>
           <input
             data-testid="publish-target-name"
+            data-hmi-kb="ascii"
             v-model="publishTargetName"
             :placeholder="publishDraft.dimension === '3d' ? '例如 warehouse-3d-v1' : '例如 warehouse-new.json'"
             @input="publishError = ''"

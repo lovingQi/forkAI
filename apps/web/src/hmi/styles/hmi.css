@@ -496,3 +496,14 @@ html[data-hmi-kiosk='1'] .hmi-shell .drive-cluster .arc-fill,
 html[data-hmi-kiosk='1'] .hmi-shell .drive-cluster .wheel-group {
   transition: none !important;
 }
+
+/* 车载屏虚拟键盘弹出时，为 Teleport 到 body 的弹窗底部留出键盘高度避免遮挡 */
+html[data-hmi-theme] .el-overlay-message-box {
+  padding-bottom: var(--hmi-kb-height, 0px);
+  box-sizing: border-box;
+}
+
+html[data-hmi-kiosk='1'] .hmi-pwd-modal {
+  backdrop-filter: none !important;
+  background: rgba(9, 14, 24, 0.84) !important;
+}

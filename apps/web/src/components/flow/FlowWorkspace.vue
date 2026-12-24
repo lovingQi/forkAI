@@ -197,6 +197,13 @@
         />
       </div>
     </div>
+
+    <HmiPasswordModal
+      v-if="isHmi"
+      :open="pwdModalOpen"
+      @unlocked="onPwdResolved(true)"
+      @cancel="onPwdResolved(false)"
+    />
   </div>
 </template>
 
@@ -212,6 +219,7 @@ import '@vue-flow/controls/dist/style.css'
 import TaskNode from '@/components/flow/TaskNode.vue'
 import FlowEdge from '@/components/flow/FlowEdge.vue'
 import NodePanel from '@/components/flow/NodePanel.vue'
+import HmiPasswordModal from '@/hmi/components/HmiPasswordModal.vue'
 import {
   FLOW_TEMPLATES,
   NODE_TYPE_LABELS,
@@ -1228,20 +1236,22 @@ function buildFlowPayload(nameOverride?: string): FlowDef {
   return flow
 }
 
+const pwdModalOpen = ref(false)
+let pwdResolver: ((ok: boolean) => void) | null = null
+
+function onPwdResolved(ok: boolean) {
+  pwdModalOpen.value = false
+  const resolve = pwdResolver
+  pwdResolver = null
+  resolve?.(ok)
+}
+
 async function ensureHmiUnlock(): Promise<boolean> {
   if (!isHmi.value || hmi.canEdit) return true
-  try {
-    const { value } = await ElMessageBox.prompt('请输入车载屏密码', '需要解锁', {
-      confirmButtonText: '确定',
-      cancelButtonText: '取消'
-    })
-    await hmi.verifyPassword(value || '')
-    return true
-  } catch (e: any) {
-    if (e === 'cancel' || e === 'close') return false
-    ElMessage.error('密码不正确')
-    return false
-  }
+  return await new Promise<boolean>((resolve) => {
+    pwdResolver = resolve
+    pwdModalOpen.value = true
+  })
 }
 
 async function persistFlow(silent = false): Promise<boolean> {

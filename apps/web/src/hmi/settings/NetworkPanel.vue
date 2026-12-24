@@ -109,6 +109,7 @@
           <input
             id="net-wifi-ssid"
             v-model="ssid"
+            data-hmi-kb="ascii"
             class="net-input"
             placeholder="请选择上方热点或输入 WiFi 名称"
           />
@@ -201,19 +202,19 @@
       <div v-else class="form-grid">
         <div class="field">
           <label class="field-label" for="net-wifi-ip">IP 地址</label>
-          <input id="net-wifi-ip" v-model="ip" class="net-input hmi-mono" placeholder="例如 192.168.1.50" />
+          <input id="net-wifi-ip" v-model="ip" data-hmi-kb="ip" class="net-input hmi-mono" placeholder="例如 192.168.1.50" />
         </div>
         <div class="field">
           <label class="field-label" for="net-wifi-netmask">子网掩码</label>
-          <input id="net-wifi-netmask" v-model="netmask" class="net-input hmi-mono" placeholder="例如 255.255.255.0" />
+          <input id="net-wifi-netmask" v-model="netmask" data-hmi-kb="ip" class="net-input hmi-mono" placeholder="例如 255.255.255.0" />
         </div>
         <div class="field">
           <label class="field-label" for="net-wifi-gateway">默认网关</label>
-          <input id="net-wifi-gateway" v-model="gateway" class="net-input hmi-mono" placeholder="例如 192.168.1.1" />
+          <input id="net-wifi-gateway" v-model="gateway" data-hmi-kb="ip" class="net-input hmi-mono" placeholder="例如 192.168.1.1" />
         </div>
         <div class="field">
           <label class="field-label" for="net-wifi-dns">DNS 服务器</label>
-          <input id="net-wifi-dns" v-model="dns" class="net-input hmi-mono" placeholder="例如 114.114.114.114" />
+          <input id="net-wifi-dns" v-model="dns" data-hmi-kb="ip" class="net-input hmi-mono" placeholder="例如 114.114.114.114" />
         </div>
       </div>
 
@@ -272,7 +273,7 @@
 
       <div class="field">
         <label class="field-label" for="net-fiveg-robot-ip">5G 对外地址（robot_ip）</label>
-        <input id="net-fiveg-robot-ip" v-model="robotIp" class="net-input hmi-mono" placeholder="5G 对外地址" />
+        <input id="net-fiveg-robot-ip" v-model="robotIp" data-hmi-kb="ip" class="net-input hmi-mono" placeholder="5G 对外地址" />
       </div>
 
       <div class="action-row">
@@ -287,7 +288,7 @@
       <div class="ping-row">
         <div class="field">
           <label class="field-label" for="net-ping-host">目标 IP 地址</label>
-          <input id="net-ping-host" v-model="pingHost" class="net-input hmi-mono" placeholder="要 ping 的 IP" />
+          <input id="net-ping-host" v-model="pingHost" data-hmi-kb="ip" class="net-input hmi-mono" placeholder="要 ping 的 IP" />
         </div>
         <button type="button" class="hmi-btn primary ping-btn" :disabled="!pingIface" @click="ping">测试连通</button>
       </div>

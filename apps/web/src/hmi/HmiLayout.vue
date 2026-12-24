@@ -14,6 +14,7 @@
       <HmiEstopBanner />
       <HmiVoiceOverlay v-if="hmi.voiceOpen && !showOverlay" />
     </div>
+    <HmiVirtualKeyboard :suppressed="kbSuppressed" />
   </div>
 </template>
 
@@ -33,6 +34,7 @@ import HmiFaultDrawer from '@/hmi/components/HmiFaultDrawer.vue'
 import HmiEstopBanner from '@/hmi/components/HmiEstopBanner.vue'
 import HmiIdleScreen from '@/hmi/components/HmiIdleScreen.vue'
 import HmiVoiceOverlay from '@/hmi/components/HmiVoiceOverlay.vue'
+import HmiVirtualKeyboard from '@/hmi/components/HmiVirtualKeyboard.vue'
 import { useIdleTimer } from '@/hmi/composables/useIdleTimer'
 import { useTouchDragScroll } from '@/hmi/composables/useTouchDragScroll'
 import { useWakeVoice } from '@/hmi/composables/useWakeVoice'
@@ -63,6 +65,15 @@ const taskBusy = computed(() => flowBusy.value || missionBusy.value)
 // 充电展示可随时回首页：dismiss 后即使充电任务仍在跑也不再盖住首页
 const showOverlay = computed(
   () => (taskBusy.value && !robot.charging) || (robot.charging && !chargeDismissed.value)
+)
+const estopActive = computed(() => !!consoleStore.status?.estopLatched || robot.alarm === 'estop')
+const kbSuppressed = computed(
+  () =>
+    showOverlay.value ||
+    showIdle.value ||
+    hmi.voiceOpen ||
+    hmi.faultDrawerOpen ||
+    estopActive.value
 )
 
 watch(
