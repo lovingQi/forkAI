@@ -19,7 +19,32 @@
           当前车辆处于手动模式，无法响应远程点动与货叉指令，请将车身开关切回自动模式
         </div>
         <template v-if="session.iAmHolder">
-          <DrivePad :disabled="padOff" :trans="speed" @stop="onSoftStop" />
+          <div class="drive-mode-tabs" role="tablist" aria-label="手动操作模式">
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="driveMode === 'pad'"
+              class="mode-tab"
+              :class="{ active: driveMode === 'pad' }"
+              data-testid="control-mode-pad"
+              @click="driveMode = 'pad'"
+            >
+              按键点动
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="driveMode === 'gyro-sandbox'"
+              class="mode-tab"
+              :class="{ active: driveMode === 'gyro-sandbox' }"
+              data-testid="control-mode-gyro"
+              @click="driveMode = 'gyro-sandbox'"
+            >
+              陀螺仪体感（沙盒）
+            </button>
+          </div>
+          <DrivePad v-if="driveMode === 'pad'" :disabled="padOff" :trans="speed" @stop="onSoftStop" />
+          <GyroDriveSandbox v-else :max-trans="speed" />
           <div class="speed">
             <span>速度</span>
             <el-slider v-model="speed" :min="limits.min" :max="speedMax" :step="limits.step" />
@@ -46,6 +71,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import CanvasView from '@/components/CanvasView.vue'
 import DrivePad from '@/components/control/DrivePad.vue'
+import GyroDriveSandbox from '@/components/control/GyroDriveSandbox.vue'
 import ForkPanel from '@/components/control/ForkPanel.vue'
 import { consoleAvoid, consoleDriveStop, consoleErrorMessage, consoleStop } from '@/api/console'
 import { useConsoleStore } from '@/stores/console'
@@ -56,6 +82,7 @@ const session = useSessionStore()
 const consoleStore = useConsoleStore()
 const robot = useRobotStore()
 const speed = ref(500)
+const driveMode = ref<'pad' | 'gyro-sandbox'>('pad')
 const isNarrow = ref(window.innerWidth < 900)
 const mapCollapsed = ref(false)
 const autoModeText = computed(() => {
@@ -143,6 +170,26 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .body { position: relative; flex: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 14px; }
+.drive-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.mode-tab {
+  min-height: 36px;
+  border: 1px solid var(--hud-line, rgba(182, 255, 59, 0.24));
+  background: #0d140f;
+  color: var(--hud-muted, #94a3b8);
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.mode-tab.active {
+  border-color: var(--hud-accent, #b6ff3b);
+  background: rgba(182, 255, 59, 0.14);
+  color: var(--hud-accent, #b6ff3b);
+}
 .speed, .avoid { display: grid; grid-template-columns: 48px 1fr; gap: 8px; align-items: center; }
 .hint { grid-column: 1 / -1; color: var(--hud-muted, #7f8f84); font-size: 12px; }
 .mask { position: absolute; inset: 0; display: grid; place-items: center; align-content: center; gap: 12px; background: rgba(5, 8, 6, 0.72); }
