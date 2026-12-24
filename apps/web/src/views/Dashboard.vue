@@ -46,7 +46,12 @@
   </div>
 
   <!-- 平板端（768px ~ 1199px）：全幅地图 + 顶部面板抽屉切换 + 底部紧凑语音条 -->
-  <div v-else-if="isTablet" class="dashboard-tablet" :class="{ 'drawer-open': !!tabletDrawer }">
+  <div
+    v-else-if="isTablet"
+    class="dashboard-tablet"
+    :class="{ 'drawer-open': !!tabletDrawer }"
+    :style="tabletStyle"
+  >
     <div class="dash-map">
       <CanvasView :show-map="true" enable-relocate enable-route-nav />
     </div>
@@ -74,7 +79,7 @@
       <ModelPanel v-else-if="tabletDrawer === 'model'" class="m-full" />
     </aside>
 
-    <div class="t-caption">
+    <div ref="tabletCaptionRef" class="t-caption">
       <NowCaption />
     </div>
 
@@ -86,7 +91,7 @@
   </div>
 
   <!-- 桌面端（>= 1200px）：完整三栏 HUD 悬浮布局 -->
-  <div v-else class="dashboard">
+  <div v-else class="dashboard" :style="desktopStyle">
     <div class="dash-map" :class="{ 'hud-on': trace.hudVisible }">
       <CanvasView :show-map="true" enable-relocate enable-route-nav />
     </div>
@@ -100,7 +105,7 @@
       <div class="hud-right">
         <TracePanel />
       </div>
-      <div class="hud-caption">
+      <div ref="hudCaptionRef" class="hud-caption">
         <NowCaption />
       </div>
     </template>
@@ -114,7 +119,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CanvasView from '@/components/CanvasView.vue'
 import StatusPanel from '@/components/StatusPanel.vue'
 import VoiceBar from '@/components/VoiceBar.vue'
@@ -138,6 +143,64 @@ const missionRunning = computed(
 
 const mobileTab = ref<MobileTab>('map')
 const tabletDrawer = ref<DrawerTab | null>('mission')
+const hudCaptionRef = ref<HTMLElement | null>(null)
+const tabletCaptionRef = ref<HTMLElement | null>(null)
+const hudCaptionHeight = ref(0)
+const tabletCaptionHeight = ref(0)
+
+const CAPTION_GAP = 10
+const DESKTOP_LEGEND_BASE = 224
+const TABLET_LEGEND_BASE = 174
+
+const desktopStyle = computed(() => ({
+  '--hud-legend-bottom': `${
+    hudCaptionHeight.value > 0
+      ? DESKTOP_LEGEND_BASE + hudCaptionHeight.value + CAPTION_GAP
+      : DESKTOP_LEGEND_BASE
+  }px`
+}))
+const tabletStyle = computed(() => ({
+  '--tablet-legend-bottom': `${
+    tabletCaptionHeight.value > 0
+      ? TABLET_LEGEND_BASE + tabletCaptionHeight.value + CAPTION_GAP
+      : TABLET_LEGEND_BASE
+  }px`
+}))
+
+function measureHeight(el: HTMLElement | null): number {
+  if (!el) return 0
+  return Math.max(el.offsetHeight, Math.ceil(el.getBoundingClientRect().height))
+}
+
+function observeCaptionHeight(
+  target: typeof hudCaptionRef,
+  heightOut: typeof hudCaptionHeight
+) {
+  watch(
+    target,
+    (el, _prev, onCleanup) => {
+      if (!el) {
+        heightOut.value = 0
+        return
+      }
+      const update = () => {
+        heightOut.value = measureHeight(el)
+      }
+      update()
+      if (typeof ResizeObserver === 'undefined') return
+      const ro = new ResizeObserver(update)
+      ro.observe(el)
+      onCleanup(() => {
+        ro.disconnect()
+        heightOut.value = 0
+      })
+    },
+    { immediate: true, flush: 'post' }
+  )
+}
+
+observeCaptionHeight(hudCaptionRef, hudCaptionHeight)
+observeCaptionHeight(tabletCaptionRef, tabletCaptionHeight)
 
 const tabs: { id: MobileTab; label: string }[] = [
   { id: 'map', label: '地图' },
@@ -181,9 +244,14 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   left: 452px;
   right: 492px;
 }
+.dash-map :deep(.canvas-legend) {
+  left: 16px;
+  bottom: 212px;
+  transition: bottom 0.2s ease, left 0.2s ease;
+}
 .dash-map.hud-on :deep(.canvas-legend) {
   left: 452px;
-  bottom: 270px;
+  bottom: var(--hud-legend-bottom, 224px);
 }
 .hud-left,
 .hud-right {
@@ -245,6 +313,14 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   right: 12px;
 }
 .dashboard-tablet.drawer-open :deep(.canvas-top-stack) {
+  left: calc(min(380px, 48vw) + 20px);
+}
+.dashboard-tablet :deep(.canvas-legend) {
+  left: 12px;
+  bottom: var(--tablet-legend-bottom, 174px);
+  transition: bottom 0.2s ease, left 0.2s ease;
+}
+.dashboard-tablet.drawer-open :deep(.canvas-legend) {
   left: calc(min(380px, 48vw) + 20px);
 }
 .t-pills {
