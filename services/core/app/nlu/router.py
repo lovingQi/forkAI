@@ -10,6 +10,7 @@ parse_intent(text, llm, cfg) -> list[dict]：
 - LLM 成功则只返回其白名单列表（可为空 []，静默不执行）
 - LLM 超时/挂掉/非 JSON → [{"name": "LLM_FAIL", ...}]，整句不执行
 """
+import inspect
 import re
 import time
 
@@ -24,6 +25,19 @@ LLM_FAIL = "LLM_FAIL"
 _CONNECTOR_RE = re.compile(r"然后|接着|随后|之后|并且|而且|顺便|先|再|又|就|，|,")
 _FILLER_RE = re.compile(r"啊+|吧+|呀+|哦+|呃+|嗯+|哎+|一下")
 _NEGATION_RE = re.compile(r"不要|不是|(?<![识分特区级])别|不|改成|还是")
+# 分句标点（须夹在有效字符之间，避免 ASR 句尾孤立逗号误伤单句）或明确多步连接词：命中即交 LLM 拆解
+_COMPOUND_CLAUSE_RE = re.compile(
+    r"(?<=[\w\u4e00-\u9fff])[，,、；;](?=[\w\u4e00-\u9fff])|然后|接着|随后|之后|并且|而且|顺便"
+)
+# 贪婪站点捕获规则（GOTO_GOAL/TASK_FOLLOW_BACK）槽位中不应出现的动作词/复合衔接词
+_GREEDY_SLOT_ACTION_RE = re.compile(
+    r"取货|送货|送到|放货|卸货|叉取|栈板|盲叉|充电|回充|复位|旋转|掉头|"
+    r"左转|右转|前进|后退|倒车|升起|放下|升叉|降叉|升到|降到|伸出|收回|伸叉|收叉|"
+    r"前往|回到|再去|再回|再送|再取|再升|再降|再伸|再缩|先去|先到"
+)
+_GREEDY_STATION_INTENTS = frozenset({"GOTO_GOAL", "TASK_FOLLOW_BACK"})
+# FLOW_START 流程名允许包含「取货/回充/充电」等业务词，仅拦截明显跨步衔接词
+_FLOW_CHAIN_RE = re.compile(r"再去|再回|再送|再取|再升|再降|再伸|再缩")
 
 _SLOT_REQUIRED = {
     "TASK_HEAD": {"angle": (int, float)},
@@ -97,6 +111,33 @@ def rules_enabled(cfg: dict | None) -> bool:
     return bool(nlu.get("rules_enabled", True))
 
 
+def _greedy_slot_polluted(first: dict) -> bool:
+    """检查贪婪捕获类规则是否把后续动作/连接词一并吞入站点或流程名槽位。"""
+    iname = first.get("name")
+    slots = first.get("slots") or {}
+    if iname in _GREEDY_STATION_INTENTS:
+        for key in ("goal", "start_name", "target_name"):
+            v = slots.get(key)
+            if isinstance(v, str) and _GREEDY_SLOT_ACTION_RE.search(v):
+                return True
+        return False
+    if iname == "FLOW_START":
+        v = slots.get("name")
+        return isinstance(v, str) and bool(_FLOW_CHAIN_RE.search(v))
+    return False
+
+
+def _accepts_map_context(fn) -> bool:
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        p.name == "map_context" or p.kind == inspect.Parameter.VAR_KEYWORD
+        for p in params
+    )
+
+
 def rule_route(text: str, cfg: dict | None = None) -> tuple[str, list]:
     """规则门限。返回 (via, intents)，via ∈ rule | need_llm。"""
     first = parse_intent_rule(text)
@@ -104,13 +145,24 @@ def rule_route(text: str, cfg: dict | None = None) -> tuple[str, list]:
         return "rule", [first]
     if not rules_enabled(cfg):
         return "need_llm", [first]
-    if first["name"] == "UNKNOWN" or has_negation(text) or leftover_needs_llm(text, first):
+    if (
+        first["name"] == "UNKNOWN"
+        or has_negation(text)
+        or bool(_COMPOUND_CLAUSE_RE.search(text or ""))
+        or _greedy_slot_polluted(first)
+        or leftover_needs_llm(text, first)
+    ):
         return "need_llm", [first]
     return "rule", [first]
 
 
-def sanitize_slots(name: str, slots: dict, cfg: dict | None) -> dict:
-    """LLM 事后校正：高度/速度夹紧；站点名剥「点」并 ASCII 小写。不改入参。"""
+def sanitize_slots(
+    name: str,
+    slots: dict,
+    cfg: dict | None,
+    map_names: list[str] | None = None,
+) -> dict:
+    """LLM 事后校正：高度/速度夹紧；站点名优先对齐地图，否则剥「点」并 ASCII 小写。不改入参。"""
     out = dict(slots or {})
     cfg = cfg or {}
     if name == "FORK_LIFT_TO":
@@ -146,7 +198,7 @@ def sanitize_slots(name: str, slots: dict, cfg: dict | None) -> dict:
     for key in ("start_name", "target_name", "goal"):
         v = out.get(key)
         if isinstance(v, str) and v.strip() and v != "auto":
-            out[key] = resolve_station_name(v)
+            out[key] = resolve_station_name(v, map_names)
     return out
 
 
@@ -172,6 +224,7 @@ async def parse_intent(
     cfg: dict | None = None,
     meta: dict | None = None,
     on_llm_start=None,
+    map_context: dict | None = None,
 ) -> list:
     cfg = cfg if cfg is not None else (getattr(llm, "_cfg", None) if llm is not None else {})
     via, intents = rule_route(text, cfg)
@@ -194,9 +247,17 @@ async def parse_intent(
     t0 = time.perf_counter()
     info: dict = {}
     if meta is not None and hasattr(llm, "extract_detailed"):
-        extracted, info = await llm.extract_detailed(text)
+        fn = llm.extract_detailed
+        if _accepts_map_context(fn):
+            extracted, info = await fn(text, map_context=map_context)
+        else:
+            extracted, info = await fn(text)
     else:
-        extracted = await llm.extract(text)
+        fn = llm.extract
+        if _accepts_map_context(fn):
+            extracted = await fn(text, map_context=map_context)
+        else:
+            extracted = await fn(text)
     elapsed = int((time.perf_counter() - t0) * 1000)
     info = info or {}
     if extracted is None:
@@ -215,6 +276,7 @@ async def parse_intent(
         return _fail(text)
 
     max_n = clamp_max_intents((cfg or {}).get("nlu", {}).get("max_intents", 5))
+    map_names = (map_context or {}).get("points") if isinstance(map_context, dict) else None
     valid = []
     for e in extracted:
         name = e.get("intent")
@@ -225,7 +287,7 @@ async def parse_intent(
             continue
         valid.append({
             "name": name,
-            "slots": sanitize_slots(name, slots, cfg),
+            "slots": sanitize_slots(name, slots, cfg, map_names=map_names),
             "raw_text": text,
         })
         if len(valid) >= max_n:

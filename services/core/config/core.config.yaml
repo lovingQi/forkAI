@@ -154,9 +154,11 @@ get_pallet:
   stop_dis: 350.0
   need_extend: true
 # NLU：规则快路径可关；关则非停止句全走 LLM。max_intents 1～8
+# standby_point：可选默认待机点别名（留空则按当前地图点位名匹配「待机/待机点/standby」）
 nlu:
   rules_enabled: true
   max_intents: 5
+  standby_point: ""
 # LLM 混合 NLU（所选模型以 runtime_models.yaml 为准）
 llm:
   enabled: true

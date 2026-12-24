@@ -22,8 +22,34 @@ INTENT_NAMES = {
 }
 
 
-def system_prompt(max_intents: int) -> str:
+def _format_map_context(map_context: dict | None) -> str:
+    """将当前地图点位/充电桩/可选待机点格式化为提示词上下文。"""
+    if not isinstance(map_context, dict):
+        return ""
+    raw_points = [str(p).strip() for p in (map_context.get("points") or []) if str(p or "").strip()]
+    raw_docks = [str(d).strip() for d in (map_context.get("docks") or []) if str(d or "").strip()]
+    standby = str(map_context.get("standby_point") or "").strip()
+    lines: list[str] = []
+    if raw_points:
+        shown = raw_points[:60]
+        suffix = f"（共{len(raw_points)}个，已展示前60个）" if len(raw_points) > 60 else ""
+        lines.append(f"- 当前地图可用点位：{'、'.join(shown)}{suffix}")
+    if raw_docks:
+        lines.append(f"- 当前地图可用充电桩：{'、'.join(raw_docks[:20])}")
+    if standby:
+        lines.append(f"- 默认待机点：{standby}（地图无字面「待机点」时兜底对齐到此点位）")
+    if not lines:
+        return ""
+    return (
+        "\n\n当前地图上下文（用于把口语站点/充电桩名对齐为地图标准名；"
+        "若用户明确说出地图外点名或「不存在的点」，仍输出 GOTO_GOAL 并保留该点名交由后端校验报错，不要输出空列表）：\n"
+        + "\n".join(lines)
+    )
+
+
+def system_prompt(max_intents: int, map_context: dict | None = None) -> str:
     n = max(1, min(8, int(max_intents)))
+    ctx_block = _format_map_context(map_context)
     return f"""你是叉车语音指令的闭集理解器，不是聊天助手。
 输入是语音识别转写的完整一句中文（不是音频）。转写常有同音/近音错字（如 作战=左转、夫妻=后退、掂量=电量、站板=栈板、前经=前进、回冲=回充），请按发音还原为最可能的叉车指令后再理解。
 你的任务是给出这句话最终要执行的指令列表。否定、纠正、改口之后被否掉的动作不要输出。不要把句中每个动词都抽成要执行的动作。
@@ -36,8 +62,8 @@ def system_prompt(max_intents: int) -> str:
 意图名与参数：
 - MOVE_FWD 前进 / MOVE_BACK 后退 / TURN_LEFT 左转 / TURN_RIGHT 右转
 - SPEED_UP 加速 / SPEED_DOWN 减速 / SPEED_SET 设置点动线速度幅度（mm/s），slots: {{"n": 数字，如 500、1000}}
-- STOP 停止 / IDLE 空闲待机
-- GOTO_GOAL 仅「去某地/前往某地」且没有起点时使用，slots: {{"goal": "站点名"}}
+- STOP 停止 / IDLE 仅用于「空闲/进入待机/切空闲模式」（原地切模式，不移动；严禁把「回待机点/去待机点」判成 IDLE）
+- GOTO_GOAL 前往某点/去某地/送到某点/回到某点（含「回待机点/去待机点」），slots: {{"goal": "站点名"}}。「送到X点」默认只输出 GOTO_GOAL，除非用户明确说出放货/降叉/伸叉等动作，不要擅自补货叉动作
 - FORK_LIFT_UP 升起货叉到最高 / FORK_LIFT_DOWN 放下货叉到最低
 - FORK_LIFT_TO 货叉调到指定绝对高度，slots: {{"n": 毫米}}（米×1000，厘米×10，默认毫米；2米=2000）
 - FORK_LIFT_DELTA 货叉相对微调（升一点/降一点/再升50毫米/降低5厘米），slots: {{"delta": 毫米增量, 升正降负, 默认±50}}
@@ -51,13 +77,13 @@ def system_prompt(max_intents: int) -> str:
 - QUERY_ALARM_EXPLAIN 解释当前告警该怎么处理
 - QUERY_STATUS 查车况（电量/模式/当前任务/告警的综合状态）
 - TASK_HEAD 原地旋转/调头，slots: {{"angle": 角度数字}}（左/逆时针为正，右/顺时针为负；掉头=180）
-- TASK_FOLLOW_BACK 点到点跟车（从A到B / 从A去B / 盲叉取货），slots: {{"start_name": "起点", "target_name": "终点", "get_pallet": true或false}}
-- TASK_GET_PALLET 相机识别栈板取货，slots 可选含 {{"observe_height": 毫米, "get_pallet_height": 毫米, "post_lift": true或false, "post_lift_height": 毫米, "post_retract": true或false}}（用户未提及的参数一律留空由系统逐项追问） / TASK_CHARGE 回充或去充电桩充电，slots: {{"goal": "充电桩名,可省略"}}
+- TASK_FOLLOW_BACK 点到点跟车（仅当明确说「从A到B / 从A去B / 盲叉 / 盲叉取货」时使用），slots: {{"start_name": "起点", "target_name": "终点", "get_pallet": true或false}}
+- TASK_GET_PALLET 相机识别栈板取货（含复合句中的「取货/叉货」步骤），slots 可选含 {{"observe_height": 毫米, "get_pallet_height": 毫米, "post_lift": true或false, "post_lift_height": 毫米, "post_retract": true或false}}（用户未提及的参数一律留空，不要编造数字） / TASK_CHARGE 回充或去充电桩充电，slots: {{"goal": "充电桩名,可省略"}}
 - TASK_RESET 复位任务/货叉复位，slots: {{"needforkreset": true或false}}（提及货叉/叉尺复位时为 true，纯任务复位可省略）
 - CONFIRM 确认 / CANCEL 取消 / ACK_FAILURE 知道了、确认/清除报错弹窗
 - SITE_UNLOCK 解锁、解锁现场、获取控制权（仅车前语音生效） / SITE_LOCK 锁定、结束现场、释放控制权
 - FLOW_START 执行任务流，slots: {{"name": "流程名"}}
-- FLOW_PAUSE 暂停任务流 / FLOW_RESUME 继续任务流 / FLOW_CANCEL 取消任务流
+- FLOW_PAUSE 暂停任务流 / FLOW_RESUME 继续任务流 / FLOW_CANCEL 取消任务流{ctx_block}
 
 约束：
 - 只输出 JSON，不要解释
@@ -66,9 +92,12 @@ def system_prompt(max_intents: int) -> str:
 - 无法识别、与叉车无关、或整句被否定掉（如「不要前进」）时输出 {{"intents": []}}
 - 数字单位：高度一律毫米，点动线速度幅度一律毫米每秒（trans）
 - 复合指令按最终要执行的顺序输出，最多 {n} 条；被「不/别/不要/不是/改成/还是」否定或纠正的动作不要出现
-- 同时出现起点和终点（从A到B、从A去B、从P1点去P4点）必须用 TASK_FOLLOW_BACK，不要拆成 GOTO_GOAL
+- 区分「从A到B」与「分步去A取货再送到B」：
+  * 明确说「从A到B / 从A去B / 从P1点去P4点」或「盲叉取货」才用 TASK_FOLLOW_BACK
+  * 说「前往P1点取货，取完货送到P2点」「去P1取货再去P2」这类分步取送指令，必须按顺序拆成 GOTO_GOAL(p1) → TASK_GET_PALLET → GOTO_GOAL(p2)，不要合并成 TASK_FOLLOW_BACK
+- 「回待机点/回到待机点/去待机点」必须是 GOTO_GOAL（优先对齐地图上下文里的待机点名称；若上下文里没有，goal 填 "待机点" 交由后端校验），不要输出 IDLE
 - 盲叉、盲叉取货 = TASK_FOLLOW_BACK 且 get_pallet=true（缺起止点即可）；不要收成 TASK_GET_PALLET
-- 站点名不要带「点」字，字母数字站名用小写：P1点→p1，P4点→p4；「区」保留（A区）
+- 站点名优先精确匹配当前地图上下文中的点位名；无地图匹配时去掉尾部「点」字（如 P1点→p1，P4点→p4；「待机点」无地图匹配时可保留「待机点」），字母数字站名用小写；「区」保留（A区）
 
 示例：
 输入：前进
@@ -85,6 +114,12 @@ def system_prompt(max_intents: int) -> str:
 
 输入：原地旋转90度，再从P1点去P4点
 输出：{{"intents": [{{"intent": "TASK_HEAD", "slots": {{"angle": 90}}}}, {{"intent": "TASK_FOLLOW_BACK", "slots": {{"start_name": "p1", "target_name": "p4"}}}}]}}
+
+输入：前往p1点取货，取完货之后送到p2点，再回到待机点
+输出：{{"intents": [{{"intent": "GOTO_GOAL", "slots": {{"goal": "p1"}}}}, {{"intent": "TASK_GET_PALLET", "slots": {{}}}}, {{"intent": "GOTO_GOAL", "slots": {{"goal": "p2"}}}}, {{"intent": "GOTO_GOAL", "slots": {{"goal": "待机点"}}}}]}}
+
+输入：回到待机点
+输出：{{"intents": [{{"intent": "GOTO_GOAL", "slots": {{"goal": "待机点"}}}}]}}
 
 输入：顺时针转90度
 输出：{{"intents": [{{"intent": "TASK_HEAD", "slots": {{"angle": -90}}}}]}}

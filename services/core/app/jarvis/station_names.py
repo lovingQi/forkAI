@@ -10,6 +10,11 @@ import re
 
 _ASCII_STATION = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 _STATION_KEYS = ("start_name", "target_name", "goal", "goal_name")
+_STANDBY_SPOKEN_RE = re.compile(
+    r"^(?:待机(?:点|位|站点|站|区)?|停靠(?:点|位|区)?|休息(?:点|位|区)?|standby)$",
+    re.IGNORECASE,
+)
+_STANDBY_MAP_ALIASES = ("待机点", "待机位", "待机", "待机区", "standby")
 
 
 def strip_spoken_station_suffix(name: str) -> str:
@@ -171,17 +176,57 @@ def find_path_point_name(name: str, map_names: list[str] | None) -> str | None:
         hit = folded.get(v.casefold())
         if hit:
             return hit
+    stripped_hits: dict[str, list[str]] = {}
+    for n in map_names:
+        if not n:
+            continue
+        key = strip_spoken_station_suffix(n).casefold()
+        stripped_hits.setdefault(key, []).append(n)
+    for v in variants:
+        cands = stripped_hits.get(v.casefold()) or []
+        if len(cands) == 1:
+            return cands[0]
+    return None
+
+
+def is_standby_spoken(name: str) -> bool:
+    """判断口语目标名是否为「待机点/待机/standby」等待机点表达。"""
+    raw = str(name or "").strip()
+    return bool(raw and _STANDBY_SPOKEN_RE.fullmatch(raw))
+
+
+def resolve_goal_point_name(
+    name: str,
+    map_names: list[str] | None,
+    standby_point: str = "",
+) -> str | None:
+    """解析导航目标点名：优先按地图严格匹配；若口语为待机点表达，支持配置别名与常见待机点名兜底。"""
+    hit = find_path_point_name(name, map_names)
+    if hit:
+        return hit
+    if is_standby_spoken(name):
+        cfg_sb = str(standby_point or "").strip()
+        if cfg_sb:
+            hit = find_path_point_name(cfg_sb, map_names)
+            if hit:
+                return hit
+        for alias in _STANDBY_MAP_ALIASES:
+            hit = find_path_point_name(alias, map_names)
+            if hit:
+                return hit
     return None
 
 
 def resolve_station_name(name: str, map_names: list[str] | None = None) -> str:
-    """把口语站名收成地图名。匹配失败时返回剥后缀后的启发式结果。"""
+    """把口语站名收成地图名。匹配失败时：待机点口语词原样保留，其余返回剥后缀后的启发式结果。"""
     raw = str(name or "").strip()
     if not raw:
         return raw
     hit = find_path_point_name(raw, map_names)
     if hit:
         return hit
+    if is_standby_spoken(raw):
+        return raw
     variants = _variants(raw)
     bare = variants[-1] if variants else raw
     if _ASCII_STATION.fullmatch(bare):

@@ -31,7 +31,16 @@ LLM_CASES = [
     "不要前进",
     "今天电量怎么样还能干活吗",
     "原地旋转90度，再从P1点去P4点",
+    "回到待机点",
+    "前往p1点取货，取完货之后送到p2点，再回到待机点",
 ]
+
+# 模拟地图上下文（供待机点/站点对齐测试）
+MAP_CONTEXT = {
+    "points": ["p1", "p2", "p4", "A区", "待机点"],
+    "docks": ["1号充电桩"],
+    "standby_point": "待机点",
+}
 
 # 期望（对照打印；云端大模型仍建议人工扫一眼）
 # 升到2米：LLM 应出 n=2000，事后夹紧到 fork.max_pos（默认 210）
@@ -47,12 +56,19 @@ EXPECTED = {
         ("TASK_HEAD", {"angle": 90}),
         ("TASK_FOLLOW_BACK", {"start_name": "p1", "target_name": "p4"}),
     ],
+    "回到待机点": [("GOTO_GOAL", {"goal": "待机点"})],
+    "前往p1点取货，取完货之后送到p2点，再回到待机点": [
+        ("GOTO_GOAL", {"goal": "p1"}),
+        ("TASK_GET_PALLET", {}),
+        ("GOTO_GOAL", {"goal": "p2"}),
+        ("GOTO_GOAL", {"goal": "待机点"}),
+    ],
 }
 
 
-async def llm_raw(llm: LLMClient, text: str) -> str:
+async def llm_raw(llm: LLMClient, text: str, map_context: dict | None = None) -> str:
     """直调当前配置的云端模型拿原始输出。"""
-    raw = await llm.raw_content(text)
+    raw = await llm.raw_content(text, map_context=map_context)
     return raw if raw is not None else "<请求失败或未配置 key>"
 
 
@@ -73,10 +89,10 @@ async def main() -> int:
         raw = ""
         if via != "rule":
             try:
-                raw = await llm_raw(llm, text)
+                raw = await llm_raw(llm, text, map_context=MAP_CONTEXT)
             except Exception as e:
                 raw = f"<请求失败: {e}>"
-        intents = await parse_intent(text, llm, cfg)
+        intents = await parse_intent(text, llm, cfg, map_context=MAP_CONTEXT)
         got = [(i["name"], i["slots"]) for i in intents]
         exp = EXPECTED.get(text)
         mark = "✓" if exp is not None and got == exp else "✗"

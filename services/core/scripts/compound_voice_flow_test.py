@@ -1,0 +1,629 @@
+#!/usr/bin/env python3
+"""复杂多步语音指令（NLU 地图上下文 + 内联任务流编译 + 整链确认 + 串行执行）测试。
+
+默认离线运行（无需启动 mock-jarvis / forkai-core / 云端 LLM Key），覆盖 E1 单元与本地引擎集成：
+1. Prompt 地图上下文注入与待机点/站点解析
+2. router.parse_intent 透传 map_context 并保留地图精确站点名
+3. 4 步典型指令「前往p1→取货→前往p2→回待机点」编译、整链确认、串行执行至 succeeded
+4. 点位缺失整链拒收（不发车）
+5. 安全门控双检（现场锁、手动模式、自动定位占用、取消）
+6. 中途节点失败立刻中止，不跳过失败步骤继续后续点位
+7. 取货口述 post_lift/post_retract 自动展开与连续货叉增量递推
+8. 单步取货追问回归与单步「回待机点」别名解析
+
+加 --e2e 参数时，额外对接运行中的 mock-jarvis(:8080) + forkai-core(:19000) 做真 HTTP/FlowEngine 联调。
+
+用法（在 services/core 目录下）：
+    .venv/bin/python scripts/compound_voice_flow_test.py
+    .venv/bin/python scripts/compound_voice_flow_test.py --e2e
+"""
+import asyncio
+import sys
+import tempfile
+from pathlib import Path
+
+CORE_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(CORE_ROOT))
+
+from app.config import load_config  # noqa: E402
+from app.events import EventBus  # noqa: E402
+from app.executor import IntentExecutor  # noqa: E402
+from app.jarvis.station_names import (  # noqa: E402
+    find_path_point_name,
+    resolve_goal_point_name,
+)
+from app.nlu.prompts import system_prompt  # noqa: E402
+from app.nlu.router import parse_intent, rule_route  # noqa: E402
+from app.session.manager import SessionManager  # noqa: E402
+from app.speak import render  # noqa: E402
+from app.taskflow.engine import FlowEngine  # noqa: E402
+from app.taskflow.store import FlowStore  # noqa: E402
+
+RESULTS: list[tuple[str, bool, str]] = []
+_TMP_DIRS: list[tempfile.TemporaryDirectory] = []
+
+
+def check(name: str, cond: bool, detail: str = "") -> None:
+    RESULTS.append((name, bool(cond), detail))
+    print(f"[compound] {'PASS' if cond else 'FAIL'}  {name}  {detail}", flush=True)
+
+
+class FakeLLM:
+    def __init__(self, reply: list[dict]):
+        self.reply = reply
+        self.last_map_context = None
+
+    async def extract_detailed(self, text: str, map_context: dict | None = None):
+        self.last_map_context = map_context
+        return self.reply, {"model": "fake-llm", "ms": 5, "error": None}
+
+
+class FakeWatchdog:
+    def __init__(self):
+        self.speed = 500
+        self.rot_mag = 50
+        self.stopped = 0
+
+    async def stop(self, *_args, **_kwargs):
+        self.stopped += 1
+
+    async def drive(self, *_args, **_kwargs):
+        pass
+
+
+class FakeJarvis:
+    """可编程假车端：按顺序记录 start_route，并模拟每条路线短时运行后 SUCCESS 复位。"""
+
+    def __init__(self, points: list[str], docks: list[str] | None = None, *, fail_cmd: str | None = None):
+        self._points = list(points)
+        self._docks = list(docks or ["1号充电桩"])
+        self._poses = {p: (float(i * 1000), 0.0, 0.0) for i, p in enumerate(self._points)}
+        self.manual_mode = False
+        self.estop = False
+        self.offline = False
+        self.fail_cmd = fail_cmd
+        self.last_fork_info = {"fork_height": 90, "fork_down": 75, "fork_up": 210, "fork_cur_dis": 0}
+        self._state_cache: dict = {}
+        self.routes_started: list[dict] = []
+        self.controls: list[tuple[str, dict]] = []
+        self._active_route: str | None = None
+        self._active_cmd: str | None = None
+        self._active_node: dict = {}
+        self._ticks_left = 0
+        self._route_seq = 0
+        self._task_err_seq = 0
+        self._last_route_result: dict | None = None
+        self._task_error: dict | None = None
+        self._pose = (0.0, 0.0, 0.0)
+
+    async def path_point_names(self) -> list[str]:
+        return list(self._points)
+
+    async def dock_names(self) -> list[str]:
+        return list(self._docks)
+
+    async def path_point_poses(self) -> dict:
+        return dict(self._poses)
+
+    async def control(self, action: str, payload: dict | None = None):
+        self.controls.append((action, dict(payload or {})))
+        if action == "stop":
+            self._active_route = None
+            self._ticks_left = 0
+        return {"succeed": True}
+
+    async def start_route(self, route: dict):
+        node = (route.get("content") or {}).get("a") or {}
+        self.routes_started.append({"name": route["name"], "node": dict(node)})
+        self._active_route = route["name"]
+        self._active_cmd = node.get("cmd")
+        self._active_node = dict(node)
+        self._ticks_left = 2
+        return {"succeed": True}
+
+    async def get_state(self) -> dict:
+        if self.offline:
+            raise RuntimeError("jarvis unreachable")
+        if self._active_route:
+            if self._ticks_left > 0:
+                self._ticks_left -= 1
+                routes_name = self._active_route
+            else:
+                finished_name = self._active_route
+                cmd = self._active_cmd
+                node = self._active_node
+                self._active_route = None
+                self._active_cmd = None
+                self._route_seq += 1
+                if self.fail_cmd and cmd == self.fail_cmd:
+                    self._task_err_seq += 1
+                    self._task_error = {
+                        "seq": self._task_err_seq,
+                        "code": "ERROR1016",
+                        "detail": "模拟栈板识别失败",
+                        "ts": "2026-12-24 13:00:00",
+                    }
+                    self._last_route_result = {
+                        "seq": self._route_seq,
+                        "routes": finished_name,
+                        "state": "FAIL",
+                    }
+                else:
+                    if cmd == "auto_drive":
+                        g = node.get("goal_name")
+                        if g in self._poses:
+                            self._pose = self._poses[g]
+                    elif cmd == "focklift":
+                        self.last_fork_info["fork_height"] = int(node.get("pos", 90))
+                    elif cmd == "forkextend":
+                        self.last_fork_info["fork_cur_dis"] = int(node.get("pos", 0))
+                    elif cmd == "head":
+                        x, y, th = self._pose
+                        self._pose = (x, y, th + float(node.get("angle", 0)))
+                    self._last_route_result = {
+                        "seq": self._route_seq,
+                        "routes": finished_name,
+                        "state": "SUCCESS",
+                    }
+                routes_name = "TEMP_DEFAULT"
+        else:
+            routes_name = "TEMP_DEFAULT"
+
+        x, y, th = self._pose
+        st = {
+            "battery": 85,
+            "alarm": "estop" if self.estop else "normal",
+            "mode": "Idle" if routes_name == "TEMP_DEFAULT" else "ModeAutoDrive",
+            "pose": f"{x},{y},{th}",
+            "fork_info": {**self.last_fork_info, "auto_mode": not self.manual_mode},
+            "current_routes": {"routes": routes_name, "status": "running"},
+            "faults": {
+                "active": [],
+                "task_error": self._task_error,
+                "last_route_result": self._last_route_result,
+            },
+        }
+        self._state_cache = st
+        return st
+
+
+class FakeAutoLocalize:
+    def __init__(self, busy: bool = False):
+        self.is_busy = busy
+
+
+def make_env(
+    points: list[str],
+    *,
+    standby_point: str = "",
+    fail_cmd: str | None = None,
+    unlock_site: bool = True,
+):
+    cfg = load_config()
+    cfg.setdefault("nlu", {})["standby_point"] = standby_point
+    cfg.setdefault("taskflow", {})["poll_ms"] = 20
+    cfg["taskflow"]["node_timeout_s"] = 10
+    sessions = SessionManager(cfg)
+    cid = "test-client"
+    if unlock_site:
+        sessions.unlock_site(cid, force=True, bypass_code=True)
+    bus = EventBus()
+    jarvis = FakeJarvis(points, fail_cmd=fail_cmd)
+    wd = FakeWatchdog()
+    td = tempfile.TemporaryDirectory(prefix="forkai-compound-test-")
+    _TMP_DIRS.append(td)
+    store = FlowStore(Path(td.name))
+    engine = FlowEngine(cfg, store, jarvis, bus)
+    ex = IntentExecutor(cfg, sessions, jarvis, wd)
+    ex.set_flow_engine(engine)
+    ex.set_flow_store(store)
+    ex.set_bus(bus)
+    return cfg, sessions, jarvis, engine, ex, cid
+
+
+async def wait_engine_terminal(engine: FlowEngine, timeout: float = 5.0) -> dict:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        st = engine.status()
+        if st["flowStatus"] in ("succeeded", "failed", "cancelled"):
+            return st
+        await asyncio.sleep(0.03)
+    return engine.status()
+
+
+async def run_unit_tests() -> None:
+    # 1. Prompt 注入地图上下文与关键消歧规则
+    p = system_prompt(
+        5,
+        map_context={"points": ["p1", "p2", "standby"], "docks": ["1号充电桩"], "standby_point": "standby"},
+    )
+    ok_prompt = (
+        "当前地图可用点位：p1、p2、standby" in p
+        and "当前地图可用充电桩：1号充电桩" in p
+        and "默认待机点：standby" in p
+        and "严禁把「回待机点/去待机点」判成 IDLE" in p
+        and "前往p1点取货，取完货之后送到p2点，再回到待机点" in p
+    )
+    check("1.Prompt地图上下文与消歧规则", ok_prompt)
+
+    # 2. 站点与待机点解析（含停靠点/休息点及贪婪规则防吞噬）
+    ok_station = (
+        find_path_point_name("待机", ["p1", "p2", "待机点"]) == "待机点"
+        and resolve_goal_point_name("待机点", ["p1", "p2", "待机点"]) == "待机点"
+        and resolve_goal_point_name("待机点", ["p1", "p2", "standby"]) == "standby"
+        and resolve_goal_point_name("待机点", ["p1", "p2", "p0"], standby_point="p0") == "p0"
+        and resolve_goal_point_name("停靠点", ["p1", "p2", "p0"], standby_point="p0") == "p0"
+        and resolve_goal_point_name("停靠", ["p1", "p2", "p0"], standby_point="p0") == "p0"
+        and resolve_goal_point_name("休息点", ["p1", "p2", "p0"], standby_point="p0") == "p0"
+        and resolve_goal_point_name("休息", ["p1", "p2", "p0"], standby_point="p0") == "p0"
+        and resolve_goal_point_name("待机点", ["p1", "p2"]) is None
+        and resolve_goal_point_name("不存在的点", ["p1", "p2"], standby_point="p0") is None
+    )
+    check("2a.站点与待机点严格匹配/别名兜底（含停靠点/休息点）", ok_station)
+
+    anti_swallow_cases = [
+        "前往p1点取货，送到p2点",
+        "去p1取货然后去p2",
+        "去p1点，然后去p2点",
+        "前往p1点，再前往p2点",
+        "前往p1点再前往p2点",
+        "从p1到p2，再回到待机点",
+        "从p1到p2，然后去p3点",
+        "前往p1点取货，取完货之后送到p2点，再回到p0点",
+    ]
+    swallowed = [s for s in anti_swallow_cases if rule_route(s)[0] != "need_llm"]
+    check("2b.默认rules_enabled下多步复合句不被贪婪规则吞噬", not swallowed, f"swallowed={swallowed}")
+
+    # 3. router.parse_intent 透传 map_context 且保留地图精确站名
+    fake_llm = FakeLLM([
+        {"intent": "GOTO_GOAL", "slots": {"goal": "P1点"}},
+        {"intent": "TASK_GET_PALLET", "slots": {}},
+        {"intent": "GOTO_GOAL", "slots": {"goal": "P2点"}},
+        {"intent": "GOTO_GOAL", "slots": {"goal": "待机点"}},
+    ])
+    meta: dict = {}
+    intents = await parse_intent(
+        "前往p1点取货，取完货之后送到p2点，再回到待机点",
+        fake_llm,
+        {"nlu": {"rules_enabled": True, "max_intents": 5}},
+        meta=meta,
+        map_context={"points": ["p1", "p2", "待机点"], "docks": [], "standby_point": ""},
+    )
+    ok_router = (
+        fake_llm.last_map_context is not None
+        and fake_llm.last_map_context["points"] == ["p1", "p2", "待机点"]
+        and [i["name"] for i in intents] == ["GOTO_GOAL", "TASK_GET_PALLET", "GOTO_GOAL", "GOTO_GOAL"]
+        and [i["slots"].get("goal") for i in intents] == ["p1", None, "p2", "待机点"]
+    )
+    check("3.router透传map_context并保留地图点名", ok_router, f"intents={intents}")
+
+    # 4. 4 步典型复杂指令：编译 → 汇总确认 → 确认后 FlowEngine 串行执行至 succeeded
+    _cfg, _sessions, jarvis, engine, ex, cid = make_env(["p1", "p2", "p0"], standby_point="p0")
+    ctx = {"client_id": cid, "channel": "ptt", "wake_ok": True, "text": "前往p1点取货，取完货之后送到p2点，再回到待机点"}
+    check("4a.can_compile_compound_plan判定为True", ex.can_compile_compound_plan(intents))
+    res = await ex.handle_compound_plan(intents, ctx)
+    utt = render(res["utterance_key"], res.get("utterance_params") or {})
+    ok_confirm = (
+        res["ok"]
+        and res.get("awaiting") is True
+        and res.get("utterance_key") == "confirm_plan"
+        and len(jarvis.routes_started) == 0
+        and "第1步前往p1" in utt
+        and "第2步栈板识别取货（观察高度95毫米，取货高度95毫米）" in utt
+        and "第3步前往p2" in utt
+        and "第4步前往p0" in utt
+    )
+    check("4b.4步计划预检通过并挂起整链确认（含取货安全高度复述，发车前0下发）", ok_confirm, f"utt={utt!r}")
+
+    res2 = await ex.handle({"name": "CONFIRM", "slots": {}, "raw_text": "确认"}, {**ctx, "text": "确认"})
+    st = await wait_engine_terminal(engine)
+    cmds = [(r["node"].get("cmd"), r["node"].get("goal_name")) for r in jarvis.routes_started]
+    ok_run = (
+        res2["ok"]
+        and res2.get("utterance_key") == "plan_started"
+        and st["flowStatus"] == "succeeded"
+        and cmds == [
+            ("auto_drive", "p1"),
+            ("get_pallet", None),
+            ("auto_drive", "p2"),
+            ("auto_drive", "p0"),
+        ]
+    )
+    check("4c.确认后串行逐节点跑通至succeeded", ok_run, f"status={st['flowStatus']} cmds={cmds}")
+
+    # 5. 点位缺失整链拒收（不发车，不挂起确认）
+    _cfg, _sessions, jarvis5, _engine5, ex5, cid5 = make_env(["p1", "p2"], standby_point="")
+    ctx5 = {"client_id": cid5, "channel": "ptt", "wake_ok": True, "text": "前往p1点取货，送到p2点，再回待机点"}
+    res5 = await ex5.handle_compound_plan(intents, ctx5)
+    utt5 = render(res5["utterance_key"], res5.get("utterance_params") or {})
+    ok_miss = (
+        not res5["ok"]
+        and res5.get("error_code") == "point_not_found"
+        and "待机点" in utt5
+        and len(jarvis5.routes_started) == 0
+        and ex5._dialogue.current(cid5) is None
+    )
+    check("5.任意点位缺失整链拒收不发车", ok_miss, f"utt={utt5!r}")
+
+    # 6. 安全门控双检：无现场锁拒收；确认期间失锁/切手动/自动定位占用均拒收
+    _cfg, sessions6, jarvis6, _engine6, ex6, cid6 = make_env(["p1", "p2", "p0"], standby_point="p0", unlock_site=False)
+    ctx6 = {"client_id": cid6, "channel": "ptt", "wake_ok": True, "text": ""}
+    r_nosite = await ex6.handle_compound_plan(intents, ctx6)
+    sessions6.unlock_site(cid6, force=True, bypass_code=True)
+    r_aloc = await ex6.handle_compound_plan(intents, {**ctx6, "auto_localize": FakeAutoLocalize(busy=True)})
+    jarvis6.manual_mode = True
+    r_manual = await ex6.handle_compound_plan(intents, ctx6)
+    jarvis6.manual_mode = False
+    r_parked = await ex6.handle_compound_plan(intents, ctx6)
+    # 确认瞬间失锁
+    sessions6.end_site(cid6, force=True)
+    r_confirm_lost = await ex6.handle({"name": "CONFIRM", "slots": {}, "raw_text": "确认"}, {**ctx6, "text": "确认"})
+    ok_guard = (
+        r_nosite.get("error_code") == "no_site"
+        and r_aloc.get("error_code") == "auto_localize_busy"
+        and r_manual.get("error_code") == "manual_mode"
+        and r_parked.get("awaiting") is True
+        and r_confirm_lost.get("error_code") == "no_site"
+        and len(jarvis6.routes_started) == 0
+    )
+    check("6.安全门控双检（现场锁/手动模式/自动定位）", ok_guard)
+
+    # 7. 取消确认不发车
+    _cfg, _sessions, jarvis7, _engine7, ex7, cid7 = make_env(["p1", "p2", "p0"], standby_point="p0")
+    ctx7 = {"client_id": cid7, "channel": "ptt", "wake_ok": True, "text": ""}
+    await ex7.handle_compound_plan(intents, ctx7)
+    r_cancel = await ex7.handle({"name": "CANCEL", "slots": {}, "raw_text": "取消"}, {**ctx7, "text": "取消"})
+    check(
+        "7.取消整链确认不发车",
+        r_cancel["ok"] and r_cancel.get("utterance_key") == "cancel_ok" and len(jarvis7.routes_started) == 0,
+    )
+
+    # 8. 中途节点失败（get_pallet 失败）→ 立刻中止，不继续前往 p2 和 p0
+    _cfg, _sessions, jarvis8, engine8, ex8, cid8 = make_env(
+        ["p1", "p2", "p0"], standby_point="p0", fail_cmd="get_pallet"
+    )
+    ctx8 = {"client_id": cid8, "channel": "ptt", "wake_ok": True, "text": ""}
+    await ex8.handle_compound_plan(intents, ctx8)
+    await ex8.handle({"name": "CONFIRM", "slots": {}, "raw_text": "确认"}, {**ctx8, "text": "确认"})
+    st8 = await wait_engine_terminal(engine8)
+    cmds8 = [r["node"].get("cmd") for r in jarvis8.routes_started]
+    ok_fail_stop = (
+        st8["flowStatus"] == "failed"
+        and cmds8 == ["auto_drive", "get_pallet"]
+        and st8["nodeStates"].get("n1") == "succeeded"
+        and st8["nodeStates"].get("n2") == "failed"
+        and st8["nodeStates"].get("n3") == "pending"
+    )
+    check("8.中途取货失败立即中止不跳过继续跑后续点位", ok_fail_stop, f"cmds={cmds8} nodes={st8['nodeStates']}")
+
+    # 9. 取货含 post_lift + post_retract 展开 + 连续货叉微调递推
+    _cfg, _sessions, jarvis9, engine9, ex9, cid9 = make_env(["p1", "p2"], standby_point="")
+    ctx9 = {"client_id": cid9, "channel": "ptt", "wake_ok": True, "text": ""}
+    intents9 = [
+        {"name": "GOTO_GOAL", "slots": {"goal": "p1"}, "raw_text": ""},
+        {
+            "name": "TASK_GET_PALLET",
+            "slots": {"observe_height": 100, "get_pallet_height": 100, "post_lift": True, "post_lift_height": 180, "post_retract": True},
+            "raw_text": "",
+        },
+        {"name": "FORK_LIFT_DELTA", "slots": {"delta": 20}, "raw_text": ""},
+        {"name": "GOTO_GOAL", "slots": {"goal": "p2"}, "raw_text": ""},
+    ]
+    r9 = await ex9.handle_compound_plan(intents9, ctx9)
+    await ex9.handle({"name": "CONFIRM", "slots": {}, "raw_text": "确认"}, {**ctx9, "text": "确认"})
+    st9 = await wait_engine_terminal(engine9)
+    nodes9 = [
+        (r["node"].get("cmd"), r["node"]["pos"] if "pos" in r["node"] else r["node"].get("goal_name"))
+        for r in jarvis9.routes_started
+    ]
+    ok_expand = (
+        r9.get("plan_steps") == 6
+        and st9["flowStatus"] == "succeeded"
+        and nodes9 == [
+            ("auto_drive", "p1"),
+            ("get_pallet", None),
+            ("focklift", 180),
+            ("forkextend", 0),
+            ("focklift", 200),
+            ("auto_drive", "p2"),
+        ]
+    )
+    check("9.取货附带抬升缩回展开+货叉相对增量递推", ok_expand, f"nodes={nodes9}")
+
+    # 10. 单步兼容：单次 TASK_GET_PALLET 仍逐项追问；单步 GOTO_GOAL("待机点") 走别名解析
+    _cfg, _sessions, jarvis10, _engine10, ex10, cid10 = make_env(["p1", "p0"], standby_point="p0")
+    ctx10 = {"client_id": cid10, "channel": "ptt", "wake_ok": True, "text": ""}
+    r_single_gp = await ex10.handle({"name": "TASK_GET_PALLET", "slots": {}, "raw_text": "识别栈板"}, ctx10)
+    ex10._dialogue.cancel(cid10)
+    r_single_sb = await ex10.handle({"name": "GOTO_GOAL", "slots": {"goal": "待机点"}, "raw_text": "回到待机点"}, ctx10)
+    ok_compat = (
+        r_single_gp.get("awaiting") is True
+        and "观察高度" in (r_single_gp.get("speak_text") or "")
+        and r_single_sb["ok"]
+        and r_single_sb.get("utterance_params") == {"goal": "p0"}
+        and jarvis10.controls[-1] == ("autodrive", {"goal_name": "p0"})
+    )
+    check("10.单步取货追问兼容+单步回待机点解析", ok_compat)
+
+    # 11. P1-2 取货后货叉增量安全：cur_lift 按 lift_height(95) 递推，cur_extend 未知时拒收 FORK_EXTEND_DELTA
+    _cfg, _sessions, jarvis11, engine11, ex11, cid11 = make_env(["p1", "p2"])
+    jarvis11.last_fork_info["fork_height"] = 200  # 初始高度 200mm，取货后应落至 lift_height=95mm
+    ctx11 = {"client_id": cid11, "channel": "ptt", "wake_ok": True, "text": ""}
+    intents11_lift = [
+        {"name": "GOTO_GOAL", "slots": {"goal": "p1"}, "raw_text": ""},
+        {"name": "TASK_GET_PALLET", "slots": {}, "raw_text": ""},
+        {"name": "FORK_LIFT_DELTA", "slots": {"delta": 50}, "raw_text": ""},
+        {"name": "GOTO_GOAL", "slots": {"goal": "p2"}, "raw_text": ""},
+    ]
+    r11_lift = await ex11.handle_compound_plan(intents11_lift, ctx11)
+    await ex11.handle({"name": "CONFIRM", "slots": {}, "raw_text": "确认"}, {**ctx11, "text": "确认"})
+    st11 = await wait_engine_terminal(engine11)
+    lift_nodes = [r["node"].get("pos") for r in jarvis11.routes_started if r["node"].get("cmd") == "focklift"]
+    intents11_ext = [
+        {"name": "GOTO_GOAL", "slots": {"goal": "p1"}, "raw_text": ""},
+        {"name": "TASK_GET_PALLET", "slots": {}, "raw_text": ""},
+        {"name": "FORK_EXTEND_DELTA", "slots": {"delta": 50}, "raw_text": ""},
+    ]
+    r11_ext = await ex11.handle_compound_plan(intents11_ext, ctx11)
+    check(
+        "11a.取货后FORK_LIFT_DELTA按lift_height(95+50=145)递推且FORK_EXTEND_DELTA被拒收",
+        r11_lift.get("awaiting") is True
+        and st11["flowStatus"] == "succeeded"
+        and lift_nodes == [145]
+        and (not r11_ext["ok"])
+        and "叉尺位置不定" in (r11_ext.get("utterance_params") or {}).get("reason", ""),
+        f"lift_nodes={lift_nodes} ext_res={r11_ext}",
+    )
+
+    # 11b. post_lift 缺高度拒收（不静默吞步）、仅 post_lift_height 隐含抬升、无伸缩车型 post_retract 拒收
+    r11_no_h = await ex11.handle_compound_plan(
+        [
+            {"name": "GOTO_GOAL", "slots": {"goal": "p1"}, "raw_text": ""},
+            {"name": "TASK_GET_PALLET", "slots": {"post_lift": True}, "raw_text": ""},
+        ],
+        ctx11,
+    )
+    r11_imp_h = await ex11.handle_compound_plan(
+        [
+            {"name": "GOTO_GOAL", "slots": {"goal": "p1"}, "raw_text": ""},
+            {"name": "TASK_GET_PALLET", "slots": {"post_lift_height": 170}, "raw_text": ""},
+        ],
+        ctx11,
+    )
+    ex11._dialogue.cancel(cid11)
+    jarvis11.last_fork_info.pop("fork_cur_dis", None)
+    r11_no_ext = await ex11.handle_compound_plan(
+        [
+            {"name": "GOTO_GOAL", "slots": {"goal": "p1"}, "raw_text": ""},
+            {"name": "TASK_GET_PALLET", "slots": {"post_retract": True}, "raw_text": ""},
+        ],
+        ctx11,
+    )
+    check(
+        "11b.post_lift缺高度拒收+post_lift_height隐含抬升+无伸缩车型post_retract预检拒收",
+        (not r11_no_h["ok"])
+        and r11_imp_h.get("plan_steps") == 3
+        and (not r11_no_ext["ok"])
+        and "不支持叉尺伸缩" in (r11_no_ext.get("utterance_params") or {}).get("reason", ""),
+    )
+
+    # 12. 急停/离线双检（不先播启动再失败）+ STOP 抢占待确认与运行中内联流
+    _cfg, _sessions, jarvis12, engine12, ex12, cid12 = make_env(["p1", "p2", "p0"], standby_point="p0")
+    ctx12 = {"client_id": cid12, "channel": "ptt", "wake_ok": True, "text": ""}
+    jarvis12.estop = True
+    r12_estop_pre = await ex12.handle_compound_plan(intents, ctx12)
+    jarvis12.estop = False
+    jarvis12.offline = True
+    r12_off_pre = await ex12.handle_compound_plan(intents, ctx12)
+    jarvis12.offline = False
+    await ex12.handle_compound_plan(intents, ctx12)
+    jarvis12.estop = True
+    r12_estop_cfm = await ex12.handle({"name": "CONFIRM", "slots": {}, "raw_text": "确认"}, {**ctx12, "text": "确认"})
+    jarvis12.estop = False
+    # STOP 抢占待确认
+    await ex12.handle_compound_plan(intents, ctx12)
+    r12_stop_parked = await ex12.handle({"name": "STOP", "slots": {}, "raw_text": "停止"}, {**ctx12, "text": "停止"})
+    ok_stop_parked = r12_stop_parked["ok"] and ex12._dialogue.current(cid12) is None
+    # STOP 抢占运行中的内联任务流
+    await ex12.handle_compound_plan(intents, ctx12)
+    await ex12.handle({"name": "CONFIRM", "slots": {}, "raw_text": "确认"}, {**ctx12, "text": "确认"})
+    await asyncio.sleep(0.03)
+    await ex12.handle({"name": "STOP", "slots": {}, "raw_text": "停止"}, {**ctx12, "text": "停止"})
+    st12 = await wait_engine_terminal(engine12)
+    check(
+        "12.急停/离线双检+STOP抢占待确认与运行中内联流",
+        (not r12_estop_pre["ok"])
+        and (not r12_off_pre["ok"])
+        and (not r12_estop_cfm["ok"])
+        and ok_stop_parked
+        and st12["flowStatus"] == "cancelled",
+        f"estop_pre={r12_estop_pre} estop_cfm={r12_estop_cfm} st={st12['flowStatus']}",
+    )
+
+    # 13. 脏槽位防御（TASK_CHARGE side=None / TASK_HEAD speed=-1 / NaN 不崩溃）
+    _cfg, _sessions, _jarvis13, _engine13, ex13, cid13 = make_env(["p1", "p2"])
+    ctx13 = {"client_id": cid13, "channel": "ptt", "wake_ok": True, "text": ""}
+    r13_chg_none = await ex13.handle_compound_plan(
+        [
+            {"name": "GOTO_GOAL", "slots": {"goal": "p1"}, "raw_text": ""},
+            {"name": "TASK_CHARGE", "slots": {"side": None, "angle": None, "waitTime": None}, "raw_text": ""},
+        ],
+        ctx13,
+    )
+    ex13._dialogue.cancel(cid13)
+    r13_head_bad = await ex13.handle_compound_plan(
+        [
+            {"name": "GOTO_GOAL", "slots": {"goal": "p1"}, "raw_text": ""},
+            {"name": "TASK_HEAD", "slots": {"angle": 90, "speed": -5}, "raw_text": ""},
+        ],
+        ctx13,
+    )
+    r13_nan = await ex13.handle_compound_plan(
+        [
+            {"name": "GOTO_GOAL", "slots": {"goal": "p1"}, "raw_text": ""},
+            {"name": "FORK_LIFT_TO", "slots": {"n": float("nan")}, "raw_text": ""},
+        ],
+        ctx13,
+    )
+    check(
+        "13.脏槽位防御（TASK_CHARGE null默认值 / 非法speed与NaN优雅拒收）",
+        r13_chg_none.get("awaiting") is True
+        and (not r13_head_bad["ok"])
+        and (not r13_nan["ok"]),
+    )
+
+
+async def run_mock_e2e() -> None:
+    """对接运行中的 mock-jarvis(:8080) + forkai-core(:19000) 做 HTTP/FlowEngine 闭环验证。"""
+    import httpx
+
+    base = "http://127.0.0.1:19000"
+    async with httpx.AsyncClient(timeout=30) as c:
+        code = (await c.post(f"{base}/api/pair/start")).json()["code"]
+        token = (await c.post(f"{base}/api/pair/confirm", json={"code": code})).json()["pairToken"]
+        h = {"Authorization": f"Bearer {token}"}
+        # 现场解锁
+        site_info = (await c.get(f"{base}/api/site", headers=h)).json()
+        u = (await c.post(f"{base}/api/site/unlock", headers=h, json={"code": site_info["code"]})).json()
+        check("E2E-1.配对与现场解锁", bool(u.get("succeed")), f"unlock={u}")
+
+        # 触发两条可入流动作复合句（不依赖待机点是否存在于默认 mock 地图）
+        r1 = (await c.post(f"{base}/api/voice/text", headers=h, json={"text": "升到150毫米然后去p1点"})).json()
+        names = [i["name"] for i in r1.get("intents", [])]
+        ok_ask = (
+            r1.get("succeed")
+            and names == ["FORK_LIFT_TO", "GOTO_GOAL"]
+            and "确认执行以下2步任务吗" in (r1.get("utterance") or "")
+        )
+        check("E2E-2.复合指令挂起整链确认", ok_ask, f"utt={r1.get('utterance')!r} intents={names}")
+
+        r2 = (await c.post(f"{base}/api/voice/text", headers=h, json={"text": "确认"})).json()
+        ok_start = r2.get("succeed") and "按顺序执行2步任务" in (r2.get("utterance") or "")
+        st = {}
+        for _ in range(80):
+            st = (await c.get(f"{base}/api/flow-engine/status", headers=h)).json()
+            if st.get("flowStatus") in ("succeeded", "failed", "cancelled"):
+                break
+            await asyncio.sleep(0.25)
+        check(
+            "E2E-3.确认后内联任务流串行跑完",
+            ok_start and st.get("flowStatus") == "succeeded",
+            f"start={r2.get('utterance')!r} flowStatus={st.get('flowStatus')} nodes={st.get('nodeStates')}",
+        )
+        await c.post(f"{base}/api/site/end", headers=h)
+
+
+async def main() -> int:
+    await run_unit_tests()
+    if "--e2e" in sys.argv:
+        await run_mock_e2e()
+    passed = sum(1 for _, ok, _ in RESULTS if ok)
+    failed = sum(1 for _, ok, _ in RESULTS if not ok)
+    print(f"\n[compound] 合计: {passed}/{len(RESULTS)} 通过，{failed} 失败")
+    for td in _TMP_DIRS:
+        td.cleanup()
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))

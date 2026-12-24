@@ -101,16 +101,20 @@ class LLMClient:
             return max(self._timeout, 30.0)
         return self._timeout
 
-    async def extract(self, text: str) -> list | None:
+    async def extract(self, text: str, map_context: dict | None = None) -> list | None:
         """返回 [{"intent": str, "slots": dict}, ...]（≤max_intents）；失败/不可用返回 None。"""
-        parsed, _info = await self.extract_detailed(text)
+        parsed, _info = await self.extract_detailed(text, map_context=map_context)
         return parsed
 
-    async def extract_detailed(self, text: str) -> tuple[list | None, dict]:
+    async def extract_detailed(
+        self,
+        text: str,
+        map_context: dict | None = None,
+    ) -> tuple[list | None, dict]:
         """同 extract，并返回 {model, ms, error, finish, thinking, contentPreview, reasoningPreview}。"""
         if not self.enabled:
             return None, {"model": None, "ms": None, "error": "disabled"}
-        content, err, info = await self._chat(text)
+        content, err, info = await self._chat(text, map_context=map_context)
         info = dict(info or {})
         info["error"] = err
         if content is None:
@@ -130,6 +134,7 @@ class LLMClient:
         thinking: bool | None = None,
         max_tokens: int | None = None,
         allow_length_retry: bool = True,
+        map_context: dict | None = None,
     ) -> tuple[str | None, str | None, dict]:
         ep = resolve_llm(self._cfg, model_id)
         if ep is None:
@@ -142,7 +147,7 @@ class LLMClient:
         body: dict = {
             "model": model,
             "messages": [
-                {"role": "system", "content": system_prompt(self._max_intents())},
+                {"role": "system", "content": system_prompt(self._max_intents(), map_context=map_context)},
                 {"role": "user", "content": text},
             ],
             "temperature": 0,
@@ -204,6 +209,7 @@ class LLMClient:
                     thinking=use_thinking,
                     max_tokens=bigger,
                     allow_length_retry=False,
+                    map_context=map_context,
                 )
         info = self._llm_info(model, use_thinking, t0, finish=finish, content=content, reasoning=reasoning)
         if not str(content).strip():
@@ -234,8 +240,13 @@ class LLMClient:
         ms = int((time.perf_counter() - t0) * 1000)
         return {"id": model_id, "name": item["name"], "latencyMs": ms, "error": None}
 
-    async def raw_content(self, text: str, model_id: str | None = None) -> str | None:
-        content, _err, _info = await self._chat(text, model_id)
+    async def raw_content(
+        self,
+        text: str,
+        model_id: str | None = None,
+        map_context: dict | None = None,
+    ) -> str | None:
+        content, _err, _info = await self._chat(text, model_id, map_context=map_context)
         return content
 
     def _warn_once(self, msg: str) -> None:

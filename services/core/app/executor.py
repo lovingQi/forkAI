@@ -15,7 +15,7 @@ import time
 
 from .config import now_ms
 from .faults import explain_current_faults, summarize_alarm_text
-from .jarvis.auto_mode import check_manual_mode
+from .jarvis.auto_mode import check_manual_mode, is_manual_mode
 from .jarvis.fork_limits import (
     clamp_get_pallet_heights,
     resolve_fork_extend_limits,
@@ -23,12 +23,34 @@ from .jarvis.fork_limits import (
 )
 from .jarvis.route_nav import autodrive_mission, voice_task_mission
 from .jarvis.routes_builder import build_fork_extend_route, build_fork_route, build_route
-from .jarvis.station_names import find_dock_name, find_path_point_name
+from .jarvis.station_names import (
+    find_dock_name,
+    find_path_point_name,
+    resolve_goal_point_name,
+)
 from .nlu.rules import FORK_INTENTS, MOTION_INTENTS, TASK_INTENTS
 from .taskflow.engine import FlowBusyError, FlowManualModeError
 from .taskflow.matcher import match_flow_name
+from .taskflow.schema import validate as validate_flow
 from .tasks.dialogue import ParamDialogue
 from .tasks.schemas import TASK_SCHEMAS, summary_for, utterance_params_for
+
+# 可编译为一次性内联任务流（FlowEngine.start_inline）的长耗时动作意图集合
+FLOW_ELIGIBLE_INTENTS = frozenset({
+    "GOTO_GOAL",
+    "TASK_GET_PALLET",
+    "TASK_FOLLOW_BACK",
+    "TASK_HEAD",
+    "TASK_CHARGE",
+    "FORK_LIFT_UP",
+    "FORK_LIFT_DOWN",
+    "FORK_LIFT_TO",
+    "FORK_LIFT_DELTA",
+    "FORK_EXTEND_OUT",
+    "FORK_EXTEND_IN",
+    "FORK_EXTEND_TO",
+    "FORK_EXTEND_DELTA",
+})
 
 _ALARM_MAP = {"normal": "正常", "estop": "急停", "lost": "定位丢失", "stuck": "受困"}
 
@@ -132,6 +154,27 @@ def _natural_sort_key(text: str):
 def _js_round(v: float) -> int:
     # JS Math.round：向 +inf 半进一
     return int(math.floor(v + 0.5))
+
+
+def _finite_number(val):
+    """返回有限浮点数，非法类型（含 bool/NaN/inf）返回 None。"""
+    if isinstance(val, bool) or val is None or val == "":
+        return None
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _safe_int_slot(val, default: int) -> int | None:
+    """可选整数槽位：None/空串返回 default；非法值返回 None。"""
+    if val is None or val == "":
+        return default
+    num = _finite_number(val)
+    if num is None:
+        return None
+    return int(round(num))
 
 
 class IntentExecutor:
@@ -498,7 +541,7 @@ class IntentExecutor:
             if not raw_goal:
                 return _fail("goto", "fail_goto")
             map_names = await self._jarvis.path_point_names()
-            goal = find_path_point_name(raw_goal, map_names)
+            goal = resolve_goal_point_name(raw_goal, map_names, self._standby_point())
             if not goal:
                 self._act(
                     f"未找到点位 {raw_goal}",
@@ -979,10 +1022,323 @@ class IntentExecutor:
         result["utterance_params"] = utterance_params_for(intent_name, params)
         return result
 
+    def _standby_point(self) -> str:
+        return str(((self._cfg or {}).get("nlu") or {}).get("standby_point") or "").strip()
+
+    @staticmethod
+    def can_compile_compound_plan(intent_list: list) -> bool:
+        """判断是否应作为多步内联任务流编译（≥2 步且全部为可入流长耗时动作）。"""
+        return (
+            isinstance(intent_list, list)
+            and len(intent_list) >= 2
+            and all((it or {}).get("name") in FLOW_ELIGIBLE_INTENTS for it in intent_list)
+        )
+
+    def _fail_point_named(self, raw_point: str, cmd: str, field: str = "goal_name") -> dict:
+        point = str(raw_point or "").strip() or "未知"
+        self._act(
+            f"未找到点位 {point}",
+            {"cmd": cmd, "params": {field: point}, "reason": "point_not_found"},
+            time.perf_counter(),
+            False,
+        )
+        return {
+            "ok": False,
+            "error_code": "point_not_found",
+            "utterance_key": "fail_point_not_found_named",
+            "utterance_params": {"point": point},
+            "speak_kind": "fail",
+            "speak_style": "fail",
+        }
+
+    async def handle_compound_plan(self, intent_list: list, ctx: dict) -> dict:
+        """多步复杂语音指令 → 全量安全预检 + 编译内联 FlowJSON + 整链一次语音汇总确认。"""
+        client_id = ctx["client_id"]
+        # 新多步计划覆盖任何未完成的旧确认会话
+        self._dialogue.cancel(client_id)
+
+        engine = self._flow_engine
+        if engine is None:
+            return _fail_reason("任务流引擎未就绪")
+        if engine.is_busy():
+            return _fail("flow_running", "fail_flow_running")
+        aloc = ctx.get("auto_localize")
+        if aloc is not None and getattr(aloc, "is_busy", False):
+            return _fail("auto_localize_busy", "fail_auto_localize_busy")
+        if not self._sessions.has_site(client_id):
+            return _fail("no_site", "fail_no_site")
+        unarmed = self._check_cabin_armed(ctx)
+        if unarmed is not None:
+            return unarmed
+
+        # 实时拉取一次车况：同时完成离线、急停、手动模式校验，并给货叉/取货提供新鲜 fork_info（禁止用陈旧缓存算增量）
+        try:
+            state_now = await self._jarvis.get_state()
+        except Exception:
+            return _fail_reason("车端不可达，无法规划多步任务")
+        if not isinstance(state_now, dict):
+            state_now = {}
+        if state_now.get("alarm") == "estop":
+            return _fail_reason("车辆处于急停状态，禁止执行任务")
+        if is_manual_mode(state_now):
+            return _fail("manual_mode", "fail_manual_mode")
+
+        names_in_plan = {it.get("name") for it in intent_list}
+        need_map = bool(names_in_plan & {"GOTO_GOAL", "TASK_FOLLOW_BACK"})
+
+        map_names = await self._jarvis.path_point_names() if need_map else []
+        raw_fi = state_now.get("fork_info")
+        fork_info = dict(raw_fi) if isinstance(raw_fi, dict) else None
+        standby_cfg = self._standby_point()
+
+        cur_lift: float | None = None
+        cur_extend: float | None = None
+        extend_unknown_after_pallet = False
+        if isinstance(fork_info, dict):
+            h = fork_info.get("fork_height")
+            if isinstance(h, (int, float)) and not isinstance(h, bool) and math.isfinite(float(h)):
+                cur_lift = float(h)
+            d = fork_info.get("fork_cur_dis")
+            if isinstance(d, (int, float)) and not isinstance(d, bool) and math.isfinite(float(d)):
+                cur_extend = float(d)
+
+        node_specs: list[dict] = []
+        step_labels: list[str] = []
+
+        for intent in intent_list:
+            iname = intent["name"]
+            slots = dict(intent.get("slots") or {})
+
+            if iname == "GOTO_GOAL":
+                raw_goal = str(slots.get("goal") or "").strip()
+                if not raw_goal:
+                    return _fail("goto", "fail_goto")
+                goal = resolve_goal_point_name(raw_goal, map_names, standby_cfg)
+                if not goal:
+                    return self._fail_point_named(raw_goal, "auto_drive", "goal_name")
+                node_specs.append({"type": "auto_drive", "params": {"goal_name": goal}})
+                step_labels.append(f"前往{goal}")
+
+            elif iname == "TASK_GET_PALLET":
+                schema = TASK_SCHEMAS["TASK_GET_PALLET"]
+                gp_cfg = self._cfg.get("get_pallet") or {}
+                params: dict = {}
+                for pname, spec in schema["params"].items():
+                    if slots.get(pname) is not None:
+                        params[pname] = slots[pname]
+                    elif spec.get("voice_only"):
+                        continue
+                    elif pname in gp_cfg and gp_cfg[pname] is not None:
+                        params[pname] = gp_cfg[pname]
+                    elif "default" in spec:
+                        params[pname] = spec["default"]
+                # 显式校验口述 post_lift / post_lift_height，防止静默丢步或非法值
+                raw_pl_h = params.get("post_lift_height")
+                pl_h_num = None
+                if raw_pl_h is not None and raw_pl_h != "":
+                    pl_h_num = _finite_number(raw_pl_h)
+                    if pl_h_num is None:
+                        return _fail_reason("取货抬升高度参数无效")
+                want_post_lift = bool(params.get("post_lift")) or (pl_h_num is not None)
+                if want_post_lift and pl_h_num is None:
+                    return _fail_reason("请明确取货后抬升到多少毫米")
+                post_retract = bool(params.get("post_retract"))
+                if post_retract and isinstance(fork_info, dict) and fork_info and "fork_cur_dis" not in fork_info:
+                    return _fail_reason("当前车型不支持叉尺伸缩")
+
+                params = clamp_get_pallet_heights(params, self._cfg, fork_info)
+                gp_params = {
+                    k: v for k, v in params.items() if k not in ("post_lift", "post_lift_height", "post_retract")
+                }
+                node_specs.append({"type": "get_pallet", "params": gp_params})
+                obs_h = int(gp_params.get("observe_height", 95))
+                get_h = int(gp_params.get("get_pallet_height", 95))
+                step_labels.append(f"栈板识别取货（观察高度{obs_h}毫米，取货高度{get_h}毫米）")
+                # 更新取货后的虚拟叉高/叉尺基准：防止后续相对增量基于旧基准产生错位或反向缩叉
+                lift_after = _finite_number(gp_params.get("lift_height"))
+                if lift_after is not None:
+                    cur_lift = lift_after
+                if gp_params.get("need_extend"):
+                    cur_extend = None
+                    extend_unknown_after_pallet = True
+                if want_post_lift and pl_h_num is not None:
+                    fcfg = self._fork_cfg(fork_info)
+                    pos = max(fcfg["min_pos"], min(fcfg["max_pos"], int(round(pl_h_num))))
+                    node_specs.append({
+                        "type": "focklift",
+                        "params": {"pos": pos, "wait": fcfg["wait"], "tolerance": fcfg["tolerance"]},
+                    })
+                    step_labels.append(f"抬升货叉到{pos}毫米")
+                    cur_lift = float(pos)
+                if post_retract:
+                    ecfg = self._fork_extend_cfg(fork_info)
+                    node_specs.append({
+                        "type": "forkextend",
+                        "params": {"pos": 0, "wait": ecfg["wait"], "tolerance": ecfg["tolerance"]},
+                    })
+                    step_labels.append("缩回货叉")
+                    cur_extend = 0.0
+                    extend_unknown_after_pallet = False
+
+            elif iname == "TASK_FOLLOW_BACK":
+                raw_s = str(slots.get("start_name") or "").strip()
+                raw_t = str(slots.get("target_name") or "").strip()
+                if not raw_s or not raw_t:
+                    return _fail_reason("点到点任务缺少起点或终点")
+                start_pt = resolve_goal_point_name(raw_s, map_names, standby_cfg)
+                if not start_pt:
+                    return self._fail_point_named(raw_s, "follow_back", "start_name")
+                target_pt = resolve_goal_point_name(raw_t, map_names, standby_cfg)
+                if not target_pt:
+                    return self._fail_point_named(raw_t, "follow_back", "target_name")
+                gp = bool(slots.get("get_pallet", False))
+                node_specs.append({
+                    "type": "follow_back",
+                    "params": {"start_name": start_pt, "target_name": target_pt, "get_pallet": gp},
+                })
+                step_labels.append(f"从{start_pt}到{target_pt}并取货" if gp else f"从{start_pt}到{target_pt}")
+
+            elif iname == "TASK_HEAD":
+                angle_num = _finite_number(slots.get("angle"))
+                if angle_num is None:
+                    return _fail_reason("原地旋转缺少有效角度")
+                angle = int(angle_num) if angle_num == int(angle_num) else angle_num
+                raw_spd = slots.get("speed")
+                if raw_spd is None or raw_spd == "":
+                    speed = 30
+                else:
+                    spd_num = _finite_number(raw_spd)
+                    if spd_num is None or spd_num <= 0:
+                        return _fail_reason("原地旋转速度参数无效")
+                    speed = int(spd_num) if spd_num == int(spd_num) else spd_num
+                node_specs.append({"type": "head", "params": {"angle": angle, "speed": speed}})
+                step_labels.append(f"原地转{angle}度")
+
+            elif iname == "TASK_CHARGE":
+                validated, err = await self._validate_charge_dock(slots)
+                if err is not None:
+                    return err
+                goal = validated["goal"]
+                side = _safe_int_slot(slots.get("side"), 0)
+                c_angle = _safe_int_slot(slots.get("angle"), 5)
+                wait_t = _safe_int_slot(slots.get("waitTime"), 10)
+                if side is None or c_angle is None or wait_t is None or wait_t < 0:
+                    return _fail_reason("充电任务参数无效")
+                node_specs.append({
+                    "type": "charge",
+                    "params": {
+                        "goal": goal,
+                        "side": side,
+                        "angle": c_angle,
+                        "waitTime": wait_t,
+                    },
+                })
+                g_zh = "最近充电桩" if not goal or goal == "auto" else goal
+                step_labels.append(f"前往{g_zh}充电")
+
+            elif iname in ("FORK_LIFT_UP", "FORK_LIFT_DOWN", "FORK_LIFT_TO", "FORK_LIFT_DELTA"):
+                fcfg = self._fork_cfg(fork_info)
+                if iname == "FORK_LIFT_UP":
+                    pos = fcfg["max_pos"]
+                    lbl = f"升起货叉到{pos}毫米"
+                elif iname == "FORK_LIFT_DOWN":
+                    pos = fcfg["min_pos"]
+                    lbl = f"放下货叉到{pos}毫米"
+                elif iname == "FORK_LIFT_DELTA":
+                    if cur_lift is None:
+                        return _fail_reason("无法读取当前叉高")
+                    delta_num = _finite_number(slots.get("delta", 50))
+                    if delta_num is None:
+                        return _fail_reason("货叉升降增量参数无效")
+                    pos = max(fcfg["min_pos"], min(fcfg["max_pos"], int(round(cur_lift)) + int(round(delta_num))))
+                    lbl = f"货叉调到{pos}毫米"
+                else:
+                    n_num = _finite_number(slots.get("n", fcfg["min_pos"]))
+                    if n_num is None:
+                        return _fail_reason("货叉目标高度参数无效")
+                    pos = max(fcfg["min_pos"], min(fcfg["max_pos"], int(round(n_num))))
+                    lbl = f"货叉调到{pos}毫米"
+                cur_lift = float(pos)
+                node_specs.append({
+                    "type": "focklift",
+                    "params": {"pos": pos, "wait": fcfg["wait"], "tolerance": fcfg["tolerance"]},
+                })
+                step_labels.append(lbl)
+
+            elif iname in ("FORK_EXTEND_OUT", "FORK_EXTEND_IN", "FORK_EXTEND_TO", "FORK_EXTEND_DELTA"):
+                if isinstance(fork_info, dict) and fork_info and "fork_cur_dis" not in fork_info:
+                    return _fail_reason("当前车型不支持叉尺伸缩")
+                ecfg = self._fork_extend_cfg(fork_info)
+                if iname == "FORK_EXTEND_OUT":
+                    pos = ecfg["max_pos"]
+                    lbl = f"伸出货叉到{pos}毫米"
+                elif iname == "FORK_EXTEND_IN":
+                    pos = ecfg["min_pos"]
+                    lbl = f"收回货叉到{pos}毫米"
+                elif iname == "FORK_EXTEND_DELTA":
+                    if extend_unknown_after_pallet:
+                        return _fail_reason("取货后叉尺位置不定，请指定绝对伸缩距离或先收回货叉")
+                    if cur_extend is None:
+                        return _fail_reason("无法读取当前叉尺位置")
+                    delta_num = _finite_number(slots.get("delta", 50))
+                    if delta_num is None:
+                        return _fail_reason("叉尺伸缩增量参数无效")
+                    pos = max(ecfg["min_pos"], min(ecfg["max_pos"], int(round(cur_extend)) + int(round(delta_num))))
+                    lbl = f"货叉伸缩到{pos}毫米"
+                else:
+                    n_num = _finite_number(slots.get("n", ecfg["min_pos"]))
+                    if n_num is None:
+                        return _fail_reason("叉尺目标位置参数无效")
+                    pos = max(ecfg["min_pos"], min(ecfg["max_pos"], int(round(n_num))))
+                    lbl = f"货叉伸缩到{pos}毫米"
+                cur_extend = float(pos)
+                extend_unknown_after_pallet = False
+                node_specs.append({
+                    "type": "forkextend",
+                    "params": {"pos": pos, "wait": ecfg["wait"], "tolerance": ecfg["tolerance"]},
+                })
+                step_labels.append(lbl)
+
+            else:
+                return _fail_reason(f"不支持多步编排的指令：{iname}")
+
+        nodes = [{"id": f"n{i + 1}", **spec} for i, spec in enumerate(node_specs)]
+        edges = [
+            {"from": f"n{i + 1}", "to": f"n{i + 2}", "on": "success"}
+            for i in range(len(nodes) - 1)
+        ]
+        summary = "，".join(f"第{i + 1}步{lbl}" for i, lbl in enumerate(step_labels))
+        title = " → ".join(step_labels)
+        voice_tid = self._tracer.current_id() if self._tracer is not None else None
+        flow = {
+            "id": f"voice_plan_{now_ms()}",
+            "name": title[:80],
+            "meta": {"source": "voice", "parentTraceId": voice_tid},
+            "nodes": nodes,
+            "edges": edges,
+        }
+        errs = validate_flow(flow)
+        if errs:
+            return _fail_reason("任务编排无效：" + "；".join(errs))
+
+        self._dialogue.start_inline_flow_confirm(client_id, flow, summary, len(nodes))
+        return {
+            "ok": True,
+            "utterance_key": "confirm_plan",
+            "utterance_params": {"count": len(nodes), "summary": summary},
+            "speak_kind": "move",
+            "speak_style": "ok",
+            "awaiting": True,
+            "plan_steps": len(nodes),
+        }
+
     async def _dispatch_exec(self, exec_payload: dict, ctx: dict) -> dict:
-        """CONFIRM 后统一执行入口；fork/fork_extend/task 执行时仍要求持有现场锁（运动级约束）。
-        flow 启动与 API 一致不要求现场锁（任务流与点动分级）。"""
+        """CONFIRM 后统一执行入口；fork/fork_extend/task/inline_flow 执行时仍要求持有现场锁（运动级约束）。
+        已保存的 flow 启动与 API 一致不要求现场锁（任务流与点动分级）。"""
         if exec_payload["kind"] == "flow":
+            aloc = ctx.get("auto_localize")
+            if aloc is not None and getattr(aloc, "is_busy", False):
+                return _fail("auto_localize_busy", "fail_auto_localize_busy")
             try:
                 voice_tid = self._tracer.current_id() if self._tracer is not None else None
                 await self._flow_engine.start(
@@ -1005,6 +1361,49 @@ class IntentExecutor:
             }
         if not self._sessions.has_site(ctx["client_id"]):
             return _fail("no_site", "fail_no_site")
+        aloc = ctx.get("auto_localize")
+        if aloc is not None and getattr(aloc, "is_busy", False):
+            return _fail("auto_localize_busy", "fail_auto_localize_busy")
+        if exec_payload["kind"] == "inline_flow":
+            engine = self._flow_engine
+            if engine is None:
+                return _fail_reason("任务流引擎未就绪")
+            try:
+                st_now = await self._jarvis.get_state()
+            except Exception:
+                return _fail_reason("车端不可达，多步任务已取消")
+            if isinstance(st_now, dict) and st_now.get("alarm") == "estop":
+                return _fail_reason("车辆处于急停状态，禁止执行任务")
+            if is_manual_mode(st_now):
+                return _fail("manual_mode", "fail_manual_mode")
+            flow = exec_payload["flow"]
+            voice_tid = self._tracer.current_id() if self._tracer is not None else None
+            t0 = time.perf_counter()
+            try:
+                await engine.start_inline(
+                    flow,
+                    source_override="voice",
+                    parent_trace_id=voice_tid,
+                )
+            except FlowBusyError:
+                self._act("start_inline voice_plan", {"nodes": len(flow.get("nodes") or [])}, t0, False)
+                return _fail("flow_running", "fail_flow_running")
+            except FlowManualModeError:
+                self._act("start_inline voice_plan", {"nodes": len(flow.get("nodes") or [])}, t0, False)
+                return _fail("manual_mode", "fail_manual_mode")
+            except Exception as e:
+                self._act("start_inline voice_plan", {"nodes": len(flow.get("nodes") or [])}, t0, False)
+                return _fail_reason(str(e) or "多步任务启动失败")
+            self._act("start_inline voice_plan", {"nodes": len(flow.get("nodes") or [])}, t0, True)
+            return {
+                "ok": True,
+                "utterance_key": "plan_started",
+                "utterance_params": {
+                    "count": exec_payload.get("step_count") or len(flow.get("nodes") or []),
+                },
+                "speak_kind": "move",
+                "speak_style": "ok",
+            }
         if await check_manual_mode(self._jarvis):
             return _fail("manual_mode", "fail_manual_mode")
         if exec_payload["kind"] == "fork":

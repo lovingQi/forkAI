@@ -120,6 +120,26 @@ class ParamDialogue:
             "exec": {"kind": "flow", "flow_id": flow_id, "name": name},
         })
 
+    def start_inline_flow_confirm(
+        self,
+        client_id: str,
+        flow: dict,
+        summary: str,
+        step_count: int,
+    ) -> None:
+        """多步复合语音指令整链确认：CONFIRM 后由 executor._dispatch_exec 启动内联任务流。"""
+        self._put(client_id, {
+            "kind": "inline_flow",
+            "stage": "confirm",
+            "summary": summary,
+            "exec": {
+                "kind": "inline_flow",
+                "flow": flow,
+                "summary": summary,
+                "step_count": int(step_count),
+            },
+        })
+
     def _expired(self, session: dict) -> bool:
         now = _now_ms()
         return (now - session["activity"] > self._idle_ms) or (

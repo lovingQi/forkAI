@@ -20,6 +20,8 @@
 | fork_extend_to | 好的，货叉伸缩到{n}毫米 | 货叉伸缩 |
 | confirm_fork_extend | 当前叉尺{current}毫米，确认{direction}到{n}毫米吗 | 货叉伸缩超阈值安全确认 |
 | task_reset | 好的，开始任务复位 | 任务（复位任务） |
+| confirm_plan | 确认执行以下{count}步任务吗：{summary} | 多步语音复合指令整链确认 |
+| plan_started | 好的，开始按顺序执行{count}步任务 | 多步语音内联任务流启动 |
 | goto | 好的，前往{goal} | 任务 |
 | query_battery | 电量百分之{n} | 问答 |
 | query_mode | 当前模式{mode} | 问答 |
@@ -48,7 +50,9 @@
 | fail_nlu | 没听清，请再说一次 | NLU/LLM 超时或非 JSON，整句不执行 |
 | fail_goto | 失败：站点无效 | 错误 |
 | fail_point_not_found | 未找到点位 | 错误（地图 PathPoint 不存在） |
+| fail_point_not_found_named | 未找到点位{point} | 错误（多步指令预检中指定点位不存在） |
 | fail_dock_not_found | 未找到充电桩 | 错误（地图 Dock 不存在） |
+| fail_auto_localize_busy | 自动定位校准进行中，无法执行运动指令 | 错误（自动定位校准期间拦截运动/多步计划） |
 | fail_manual_mode | 当前车辆处于手动模式，请先切换为自动模式 | 错误（车身处于手动模式，拦截任务/运动下发） |
 | fail_generic | 失败：{reason} | 错误 |
 

@@ -180,6 +180,26 @@ def _mission(tracer, name, *args, **kwargs) -> None:
         pass
 
 
+async def _build_map_context(request: Request, cfg: dict) -> dict | None:
+    """读取当前地图点位与充电桩缓存（含可选 standby_point），供 LLM 对齐站点名。"""
+    jarvis = getattr(request.app.state, "jarvis", None)
+    points: list[str] = []
+    docks: list[str] = []
+    if jarvis is not None:
+        try:
+            points = list(await jarvis.path_point_names() or [])
+        except Exception:
+            points = []
+        try:
+            docks = list(await jarvis.dock_names() or [])
+        except Exception:
+            docks = []
+    standby = str((cfg.get("nlu") or {}).get("standby_point") or "").strip()
+    if not points and not docks and not standby:
+        return None
+    return {"points": points, "docks": docks, "standby_point": standby}
+
+
 async def run_utterance(
     request: Request,
     client_id: str,
@@ -287,24 +307,34 @@ async def run_utterance(
             intent_list = [hit]
             nlu_meta = {"source": "rule", "dur_ms": 0}
         else:
+            map_ctx = await _build_map_context(request, cfg)
             intent_list = await parse_intent(
                 corrected,
                 getattr(request.app.state, "llm", None),
                 cfg,
                 nlu_meta,
                 _on_llm_start,
+                map_context=map_ctx,
             )
     else:
+        map_ctx = await _build_map_context(request, cfg)
         intent_list = await parse_intent(
             corrected,
             getattr(request.app.state, "llm", None),
             cfg,
             nlu_meta,
             _on_llm_start,
+            map_context=map_ctx,
         )
     intent_list = coalesce_drive_intents(intent_list)
     _emit_nlu(tracer, trace_id, nlu_meta, intent_list, cfg)
-    ctx = {"client_id": client_id, "channel": channel, "wake_ok": wake_ok, "text": corrected}
+    ctx = {
+        "client_id": client_id,
+        "channel": channel,
+        "wake_ok": wake_ok,
+        "text": corrected,
+        "auto_localize": getattr(request.app.state, "auto_localize", None),
+    }
 
     if not intent_list:
         unknown = {"name": "UNKNOWN", "slots": {}, "raw_text": corrected}
@@ -361,7 +391,88 @@ async def run_utterance(
     _mission(tracer, "mission_begin", trace_id, "voice", corrected, steps)
     calls = " → ".join(s["call"] for s in steps)
     _emit(tracer, "PLAN", f"拆解为 {len(steps)} 步：{calls}", status="ok", trace_id=trace_id)
-    # 复合指令：按顺序逐个执行，任一失败即中断并播报该失败；
+
+    # 多步可入流长耗时复合指令：编译为一次性内联任务流并整链汇总确认一次，
+    # 确认后交给 FlowEngine 串行等待每步真正完成（替代原逐条火发/中途丢步）
+    if executor.can_compile_compound_plan(intent_list):
+        result = await executor.handle_compound_plan(intent_list, ctx)
+        utterance = result.get("speak_text") or render(
+            result.get("utterance_key") or "", result.get("utterance_params") or {}
+        )
+        target = resolve_target(channel, result["speak_kind"], cfg)
+        spoken = await synthesize(utterance, result["speak_style"], cfg)
+        bus.broadcast(
+            "intent",
+            {
+                "clientId": client_id,
+                "channel": channel,
+                "intent": wire_intents[0],
+                "intents": wire_intents,
+                "ok": result["ok"],
+                "errorCode": result.get("error_code"),
+                "utterance": utterance,
+            },
+        )
+        bus.broadcast(
+            "tts",
+            {
+                "text": spoken["text"],
+                "style": result["speak_style"],
+                "target": target,
+                "audioBase64": spoken["audio_base64"],
+                "ttsEngine": spoken["engine"],
+                "clientId": client_id,
+            },
+        )
+        out = {
+            "succeed": result["ok"],
+            "intent": wire_intents[0],
+            "errorCode": result.get("error_code"),
+            "utterance": utterance,
+            "audioBase64": spoken["audio_base64"],
+            "ttsEngine": spoken["engine"],
+            "target": target,
+        }
+        if out["errorCode"] is None:
+            del out["errorCode"]
+        if out["audioBase64"] is None:
+            del out["audioBase64"]
+        utterance_text = utterance or ""
+        if result.get("awaiting"):
+            _mission(tracer, "mission_step", trace_id, "s0", "waiting", utterance_text)
+            _emit(tracer, "ASK", utterance_text or "等待确认", status="warn", trace_id=trace_id)
+            _mission(tracer, "mission_status", trace_id, "waiting")
+        elif not result["ok"]:
+            _mission(tracer, "mission_step", trace_id, "s0", "failed", utterance_text)
+            code = result.get("error_code")
+            if code == "no_site":
+                _emit(tracer, "GUARD", "未持有现场锁，拒绝多步任务", status="fail", trace_id=trace_id)
+            elif code == "flow_running":
+                _emit(tracer, "GUARD", "任务流执行中，拒绝多步任务", status="fail", trace_id=trace_id)
+            elif code == "not_armed":
+                _emit(tracer, "GUARD", "未唤醒，拒绝多步任务", status="fail", trace_id=trace_id)
+            elif code == "auto_localize_busy":
+                _emit(tracer, "GUARD", "自动定位校准中，拒绝多步任务", status="fail", trace_id=trace_id)
+            elif code == "manual_mode":
+                _emit(tracer, "GUARD", "手动模式，拒绝多步任务", status="fail", trace_id=trace_id)
+            else:
+                _emit(tracer, "TASK", f"多步任务编排失败：{utterance_text}", status="fail", trace_id=trace_id)
+            for j in range(1, len(intent_list)):
+                _mission(tracer, "mission_step", trace_id, f"s{j}", "skipped")
+            _mission(tracer, "mission_status", trace_id, "failed")
+        else:
+            for j in range(len(intent_list)):
+                _mission(tracer, "mission_step", trace_id, f"s{j}", "sent")
+            _mission(tracer, "mission_status", trace_id, "succeeded")
+        if channel == "cabin" and out.get("succeed"):
+            sessions.arm_wake(client_id)
+            bus.broadcast(
+                "wake_armed", {"clientId": client_id, "until": now_ms() + cfg["wakeArmMs"]}
+            )
+        out["intents"] = wire_intents
+        return out
+
+    # 复合指令（非全可入流组合，如查询+动作、或单步指令）：按顺序逐个执行，任一失败即中断并播报该失败；
     # 遇到 awaiting（追问/待确认挂起）也中断，等用户下一轮应答；
     # 每个意图的 TTS 话术依次广播（保持原 broadcast 节奏）
     finished = True
