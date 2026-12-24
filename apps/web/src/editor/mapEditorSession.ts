@@ -32,6 +32,42 @@ export type PickedEdge = {
   reverseConn?: Conn
 }
 export type BezierControls = { x1: number; y1: number; x2: number; y2: number }
+export const TANGENT_TOLERANCE_DEG = 0.5
+export type TangentRay = {
+  anchor: Pt
+  dir: Pt
+  label?: string
+  otherUid?: string
+  otherName?: string
+  handleWorld?: Pt
+}
+export type BezierEndpointTangency = {
+  nodeUid: string
+  nodeName: string
+  nodePos: Pt
+  straightUid: string
+  straightName: string
+  straightPos: Pt
+  handleWorld: Pt
+  desiredInDir: Pt
+  actualInDir: Pt
+  angleDiffDeg: number
+  isTangent: boolean
+}
+export type PointTangencyCheck = {
+  junctionUid: string
+  junctionName: string
+  junctionPos: Pt
+  bezierOtherUid: string
+  bezierOtherName: string
+  straightUid: string
+  straightName: string
+  straightPos: Pt
+  exitDir: Pt
+  handleWorld: Pt
+  angleDiffDeg: number
+  isTangent: boolean
+}
 
 type Command =
   | { kind: 'points'; undo: () => void; redo: () => void }
@@ -459,6 +495,16 @@ export class MapEditorSession {
       return { ok: false, message: `路径点名称「${nextName}」已存在，请使用唯一名称` }
     }
     const renamedPath = prev.kind === 'path' && nextName && oldName && nextName !== oldName
+    const movedPath = prev.kind === 'path' && !!prev.position && !!patch.position
+    const moveDx = movedPath ? patch.position!.x - prev.position!.x : 0
+    const moveDy = movedPath ? patch.position!.y - prev.position!.y : 0
+    const hasMoveDelta = Math.abs(moveDx) > 1e-6 || Math.abs(moveDy) > 1e-6
+    const prevConnByName = new Map<string, Conn>()
+    if (hasMoveDelta && prev.connections?.length) {
+      for (const c of prev.connections) {
+        if (c.name && !prevConnByName.has(c.name)) prevConnByName.set(c.name, c)
+      }
+    }
 
     const after = this.objects.map((object) => {
       if (object.uid === uid) {
@@ -466,6 +512,25 @@ export class MapEditorSession {
           ...object,
           ...patch,
           ...(patch.name !== undefined ? { name: nextName } : {})
+        }
+        if (hasMoveDelta && merged.kind === 'path' && merged.connections?.length) {
+          merged.connections = merged.connections.map((c) => {
+            if (!isBezierConn(c)) return c
+            const prevConn = prevConnByName.get(c.name)
+            const ctrlUnedited =
+              !patch.connections ||
+              (!!prevConn &&
+                (Number(prevConn.x1) || 0) === (Number(c.x1) || 0) &&
+                (Number(prevConn.y1) || 0) === (Number(c.y1) || 0) &&
+                (Number(prevConn.x2) || 0) === (Number(c.x2) || 0) &&
+                (Number(prevConn.y2) || 0) === (Number(c.y2) || 0))
+            if (!ctrlUnedited) return c
+            return {
+              ...c,
+              x2: Math.round((Number(c.x2) || 0) - moveDx),
+              y2: Math.round((Number(c.y2) || 0) - moveDy)
+            }
+          })
         }
         if (merged.kind === 'safety-area') {
           merged.modified = true
@@ -488,16 +553,28 @@ export class MapEditorSession {
         }
         return merged
       }
-      if (renamedPath && object.kind === 'path' && object.connections?.length) {
+      if ((renamedPath || hasMoveDelta) && object.kind === 'path' && object.connections?.length) {
         let touched = false
         const conns = object.connections.map((c) => {
           if (c.name !== oldName) return c
-          touched = true
-          const posture =
-            c.posture && c.posture.startsWith(`${oldName}:`)
-              ? `${nextName}${c.posture.slice(oldName.length)}`
-              : c.posture
-          return { ...c, name: nextName, posture }
+          let nextConn = c
+          if (renamedPath) {
+            touched = true
+            const posture =
+              nextConn.posture && nextConn.posture.startsWith(`${oldName}:`)
+                ? `${nextName}${nextConn.posture.slice(oldName.length)}`
+                : nextConn.posture
+            nextConn = { ...nextConn, name: nextName, posture }
+          }
+          if (hasMoveDelta && isBezierConn(nextConn)) {
+            touched = true
+            nextConn = {
+              ...nextConn,
+              x2: Math.round((Number(nextConn.x2) || 0) + moveDx),
+              y2: Math.round((Number(nextConn.y2) || 0) + moveDy)
+            }
+          }
+          return nextConn
         })
         if (touched) return { ...object, connections: conns }
       }
@@ -565,7 +642,10 @@ export class MapEditorSession {
       }
     }
 
-    const fwdCtrl = isCurve ? computeDefaultBezierControls(fromObj.position, toObj.position) : null
+    const fwdCtrl = isCurve
+      ? this.computeTangentBezierControls(fromUid, toUid) ||
+        computeDefaultBezierControls(fromObj.position, toObj.position)
+      : null
     a.connections.push({
       name: toObj.name,
       cost,
@@ -614,7 +694,10 @@ export class MapEditorSession {
     b.connections = b.connections || []
 
     let changed = false
-    const fwdCtrl = isCurve ? computeDefaultBezierControls(fromObj.position, toObj.position) : null
+    const fwdCtrl = isCurve
+      ? this.computeTangentBezierControls(fromUid, toUid) ||
+        computeDefaultBezierControls(fromObj.position, toObj.position)
+      : null
     if (!a.connections.some((c) => c.name === toObj.name)) {
       a.connections.push({
         name: toObj.name,
@@ -726,6 +809,7 @@ export class MapEditorSession {
       y2?: number
       cost?: number
       resetCurve?: boolean
+      alignTangents?: boolean
       reverseDirection?: boolean
       syncReverse?: boolean
     }
@@ -790,8 +874,74 @@ export class MapEditorSession {
         delete rev.x2
         delete rev.y2
       }
+    } else if (patch.alignTangents) {
+      const tangency = this.getBezierEdgeTangency(fromUid, toUid)
+      if (!tangency.start && !tangency.end) {
+        return { ok: false, message: '当前弯道两端暂无相邻直线路径' }
+      }
+      const fallback =
+        this.computeTangentBezierControls(fromUid, toUid) ||
+        computeDefaultBezierControls(a.position, b.position)
+      const curC1 = isBezierConn(fwd)
+        ? { x: a.position.x + (Number(fwd.x1) || 0), y: a.position.y + (Number(fwd.y1) || 0) }
+        : { x: a.position.x + fallback.x1, y: a.position.y + fallback.y1 }
+      const curC2 = isBezierConn(fwd)
+        ? { x: a.position.x + (Number(fwd.x2) || 0), y: a.position.y + (Number(fwd.y2) || 0) }
+        : { x: a.position.x + fallback.x2, y: a.position.y + fallback.y2 }
+      const fbLen1 = Math.hypot(fallback.x1, fallback.y1)
+      const fbLen2 = Math.hypot(
+        a.position.x + fallback.x2 - b.position.x,
+        a.position.y + fallback.y2 - b.position.y
+      )
+      const nextC1 = tangency.start
+        ? (() => {
+            const curLen = dist(curC1, a.position)
+            const len = curLen >= 100 ? curLen : Math.max(150, fbLen1)
+            return {
+              x: a.position.x + tangency.start.desiredInDir.x * len,
+              y: a.position.y + tangency.start.desiredInDir.y * len
+            }
+          })()
+        : curC1
+      const nextC2 = tangency.end
+        ? (() => {
+            const curLen = dist(curC2, b.position)
+            const len = curLen >= 100 ? curLen : Math.max(150, fbLen2)
+            return {
+              x: b.position.x + tangency.end.desiredInDir.x * len,
+              y: b.position.y + tangency.end.desiredInDir.y * len
+            }
+          })()
+        : curC2
+      fwd.type = 1
+      fwd.x1 = Math.round(nextC1.x - a.position.x)
+      fwd.y1 = Math.round(nextC1.y - a.position.y)
+      fwd.x2 = Math.round(nextC2.x - a.position.x)
+      fwd.y2 = Math.round(nextC2.y - a.position.y)
+      if (rev && patch.syncReverse !== false) {
+        const m = mirrorBezierControls(a.position, b.position, {
+          x1: fwd.x1,
+          y1: fwd.y1,
+          x2: fwd.x2,
+          y2: fwd.y2
+        })
+        rev.type = 1
+        rev.x1 = m.x1
+        rev.y1 = m.y1
+        rev.x2 = m.x2
+        rev.y2 = m.y2
+      }
+      this.pushObjects(after)
+      const sides = [tangency.start?.nodeName, tangency.end?.nodeName].filter(Boolean).join(' / ')
+      return {
+        ok: true,
+        edge: { fromUid, toUid },
+        message: `已对齐 ${sides} 端切线`
+      }
     } else if (patch.type === 1 || patch.resetCurve) {
-      const def = computeDefaultBezierControls(a.position, b.position)
+      const def =
+        this.computeTangentBezierControls(fromUid, toUid) ||
+        computeDefaultBezierControls(a.position, b.position)
       const useDef = patch.resetCurve || !isBezierConn(fwd)
       fwd.type = 1
       fwd.x1 = patch.x1 !== undefined ? Math.round(patch.x1) : useDef ? def.x1 : Math.round(Number(fwd.x1) || 0)
@@ -896,6 +1046,327 @@ export class MapEditorSession {
       }
     }
     return true
+  }
+
+  movePathPointLive(uid: string, dx: number, dy: number): boolean {
+    const obj = this.objects.find((o) => o.uid === uid && o.kind === 'path')
+    if (!obj?.position) return false
+    if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9) return true
+    obj.position = { x: obj.position.x + dx, y: obj.position.y + dy }
+    syncBezierControlsForMovedPathPoint(this.objects, obj.uid, obj.name, dx, dy)
+    return true
+  }
+
+  setPathPointPositionLive(uid: string, nextPos: Pt): boolean {
+    const obj = this.objects.find((o) => o.uid === uid && o.kind === 'path')
+    if (!obj?.position) return false
+    const rx = Math.round(nextPos.x)
+    const ry = Math.round(nextPos.y)
+    const dx = rx - obj.position.x
+    const dy = ry - obj.position.y
+    if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9) return true
+    obj.position = { x: rx, y: ry }
+    syncBezierControlsForMovedPathPoint(this.objects, obj.uid, obj.name, dx, dy, true)
+    return true
+  }
+
+  computeTangentBezierControls(fromUid: string, toUid: string): BezierControls | null {
+    const a = this.objects.find((o) => o.uid === fromUid && o.kind === 'path')
+    const b = this.objects.find((o) => o.uid === toUid && o.kind === 'path')
+    if (!a?.position || !b?.position) return null
+    const chord = { x: b.position.x - a.position.x, y: b.position.y - a.position.y }
+    const len = Math.hypot(chord.x, chord.y)
+    if (len < 10) return null
+    const chordDir = { x: chord.x / len, y: chord.y / len }
+    const negChordDir = { x: -chordDir.x, y: -chordDir.y }
+
+    const pickDir = (node: Sem, excludeUid: string, targetDir: Pt): Pt | null => {
+      const neighbors = listStraightNeighbors(this.objects, node.uid, excludeUid)
+      let best: { dir: Pt; score: number } | null = null
+      for (const nb of neighbors) {
+        if (!nb.position || !node.position) continue
+        const u = unitVec({ x: node.position.x - nb.position.x, y: node.position.y - nb.position.y })
+        if (!u) continue
+        const score = u.x * targetDir.x + u.y * targetDir.y
+        if (!best || score > best.score) best = { dir: u, score }
+      }
+      return best && best.score > -0.25 ? best.dir : null
+    }
+
+    const u1 = pickDir(a, b.uid, chordDir)
+    const u2 = pickDir(b, a.uid, negChordDir)
+    if (!u1 && !u2) return null
+
+    const reflectAcrossChordPerp = (u: Pt, dirAlongChord: Pt): Pt => {
+      const perp = { x: -dirAlongChord.y, y: dirAlongChord.x }
+      const cPar = u.x * dirAlongChord.x + u.y * dirAlongChord.y
+      const cPerp = u.x * perp.x + u.y * perp.y
+      return {
+        x: -cPar * dirAlongChord.x + cPerp * perp.x,
+        y: -cPar * dirAlongChord.y + cPerp * perp.y
+      }
+    }
+
+    let dir1 = u1
+    let dir2 = u2
+    if (dir1 && !dir2) dir2 = reflectAcrossChordPerp(dir1, chordDir)
+    if (!dir1 && dir2) dir1 = reflectAcrossChordPerp(dir2, negChordDir)
+    if (!dir1 || !dir2) return null
+
+    let d1 = len * 0.38
+    let d2 = len * 0.38
+    // 求两条切射线的交点 A + t1 * dir1 = B + t2 * dir2
+    const det = dir2.x * dir1.y - dir1.x * dir2.y
+    if (Math.abs(det) > 0.08) {
+      const t1 = (dir2.x * chord.y - dir2.y * chord.x) / det
+      const t2 = (dir1.x * chord.y - chord.x * dir1.y) / det
+      if (t1 > 0 && t2 > 0 && t1 <= len * 2.5 && t2 <= len * 2.5) {
+        const cosTurn = clampNum(dir1.x * -dir2.x + dir1.y * -dir2.y, -1, 1)
+        const alpha = Math.acos(cosTurn)
+        const tanQuarter = Math.tan(alpha / 4)
+        const kappa = clampNum((2 / 3) * (1 - tanQuarter * tanQuarter), 0.35, 0.67)
+        d1 = clampNum(t1 * kappa, len * 0.15, len * 0.85)
+        d2 = clampNum(t2 * kappa, len * 0.15, len * 0.85)
+      }
+    }
+
+    const c1 = { x: a.position.x + dir1.x * d1, y: a.position.y + dir1.y * d1 }
+    const c2 = { x: b.position.x + dir2.x * d2, y: b.position.y + dir2.y * d2 }
+    return {
+      x1: Math.round(c1.x - a.position.x),
+      y1: Math.round(c1.y - a.position.y),
+      x2: Math.round(c2.x - a.position.x),
+      y2: Math.round(c2.y - a.position.y)
+    }
+  }
+
+  getBezierEdgeTangency(
+    fromUid: string,
+    toUid: string
+  ): { start: BezierEndpointTangency | null; end: BezierEndpointTangency | null } {
+    const edge = this.getPathEdge(fromUid, toUid)
+    if (!edge || !isBezierConn(edge.conn)) return { start: null, end: null }
+    const a = this.objects.find((o) => o.uid === fromUid && o.kind === 'path')
+    const b = this.objects.find((o) => o.uid === toUid && o.kind === 'path')
+    if (!a?.position || !b?.position) return { start: null, end: null }
+
+    const c1 = { x: a.position.x + (Number(edge.conn.x1) || 0), y: a.position.y + (Number(edge.conn.y1) || 0) }
+    const c2 = { x: a.position.x + (Number(edge.conn.x2) || 0), y: a.position.y + (Number(edge.conn.y2) || 0) }
+
+    const evalEnd = (
+      node: Sem,
+      other: Sem,
+      handleWorld: Pt,
+      fallbackHandle: Pt
+    ): BezierEndpointTangency | null => {
+      const nodePos = node.position!
+      const actualInDir =
+        unitVec({ x: handleWorld.x - nodePos.x, y: handleWorld.y - nodePos.y }) ||
+        unitVec({ x: fallbackHandle.x - nodePos.x, y: fallbackHandle.y - nodePos.y }) ||
+        unitVec({ x: other.position!.x - nodePos.x, y: other.position!.y - nodePos.y })
+      if (!actualInDir) return null
+      const neighbors = listStraightNeighbors(this.objects, node.uid, other.uid)
+      let best: BezierEndpointTangency | null = null
+      for (const nb of neighbors) {
+        if (!nb.position) continue
+        const desiredInDir = unitVec({ x: nodePos.x - nb.position.x, y: nodePos.y - nb.position.y })
+        if (!desiredInDir) continue
+        const angleDiffDeg = vecAngleDeg(actualInDir, desiredInDir)
+        if (!best || angleDiffDeg < best.angleDiffDeg) {
+          best = {
+            nodeUid: node.uid,
+            nodeName: node.name,
+            nodePos: { ...nodePos },
+            straightUid: nb.uid,
+            straightName: nb.name,
+            straightPos: { ...nb.position },
+            handleWorld: { ...handleWorld },
+            desiredInDir,
+            actualInDir,
+            angleDiffDeg,
+            isTangent: angleDiffDeg <= TANGENT_TOLERANCE_DEG
+          }
+        }
+      }
+      return best
+    }
+
+    return {
+      start: evalEnd(a, b, c1, c2),
+      end: evalEnd(b, a, c2, c1)
+    }
+  }
+
+  getBezierHandleSnapRays(fromUid: string, toUid: string, which: 'c1' | 'c2'): TangentRay[] {
+    const a = this.objects.find((o) => o.uid === fromUid && o.kind === 'path')
+    const b = this.objects.find((o) => o.uid === toUid && o.kind === 'path')
+    if (!a?.position || !b?.position) return []
+    const node = which === 'c1' ? a : b
+    const other = which === 'c1' ? b : a
+    const nodePos = node.position!
+    const neighbors = listStraightNeighbors(this.objects, node.uid, other.uid)
+    const rays: TangentRay[] = []
+    for (const nb of neighbors) {
+      if (!nb.position) continue
+      const dir = unitVec({ x: nodePos.x - nb.position.x, y: nodePos.y - nb.position.y })
+      if (!dir) continue
+      rays.push({
+        anchor: { ...nodePos },
+        dir,
+        label: `${nb.name}-${node.name}`,
+        otherUid: nb.uid,
+        otherName: nb.name
+      })
+    }
+    return rays
+  }
+
+  getPointTangencyChecks(uid: string): PointTangencyCheck[] {
+    const target = this.objects.find((o) => o.uid === uid && o.kind === 'path')
+    if (!target?.position) return []
+    const checks: PointTangencyCheck[] = []
+    const seen = new Set<string>()
+
+    // 情况 1：当前点是直线外端（例如 p4），其直连邻点（例如 p3）连着贝塞尔曲线（例如 p2-p3）
+    const straightNeighbors = listStraightNeighbors(this.objects, target.uid)
+    for (const junction of straightNeighbors) {
+      if (!junction.position) continue
+      const segDir = unitVec({
+        x: target.position.x - junction.position.x,
+        y: target.position.y - junction.position.y
+      })
+      if (!segDir) continue
+      const bzList = listBezierNeighbors(this.objects, junction.uid, target.uid)
+      for (const bz of bzList) {
+        const dedup = `${junction.uid}:${bz.other.uid}:${target.uid}`
+        if (seen.has(dedup)) continue
+        seen.add(dedup)
+        const angleDiffDeg = vecAngleDeg(bz.exitDir, segDir)
+        checks.push({
+          junctionUid: junction.uid,
+          junctionName: junction.name,
+          junctionPos: { ...junction.position },
+          bezierOtherUid: bz.other.uid,
+          bezierOtherName: bz.other.name,
+          straightUid: target.uid,
+          straightName: target.name,
+          straightPos: { ...target.position },
+          exitDir: bz.exitDir,
+          handleWorld: bz.handleWorld,
+          angleDiffDeg,
+          isTangent: angleDiffDeg <= TANGENT_TOLERANCE_DEG
+        })
+      }
+    }
+
+    // 情况 2：当前点本身就是弯道与直线的交汇点（例如 p3）
+    const ownBeziers = listBezierNeighbors(this.objects, target.uid)
+    for (const bz of ownBeziers) {
+      let best: PointTangencyCheck | null = null
+      for (const nb of straightNeighbors) {
+        if (!nb.position || nb.uid === bz.other.uid) continue
+        const segDir = unitVec({
+          x: nb.position.x - target.position.x,
+          y: nb.position.y - target.position.y
+        })
+        if (!segDir) continue
+        const angleDiffDeg = vecAngleDeg(bz.exitDir, segDir)
+        if (!best || angleDiffDeg < best.angleDiffDeg) {
+          best = {
+            junctionUid: target.uid,
+            junctionName: target.name,
+            junctionPos: { ...target.position },
+            bezierOtherUid: bz.other.uid,
+            bezierOtherName: bz.other.name,
+            straightUid: nb.uid,
+            straightName: nb.name,
+            straightPos: { ...nb.position },
+            exitDir: bz.exitDir,
+            handleWorld: bz.handleWorld,
+            angleDiffDeg,
+            isTangent: angleDiffDeg <= TANGENT_TOLERANCE_DEG
+          }
+        }
+      }
+      if (best) {
+        const dedup = `${best.junctionUid}:${best.bezierOtherUid}:${best.straightUid}`
+        if (!seen.has(dedup)) {
+          seen.add(dedup)
+          checks.push(best)
+        }
+      }
+    }
+
+    return checks
+  }
+
+  getTangentSnapRaysForPoint(uid: string): Array<TangentRay & { check: PointTangencyCheck }> {
+    const checks = this.getPointTangencyChecks(uid)
+    const rays: Array<TangentRay & { check: PointTangencyCheck }> = []
+    for (const check of checks) {
+      if (uid === check.straightUid) {
+        rays.push({
+          anchor: check.junctionPos,
+          dir: check.exitDir,
+          label: `${check.bezierOtherName}-${check.junctionName}`,
+          otherUid: check.junctionUid,
+          otherName: check.junctionName,
+          handleWorld: check.handleWorld,
+          check
+        })
+      } else if (uid === check.junctionUid) {
+        rays.push({
+          anchor: check.straightPos,
+          dir: { x: -check.exitDir.x, y: -check.exitDir.y },
+          label: `${check.bezierOtherName}-${check.junctionName}`,
+          otherUid: check.straightUid,
+          otherName: check.straightName,
+          handleWorld: check.handleWorld,
+          check
+        })
+      }
+    }
+    return rays
+  }
+
+  getTangentSnapRaysForNewPoint(fromUid: string): TangentRay[] {
+    const fromObj = this.objects.find((o) => o.uid === fromUid && o.kind === 'path')
+    if (!fromObj?.position) return []
+    const bzList = listBezierNeighbors(this.objects, fromUid)
+    return bzList.map((bz) => ({
+      anchor: { ...fromObj.position! },
+      dir: bz.exitDir,
+      label: `${bz.other.name}-${fromObj.name}`,
+      otherUid: bz.other.uid,
+      otherName: bz.other.name,
+      handleWorld: bz.handleWorld
+    }))
+  }
+
+  alignPointToTangent(
+    uid: string,
+    junctionUid: string,
+    bezierOtherUid?: string
+  ): { ok: boolean; message?: string } {
+    const checks = this.getPointTangencyChecks(uid)
+    const match = checks.find(
+      (c) =>
+        c.straightUid === uid &&
+        c.junctionUid === junctionUid &&
+        (!bezierOtherUid || c.bezierOtherUid === bezierOtherUid)
+    )
+    if (!match) return { ok: false, message: '未找到可对齐的出弯切线' }
+    const segLen = Math.max(100, dist(match.junctionPos, match.straightPos))
+    const nextPos = {
+      x: Math.round(match.junctionPos.x + match.exitDir.x * segLen),
+      y: Math.round(match.junctionPos.y + match.exitDir.y * segLen)
+    }
+    const res = this.updateObject(uid, { position: nextPos })
+    if (!res.ok) return res
+    return {
+      ok: true,
+      message: `已将 ${match.straightName} 对齐到 ${match.bezierOtherName}-${match.junctionName} 出弯切线`
+    }
   }
 
   removePathEdge(fromUid: string, toUid: string, bidirectional = true): boolean {
@@ -1198,6 +1669,166 @@ export function mirrorBezierControls(
     x2: Math.round(fromPos.x + ctrl.x1 - toPos.x),
     y2: Math.round(fromPos.y + ctrl.y1 - toPos.y)
   }
+}
+
+export function snapPointToTangentRay<T extends TangentRay>(
+  raw: Pt,
+  rays: T[],
+  tolWorld: number,
+  maxAngleDeg = 12
+): { pt: Pt; ray: T; index: number } | null {
+  let best: { pt: Pt; ray: T; index: number; perp: number } | null = null
+  for (let i = 0; i < rays.length; i += 1) {
+    const ray = rays[i]
+    const vx = raw.x - ray.anchor.x
+    const vy = raw.y - ray.anchor.y
+    const t = vx * ray.dir.x + vy * ray.dir.y
+    if (t < 50) continue
+    const perp = Math.abs(vx * -ray.dir.y + vy * ray.dir.x)
+    if (perp > tolWorld) continue
+    const angDeg = (Math.atan2(perp, t) * 180) / Math.PI
+    if (angDeg > maxAngleDeg) continue
+    if (!best || perp < best.perp) {
+      best = {
+        pt: {
+          x: Math.round(ray.anchor.x + t * ray.dir.x),
+          y: Math.round(ray.anchor.y + t * ray.dir.y)
+        },
+        ray,
+        index: i,
+        perp
+      }
+    }
+  }
+  return best ? { pt: best.pt, ray: best.ray, index: best.index } : null
+}
+
+function syncBezierControlsForMovedPathPoint(
+  objects: Sem[],
+  movedUid: string,
+  movedName: string,
+  dx: number,
+  dy: number,
+  roundInt = false
+) {
+  const fmt = (v: number) => (roundInt ? Math.round(v) : v)
+  for (const obj of objects) {
+    if (obj.kind !== 'path' || !obj.connections?.length) continue
+    if (obj.uid === movedUid) {
+      for (const conn of obj.connections) {
+        if (!isBezierConn(conn)) continue
+        conn.x2 = fmt((Number(conn.x2) || 0) - dx)
+        conn.y2 = fmt((Number(conn.y2) || 0) - dy)
+      }
+    } else if (movedName) {
+      for (const conn of obj.connections) {
+        if (conn.name !== movedName || !isBezierConn(conn)) continue
+        conn.x2 = fmt((Number(conn.x2) || 0) + dx)
+        conn.y2 = fmt((Number(conn.y2) || 0) + dy)
+      }
+    }
+  }
+}
+
+function listStraightNeighbors(objects: Sem[], nodeUid: string, excludeUid?: string): Sem[] {
+  const node = objects.find((o) => o.uid === nodeUid && o.kind === 'path')
+  if (!node?.position) return []
+  const byName = new Map<string, Sem>()
+  for (const o of objects) {
+    if (o.kind === 'path' && o.name && o.position) byName.set(o.name, o)
+  }
+  const seen = new Set<string>()
+  const result: Sem[] = []
+  const tryAdd = (other: Sem | undefined) => {
+    if (!other || !other.position || other.uid === nodeUid || other.uid === excludeUid || seen.has(other.uid)) {
+      return
+    }
+    const fwd = (node.connections || []).find((c) => c.name === other.name)
+    const rev = (other.connections || []).find((c) => c.name === node.name)
+    if (!fwd && !rev) return
+    if ((fwd && isBezierConn(fwd)) || (rev && isBezierConn(rev))) return
+    seen.add(other.uid)
+    result.push(other)
+  }
+  for (const conn of node.connections || []) {
+    tryAdd(byName.get(conn.name))
+  }
+  if (node.name) {
+    for (const o of objects) {
+      if (o.kind === 'path' && o.uid !== nodeUid && (o.connections || []).some((c) => c.name === node.name)) {
+        tryAdd(o)
+      }
+    }
+  }
+  return result
+}
+
+function listBezierNeighbors(
+  objects: Sem[],
+  nodeUid: string,
+  excludeUid?: string
+): Array<{ other: Sem; handleWorld: Pt; exitDir: Pt }> {
+  const node = objects.find((o) => o.uid === nodeUid && o.kind === 'path')
+  if (!node?.position) return []
+  const nodePos = node.position
+  const byName = new Map<string, Sem>()
+  for (const o of objects) {
+    if (o.kind === 'path' && o.name && o.position) byName.set(o.name, o)
+  }
+  const seen = new Set<string>()
+  const result: Array<{ other: Sem; handleWorld: Pt; exitDir: Pt }> = []
+
+  const tryAdd = (other: Sem | undefined) => {
+    if (!other || !other.position || other.uid === nodeUid || other.uid === excludeUid || seen.has(other.uid)) {
+      return
+    }
+    const fwd = (node.connections || []).find((c) => c.name === other.name && isBezierConn(c))
+    const rev = (other.connections || []).find((c) => c.name === node.name && isBezierConn(c))
+    if (!fwd && !rev) return
+    seen.add(other.uid)
+    let handleWorld: Pt
+    let fallbackHandle: Pt
+    if (fwd) {
+      handleWorld = { x: nodePos.x + (Number(fwd.x1) || 0), y: nodePos.y + (Number(fwd.y1) || 0) }
+      fallbackHandle = { x: nodePos.x + (Number(fwd.x2) || 0), y: nodePos.y + (Number(fwd.y2) || 0) }
+    } else {
+      handleWorld = { x: other.position.x + (Number(rev!.x2) || 0), y: other.position.y + (Number(rev!.y2) || 0) }
+      fallbackHandle = { x: other.position.x + (Number(rev!.x1) || 0), y: other.position.y + (Number(rev!.y1) || 0) }
+    }
+    const exitDir =
+      unitVec({ x: nodePos.x - handleWorld.x, y: nodePos.y - handleWorld.y }) ||
+      unitVec({ x: nodePos.x - fallbackHandle.x, y: nodePos.y - fallbackHandle.y }) ||
+      unitVec({ x: nodePos.x - other.position.x, y: nodePos.y - other.position.y })
+    if (!exitDir) return
+    result.push({ other, handleWorld, exitDir })
+  }
+
+  for (const conn of node.connections || []) {
+    if (isBezierConn(conn)) tryAdd(byName.get(conn.name))
+  }
+  if (node.name) {
+    for (const o of objects) {
+      if (o.kind === 'path' && o.uid !== nodeUid && (o.connections || []).some((c) => c.name === node.name && isBezierConn(c))) {
+        tryAdd(o)
+      }
+    }
+  }
+  return result
+}
+
+function unitVec(v: Pt): Pt | null {
+  const len = Math.hypot(v.x, v.y)
+  if (!Number.isFinite(len) || len < 1e-6) return null
+  return { x: v.x / len, y: v.y / len }
+}
+
+function clampNum(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val))
+}
+
+function vecAngleDeg(a: Pt, b: Pt): number {
+  const dot = clampNum(a.x * b.x + a.y * b.y, -1, 1)
+  return (Math.acos(dot) * 180) / Math.PI
 }
 
 export function sampleCubicBezier(a: Pt, c1: Pt, c2: Pt, b: Pt, steps = 20): Pt[] {

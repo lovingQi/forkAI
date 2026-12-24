@@ -946,10 +946,55 @@
             </div>
           </div>
 
-          <div v-if="selectedEdgeIsBezier" class="bounds-card">
+          <div v-if="selectedEdgeIsBezier" class="bounds-card" data-testid="edge-bezier-card">
+            <div
+              v-if="selectedEdgeTangency.start || selectedEdgeTangency.end"
+              class="tangency-list"
+              data-testid="edge-tangency-status"
+            >
+              <div v-if="selectedEdgeTangency.start" class="bounds-head">
+                <span class="bounds-title">
+                  {{ selectedEdgeTangency.start.nodeName }} 端（接 {{ selectedEdgeTangency.start.straightName }}）
+                </span>
+                <span
+                  class="quad-pill"
+                  :class="selectedEdgeTangency.start.isTangent ? 'ok' : 'warn'"
+                >
+                  {{
+                    selectedEdgeTangency.start.isTangent
+                      ? '已相切'
+                      : `偏角 ${selectedEdgeTangency.start.angleDiffDeg.toFixed(1)}°`
+                  }}
+                </span>
+              </div>
+              <div v-if="selectedEdgeTangency.end" class="bounds-head">
+                <span class="bounds-title">
+                  {{ selectedEdgeTangency.end.nodeName }} 端（接 {{ selectedEdgeTangency.end.straightName }}）
+                </span>
+                <span
+                  class="quad-pill"
+                  :class="selectedEdgeTangency.end.isTangent ? 'ok' : 'warn'"
+                >
+                  {{
+                    selectedEdgeTangency.end.isTangent
+                      ? '已相切'
+                      : `偏角 ${selectedEdgeTangency.end.angleDiffDeg.toFixed(1)}°`
+                  }}
+                </span>
+              </div>
+            </div>
             <p class="drawer-note">
-              拖动主画布上的橙色 <strong>C1 / C2</strong> 圆柄即可实时拉弯弧度（双向线自动同步对称弯道）。
+              拖动主画布上的橙色 <strong>C1 / C2</strong> 圆柄可实时拉弯（靠近相邻直线延长线自动吸附相切；按住 Alt 自由微调；双向线自动同步对称弯道）。
             </p>
+            <button
+              v-if="selectedEdgeTangency.start || selectedEdgeTangency.end"
+              type="button"
+              class="mini-btn full"
+              data-testid="edge-align-tangents"
+              @click="applyEdgePatch({ alignTangents: true })"
+            >
+              自动对齐两端切线
+            </button>
             <button
               type="button"
               class="mini-btn full"
@@ -1069,6 +1114,51 @@
             <input data-testid="prop-lift-warehouse" type="checkbox" v-model="draft.liftWarehouse" />
             <span>堆高库位（LiftWarehouse）</span>
           </label>
+
+          <div
+            v-if="selected.kind === 'path' && selectedPointTangency.length"
+            class="bounds-card"
+            data-testid="point-tangency-card"
+          >
+            <div class="bounds-head">
+              <span class="bounds-title">弯道相切检查</span>
+            </div>
+            <div
+              v-for="chk in selectedPointTangency"
+              :key="`${chk.junctionUid}:${chk.bezierOtherUid}:${chk.straightUid}`"
+              class="tangency-item"
+            >
+              <div class="bounds-head">
+                <span class="bounds-title">
+                  {{ chk.bezierOtherName }}-{{ chk.junctionName }} → {{ chk.straightName }}
+                </span>
+                <span class="quad-pill" :class="chk.isTangent ? 'ok' : 'warn'">
+                  {{ chk.isTangent ? '已相切' : `偏角 ${chk.angleDiffDeg.toFixed(1)}°` }}
+                </span>
+              </div>
+              <button
+                v-if="!chk.isTangent && selected.uid === chk.straightUid"
+                type="button"
+                class="mini-btn full"
+                data-testid="point-align-tangent"
+                @click="alignSelectedPointToTangent(chk)"
+              >
+                对齐 {{ selected.name }} 到出弯切线
+              </button>
+              <button
+                v-else-if="!chk.isTangent && selected.uid === chk.junctionUid"
+                type="button"
+                class="mini-btn full"
+                data-testid="point-align-edge-tangent"
+                @click="alignJunctionBezierTangent(chk)"
+              >
+                对齐弯道 {{ chk.bezierOtherName }}-{{ chk.junctionName }} 切线
+              </button>
+            </div>
+            <p class="drawer-note">
+              拖动点位靠近虚线时自动吸附到出弯切线（按住 Alt 可自由微调）。
+            </p>
+          </div>
 
           <!-- 路径点连接：默认简洁视图，可一键进入画布弯道/属性编辑 -->
           <div v-if="selected.kind === 'path'" class="conn-section" data-testid="connections">
@@ -1256,9 +1346,12 @@ import {
   originRigidToPivotTransform,
   pivotTransformToOriginRigid,
   rotatePoint,
+  snapPointToTangentRay,
   syncPolygonBounds,
   type EdgeRef,
-  type Rigid
+  type PointTangencyCheck,
+  type Rigid,
+  type TangentRay
 } from '@/editor/mapEditorSession'
 
 const props = withDefaults(
@@ -1340,7 +1433,13 @@ const areaPolyPoints = ref<Pt[]>([])
 const hoverPathUid = ref('')
 const hoverEdge = ref<EdgeRef | null>(null)
 const hoverHandleKind = ref('')
-const snapGuides = ref<{ x?: number; y?: number; refX?: Pt; refY?: Pt }>({})
+const snapGuides = ref<{
+  x?: number
+  y?: number
+  refX?: Pt
+  refY?: Pt
+  tangentRay?: TangentRay
+}>({})
 
 const hoverText = ref('')
 const hoverAt = reactive({ x: 0, y: 0 })
@@ -1438,6 +1537,21 @@ const selectedEdgeInfo = computed(() => {
 const selectedEdgeIsBezier = computed(() =>
   selectedEdgeInfo.value ? isBezierConn(selectedEdgeInfo.value.conn) : false
 )
+const selectedEdgeTangency = computed(() => {
+  void sessionTick.value
+  if (!selectedEdgeInfo.value || !session.value || !isBezierConn(selectedEdgeInfo.value.conn)) {
+    return { start: null, end: null }
+  }
+  return session.value.getBezierEdgeTangency(
+    selectedEdgeInfo.value.fromUid,
+    selectedEdgeInfo.value.toUid
+  )
+})
+const selectedPointTangency = computed<PointTangencyCheck[]>(() => {
+  void sessionTick.value
+  if (!selected.value || selected.value.kind !== 'path' || !session.value) return []
+  return session.value.getPointTangencyChecks(selected.value.uid)
+})
 const selectedEdgePostureDir = computed<'F' | 'B' | 'O'>(() => {
   const raw = selectedEdgeInfo.value?.conn.posture || ''
   const suf = raw.includes(':') ? raw.split(':').pop() : ''
@@ -1709,6 +1823,7 @@ let drag: {
   rightPan?: boolean
   placeYaw?: number
   placeHasYawDrag?: boolean
+  rawPos?: Pt
 } | null = null
 let cursorWorld: Pt | null = null
 let lastPick = ''
@@ -2125,9 +2240,27 @@ function centerOnRobot() {
   scheduleDraw()
 }
 
-function snapPlaceWorld(world: Pt): { pt: Pt; xGuide?: number; yGuide?: number; refX?: Pt; refY?: Pt } {
+function snapPlaceWorld(
+  world: Pt
+): { pt: Pt; xGuide?: number; yGuide?: number; refX?: Pt; refY?: Pt; tangentRay?: TangentRay } {
   if (!placeSnapAlign.value || !session.value) return { pt: world }
   const tolWorld = (touchUi.value ? 16 : 12) / view.scale
+
+  // 若正在从贝塞尔弯道端点继续拉直线段，优先吸附到弯道出弯切线
+  if (
+    tool.value === 'place' &&
+    pending.value === 'PathPoint' &&
+    placeAutoLink.value &&
+    !linkCurveMode.value &&
+    placeChainFromUid.value
+  ) {
+    const tangentRays = session.value.getTangentSnapRaysForNewPoint(placeChainFromUid.value)
+    const snapped = snapPointToTangentRay(world, tangentRays, tolWorld)
+    if (snapped) {
+      return { pt: snapped.pt, tangentRay: snapped.ray }
+    }
+  }
+
   let bestDx = tolWorld
   let bestDy = tolWorld
   let snapX: number | undefined
@@ -2474,7 +2607,13 @@ function onDown(ev: PointerEvent) {
       return
     }
     const snapped = snapPlaceWorld(world)
-    snapGuides.value = { x: snapped.xGuide, y: snapped.yGuide, refX: snapped.refX, refY: snapped.refY }
+    snapGuides.value = {
+      x: snapped.xGuide,
+      y: snapped.yGuide,
+      refX: snapped.refX,
+      refY: snapped.refY,
+      tangentRay: snapped.tangentRay
+    }
     drag = {
       kind: 'place-point',
       start: snapped.pt,
@@ -2650,6 +2789,7 @@ function onDown(ev: PointerEvent) {
       selectedEdge.value = null
       sidePanel.value = ''
       drag.kind = 'move'
+      drag.rawPos = found.position ? { ...found.position } : undefined
       session.value?.beginObjectDrag()
       syncDraft()
       scheduleDraw()
@@ -2758,7 +2898,13 @@ function onMove(ev: PointerEvent) {
   if (!drag && session.value) {
     if (tool.value === 'place' && pending.value && !isLineGroup(pending.value)) {
       const snapped = snapPlaceWorld(world)
-      snapGuides.value = { x: snapped.xGuide, y: snapped.yGuide, refX: snapped.refX, refY: snapped.refY }
+      snapGuides.value = {
+        x: snapped.xGuide,
+        y: snapped.yGuide,
+        refX: snapped.refX,
+        refY: snapped.refY,
+        tangentRay: snapped.tangentRay
+      }
       hoverText.value = ''
       scheduleDraw()
       return
@@ -2890,12 +3036,23 @@ function onMove(ev: PointerEvent) {
         x2: Number(conn.x2) || 0,
         y2: Number(conn.y2) || 0
       }
+      let handleWorld = world
+      if (!ev.altKey) {
+        const tolWorld = (touchUi.value ? 18 : 13) / view.scale
+        const snapRays = session.value.getBezierHandleSnapRays(
+          selectedEdgeInfo.value.fromUid,
+          selectedEdgeInfo.value.toUid,
+          drag.kind === 'bezier-c1' ? 'c1' : 'c2'
+        )
+        const snapped = snapPointToTangentRay(world, snapRays, tolWorld)
+        if (snapped) handleWorld = snapped.pt
+      }
       if (drag.kind === 'bezier-c1') {
-        cur.x1 = Math.round(world.x - a.x)
-        cur.y1 = Math.round(world.y - a.y)
+        cur.x1 = Math.round(handleWorld.x - a.x)
+        cur.y1 = Math.round(handleWorld.y - a.y)
       } else {
-        cur.x2 = Math.round(world.x - a.x)
-        cur.y2 = Math.round(world.y - a.y)
+        cur.x2 = Math.round(handleWorld.x - a.x)
+        cur.y2 = Math.round(handleWorld.y - a.y)
       }
       session.value.setPathEdgeBezierLive(
         selectedEdgeInfo.value.fromUid,
@@ -2976,7 +3133,22 @@ function onMove(ev: PointerEvent) {
     draft.yaw = String(selected.value.yaw)
   } else if (drag.kind === 'move' && selected.value) {
     // 使用屏幕增量换算世界偏移，即便容器尺寸变化也不会产生坐标系跳变
-    moveObject(selected.value, dxScreen / view.scale, -dyScreen / view.scale)
+    const dxWorld = dxScreen / view.scale
+    const dyWorld = -dyScreen / view.scale
+    if (selected.value.kind === 'path' && selected.value.position) {
+      if (!drag.rawPos) drag.rawPos = { ...selected.value.position }
+      drag.rawPos = { x: drag.rawPos.x + dxWorld, y: drag.rawPos.y + dyWorld }
+      let nextPos: Pt = { x: Math.round(drag.rawPos.x), y: Math.round(drag.rawPos.y) }
+      if (!ev.altKey) {
+        const tolWorld = (touchUi.value ? 18 : 13) / view.scale
+        const rays = session.value.getTangentSnapRaysForPoint(selected.value.uid)
+        const snapped = snapPointToTangentRay(drag.rawPos, rays, tolWorld)
+        if (snapped) nextPos = snapped.pt
+      }
+      session.value.setPathPointPositionLive(selected.value.uid, nextPos)
+    } else {
+      moveObject(selected.value, dxWorld, dyWorld)
+    }
     syncDraft()
   } else if (drag.kind === 'handle' && selected.value) {
     resizeObject(selected.value, drag.handle || '', world)
@@ -3405,11 +3577,43 @@ function focusEdgeFromSelected(targetName: string) {
 function applyEdgePatch(patch: Parameters<MapEditorSession['updatePathEdge']>[2]) {
   if (!selectedEdge.value || !session.value) return
   const res = session.value.updatePathEdge(selectedEdge.value.fromUid, selectedEdge.value.toUid, patch)
-  if (!res.ok) return
+  if (!res.ok) {
+    if (res.message) message.value = res.message
+    return
+  }
   if (res.edge) selectedEdge.value = res.edge
   if (res.message) message.value = res.message
   bumpTick()
   scheduleDraw()
+}
+
+function alignSelectedPointToTangent(chk: PointTangencyCheck) {
+  if (!selected.value || !session.value) return
+  const res = session.value.alignPointToTangent(
+    selected.value.uid,
+    chk.junctionUid,
+    chk.bezierOtherUid
+  )
+  if (res.message) message.value = res.message
+  if (res.ok) {
+    bumpTick()
+    syncDraft()
+    scheduleDraw()
+  }
+}
+
+function alignJunctionBezierTangent(chk: PointTangencyCheck) {
+  if (!session.value) return
+  const fwd = session.value.getPathEdge(chk.bezierOtherUid, chk.junctionUid)
+  const fromUid = fwd ? chk.bezierOtherUid : chk.junctionUid
+  const toUid = fwd ? chk.junctionUid : chk.bezierOtherUid
+  const res = session.value.updatePathEdge(fromUid, toUid, { alignTangents: true })
+  if (res.message) message.value = res.message
+  if (res.ok) {
+    bumpTick()
+    syncDraft()
+    scheduleDraw()
+  }
 }
 
 function removeSelectedEdge() {
@@ -5055,14 +5259,57 @@ function drawAuthoringOverlay(
   const current = session.value
   if (!current) return
 
-  // 1. 选中贝塞尔弯道的交互控制手柄（C1 / C2 + 切线虚线）
+  // 1. 选中贝塞尔弯道的交互控制手柄（C1 / C2 + 切线虚线 + 相邻直线相切参考线）
   const bz = getSelectedEdgeBezierWorld()
-  if (bz) {
+  if (bz && selectedEdgeInfo.value) {
+    const tangency = current.getBezierEdgeTangency(
+      selectedEdgeInfo.value.fromUid,
+      selectedEdgeInfo.value.toUid
+    )
     const [ax, ay] = screenFromWorld(bz.a.x, bz.a.y, width, height)
     const [bx, by] = screenFromWorld(bz.b.x, bz.b.y, width, height)
     const [c1x, c1y] = screenFromWorld(bz.c1.x, bz.c1.y, width, height)
     const [c2x, c2y] = screenFromWorld(bz.c2.x, bz.c2.y, width, height)
     ctx.save()
+
+    // 相邻直线延长切线参考线（绿色=已相切，琥珀色=未相切）
+    for (const ep of [tangency.start, tangency.end]) {
+      if (!ep) continue
+      const rayLen = Math.max(
+        Math.hypot(ep.handleWorld.x - ep.nodePos.x, ep.handleWorld.y - ep.nodePos.y) + 800,
+        1800
+      )
+      const tip = {
+        x: ep.nodePos.x + ep.desiredInDir.x * rayLen,
+        y: ep.nodePos.y + ep.desiredInDir.y * rayLen
+      }
+      const [nx, ny] = screenFromWorld(ep.nodePos.x, ep.nodePos.y, width, height)
+      const [tx, ty] = screenFromWorld(tip.x, tip.y, width, height)
+      ctx.strokeStyle = ep.isTangent
+        ? 'rgba(34, 197, 94, 0.85)'
+        : 'rgba(245, 158, 11, 0.72)'
+      ctx.lineWidth = ep.isTangent ? 2 : 1.5
+      ctx.setLineDash([6, 4])
+      ctx.beginPath()
+      ctx.moveTo(nx, ny)
+      ctx.lineTo(tx, ty)
+      ctx.stroke()
+      ctx.setLineDash([])
+
+      // 端点相切状态标牌
+      const pillText = ep.isTangent
+        ? `✓ ${ep.nodeName} 相切`
+        : `${ep.nodeName} 偏角 ${ep.angleDiffDeg.toFixed(1)}°`
+      drawFloatingPill(
+        ctx,
+        nx,
+        ny - 28,
+        pillText,
+        ep.isTangent ? 'rgba(22, 163, 74, 0.92)' : 'rgba(245, 158, 11, 0.92)',
+        ep.isTangent ? '#ffffff' : '#0f172a'
+      )
+    }
+
     ctx.strokeStyle = light ? 'rgba(217, 119, 6, 0.7)' : 'rgba(251, 191, 36, 0.75)'
     ctx.lineWidth = 1.6
     ctx.setLineDash([5, 4])
@@ -5093,6 +5340,82 @@ function drawAuthoringOverlay(
       ctx.fillText(labelTxt, hx, hy + 0.5)
     }
     ctx.restore()
+  }
+
+  // 1.5 选中或拖动路径点时，显示贝塞尔弯道出弯切线参考线与实时偏角提示（例如拖动 p4 或 p3 时）
+  if (
+    selected.value?.kind === 'path' &&
+    !selectedEdgeInfo.value &&
+    sidePanel.value !== 'transform'
+  ) {
+    const checks = current.getPointTangencyChecks(selected.value.uid)
+    if (checks.length) {
+      ctx.save()
+      for (const chk of checks) {
+        const segLen = Math.hypot(
+          chk.straightPos.x - chk.junctionPos.x,
+          chk.straightPos.y - chk.junctionPos.y
+        )
+        const rayLen = Math.max(segLen + 1200, 2400)
+        const tip = {
+          x: chk.junctionPos.x + chk.exitDir.x * rayLen,
+          y: chk.junctionPos.y + chk.exitDir.y * rayLen
+        }
+        const [hx, hy] = screenFromWorld(chk.handleWorld.x, chk.handleWorld.y, width, height)
+        const [jx, jy] = screenFromWorld(chk.junctionPos.x, chk.junctionPos.y, width, height)
+        const [tx, ty] = screenFromWorld(tip.x, tip.y, width, height)
+        const [sx, sy] = screenFromWorld(chk.straightPos.x, chk.straightPos.y, width, height)
+
+        // 入弯控制柄到交汇点的切线参考段
+        ctx.strokeStyle = light ? 'rgba(100, 116, 139, 0.45)' : 'rgba(148, 163, 184, 0.45)'
+        ctx.lineWidth = 1.2
+        ctx.setLineDash([4, 4])
+        ctx.beginPath()
+        ctx.moveTo(hx, hy)
+        ctx.lineTo(jx, jy)
+        ctx.stroke()
+
+        // 交汇点向直线方向的出弯切线射线
+        ctx.strokeStyle = chk.isTangent
+          ? 'rgba(34, 197, 94, 0.92)'
+          : 'rgba(245, 158, 11, 0.85)'
+        ctx.lineWidth = chk.isTangent ? 2.2 : 1.8
+        ctx.setLineDash([7, 5])
+        ctx.beginPath()
+        ctx.moveTo(jx, jy)
+        ctx.lineTo(tx, ty)
+        ctx.stroke()
+        ctx.setLineDash([])
+
+        // 交汇点外环提示
+        ctx.strokeStyle = chk.isTangent ? '#22c55e' : '#f59e0b'
+        ctx.lineWidth = 2
+        ctx.beginPath()
+        ctx.arc(jx, jy, 12, 0, Math.PI * 2)
+        ctx.stroke()
+
+        // 实时相切状态标牌（沿直线偏移，避免遮挡点名）
+        const midX = jx + (sx - jx) * 0.48
+        const midY = jy + (sy - jy) * 0.48
+        const ddx = sx - jx
+        const ddy = sy - jy
+        const dLen = Math.hypot(ddx, ddy) || 1
+        const offX = (-ddy / dLen) * 26
+        const offY = (ddx / dLen) * 26
+        const pillText = chk.isTangent
+          ? `✓ 与 ${chk.bezierOtherName}-${chk.junctionName} 相切`
+          : `与 ${chk.bezierOtherName}-${chk.junctionName} 出弯偏角 ${chk.angleDiffDeg.toFixed(1)}°`
+        drawFloatingPill(
+          ctx,
+          midX + offX,
+          midY + offY,
+          pillText,
+          chk.isTangent ? 'rgba(22, 163, 74, 0.92)' : 'rgba(245, 158, 11, 0.92)',
+          chk.isTangent ? '#ffffff' : '#0f172a'
+        )
+      }
+      ctx.restore()
+    }
   }
 
   // 2. 正在缩放区域或线段时的实时尺寸标牌
@@ -5151,8 +5474,36 @@ function drawAuthoringOverlay(
       if (pending.value === 'PathPoint' && placeAutoLink.value && placeChainFromUid.value) {
         const prev = current.objects.find((o) => o.uid === placeChainFromUid.value)?.position
         if (prev) {
+          // 若上一点连有贝塞尔曲线且正在续画直线，绘制出弯切线参考射线
+          if (!linkCurveMode.value) {
+            const tRays = current.getTangentSnapRaysForNewPoint(placeChainFromUid.value)
+            for (const ray of tRays) {
+              const isSnapped =
+                !!snapGuides.value.tangentRay &&
+                snapGuides.value.tangentRay.otherUid === ray.otherUid
+              const rayLen = Math.max(Math.hypot(activePt.x - prev.x, activePt.y - prev.y) + 1200, 2400)
+              const [rx0, ry0] = screenFromWorld(ray.anchor.x, ray.anchor.y, width, height)
+              const [rx1, ry1] = screenFromWorld(
+                ray.anchor.x + ray.dir.x * rayLen,
+                ray.anchor.y + ray.dir.y * rayLen,
+                width,
+                height
+              )
+              ctx.strokeStyle = isSnapped
+                ? 'rgba(34, 197, 94, 0.92)'
+                : 'rgba(245, 158, 11, 0.55)'
+              ctx.lineWidth = isSnapped ? 2.2 : 1.4
+              ctx.setLineDash([7, 5])
+              ctx.beginPath()
+              ctx.moveTo(rx0, ry0)
+              ctx.lineTo(rx1, ry1)
+              ctx.stroke()
+              ctx.setLineDash([])
+            }
+          }
+
           const [ax, ay] = screenFromWorld(prev.x, prev.y, width, height)
-          ctx.strokeStyle = '#38bdf8'
+          ctx.strokeStyle = snapGuides.value.tangentRay ? '#22c55e' : '#38bdf8'
           ctx.lineWidth = 2.2
           ctx.setLineDash([6, 4])
           ctx.beginPath()
@@ -5168,7 +5519,17 @@ function drawAuthoringOverlay(
           ctx.stroke()
           ctx.setLineDash([])
           const distM = (Math.hypot(activePt.x - prev.x, activePt.y - prev.y) / 1000).toFixed(2)
-          drawFloatingPill(ctx, (ax + px) / 2, (ay + py) / 2 - 16, `${distM} m`, 'rgba(15, 23, 42, 0.88)', '#7dd3fc')
+          const pillTxt = snapGuides.value.tangentRay
+            ? `${distM} m · ✓ 相切`
+            : `${distM} m`
+          drawFloatingPill(
+            ctx,
+            (ax + px) / 2,
+            (ay + py) / 2 - 16,
+            pillTxt,
+            snapGuides.value.tangentRay ? 'rgba(22, 163, 74, 0.92)' : 'rgba(15, 23, 42, 0.88)',
+            snapGuides.value.tangentRay ? '#ffffff' : '#7dd3fc'
+          )
         }
       }
 
@@ -6188,6 +6549,13 @@ onBeforeUnmount(() => {
 .quad-pill.warn {
   background: rgba(245, 158, 11, 0.2);
   color: var(--ed-warn);
+}
+
+.tangency-list,
+.tangency-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .bounds-grid {

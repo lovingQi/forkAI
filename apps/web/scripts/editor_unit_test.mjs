@@ -42,7 +42,8 @@ const {
   mirrorBezierControls,
   normalizeAngleDeg,
   originRigidToPivotTransform,
-  pivotTransformToOriginRigid
+  pivotTransformToOriginRigid,
+  snapPointToTangentRay
 } = await import(pathToFileURL(tmpOut).href)
 fs.rmSync(tmpOut, { force: true })
 
@@ -371,6 +372,130 @@ test('9. 路径连线点选、直线↔贝塞尔弯道对称同步、单向反�
   // 默认弯道控制点合理性
   const defCtrl = computeDefaultBezierControls({ x: 0, y: 0 }, { x: 2000, y: 0 })
   assert.ok(Math.abs(defCtrl.y1) >= 250 && Math.abs(defCtrl.y2) >= 250)
+})
+
+test('10. 拖动或改坐标移动路径点时，双向贝塞尔弯道保持来去完全重合且支持单步撤销', () => {
+  const mini = { Header: 'umcl-map3', MapRes: 50, ObsPoints: [[0, 0]], Objs: {} }
+  const session = new MapEditorSession(mini, { txMm: 0, tyMm: 0, yawRad: 0 })
+  const u1 = session.addObject('PathPoint', { x: 0, y: 0 }, { name: 'p1' })
+  const u2 = session.addObject('PathPoint', { x: 2000, y: 0 }, { name: 'p2' })
+  const u3 = session.addObject('PathPoint', { x: 4000, y: -2000 }, { name: 'p3' })
+  const u4 = session.addObject('PathPoint', { x: 4000, y: -4000 }, { name: 'p4' })
+
+  session.ensurePathConnection(u1, u2, { bidirectional: true, postureDir: 'F', curve: false })
+  session.ensurePathConnection(u2, u3, { bidirectional: true, postureDir: 'F', curve: true })
+  session.ensurePathConnection(u3, u4, { bidirectional: true, postureDir: 'F', curve: false })
+
+  const assertBidirectionalCoincident = (label) => {
+    const p2 = session.objects.find((o) => o.uid === u2)
+    const p3 = session.objects.find((o) => o.uid === u3)
+    const edge = session.getPathEdge(u2, u3)
+    assert.ok(edge && edge.reverseConn, `${label}: edge must remain bidirectional`)
+    const fwdC1 = { x: p2.position.x + edge.conn.x1, y: p2.position.y + edge.conn.y1 }
+    const fwdC2 = { x: p2.position.x + edge.conn.x2, y: p2.position.y + edge.conn.y2 }
+    const revC1 = { x: p3.position.x + edge.reverseConn.x1, y: p3.position.y + edge.reverseConn.y1 }
+    const revC2 = { x: p3.position.x + edge.reverseConn.x2, y: p3.position.y + edge.reverseConn.y2 }
+    assert.deepEqual(revC1, fwdC2, `${label}: rev C1 must equal fwd C2`)
+    assert.deepEqual(revC2, fwdC1, `${label}: rev C2 must equal fwd C1`)
+  }
+
+  assertBidirectionalCoincident('initial')
+  const beforeEdge = JSON.parse(JSON.stringify(session.getPathEdge(u2, u3)))
+
+  // 1) 模拟画布连续拖拽 p3：p2->p3 与 p3->p2 必须全程重合，且 p2 端控制点 C1 世界坐标不变
+  const p2Before = session.objects.find((o) => o.uid === u2)
+  const c1WorldBefore = { x: p2Before.position.x + beforeEdge.conn.x1, y: p2Before.position.y + beforeEdge.conn.y1 }
+  session.beginObjectDrag()
+  assert.equal(session.setPathPointPositionLive(u3, { x: 4320.4, y: -2450.6 }), true)
+  assertBidirectionalCoincident('mid-drag-1')
+  assert.equal(session.setPathPointPositionLive(u3, { x: 4600, y: -2700 }), true)
+  assertBidirectionalCoincident('mid-drag-2')
+  assert.equal(session.endObjectDrag(), true)
+  assertBidirectionalCoincident('after-drag')
+
+  const afterDragEdge = session.getPathEdge(u2, u3)
+  assert.equal(p2Before.position.x + afterDragEdge.conn.x1, c1WorldBefore.x, 'p2 handle C1 must stay anchored to p2')
+  assert.equal(p2Before.position.y + afterDragEdge.conn.y1, c1WorldBefore.y, 'p2 handle C1 must stay anchored to p2')
+
+  // 单步撤销恢复 p3 位置及双向控制点
+  assert.equal(session.undo(), true)
+  assert.deepEqual(session.objects.find((o) => o.uid === u3).position, { x: 4000, y: -2000 })
+  assert.deepEqual(JSON.parse(JSON.stringify(session.getPathEdge(u2, u3).conn)), beforeEdge.conn)
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(session.getPathEdge(u2, u3).reverseConn)),
+    beforeEdge.reverseConn
+  )
+
+  // 2) 属性面板修改 p3 坐标（updateObject）：同样保持双向贝塞尔重合
+  assert.equal(session.updateObject(u3, { position: { x: 4500, y: -2300 } }).ok, true)
+  assertBidirectionalCoincident('after-updateObject')
+})
+
+test('11. 贝塞尔与直线相切：自动生成相切弯道、拖动 p4/p3 检测与吸附、以及一键对齐切线', () => {
+  const mini = { Header: 'umcl-map3', MapRes: 50, ObsPoints: [[0, 0]], Objs: {} }
+  const session = new MapEditorSession(mini, { txMm: 0, tyMm: 0, yawRad: 0 })
+  const u1 = session.addObject('PathPoint', { x: 0, y: 0 }, { name: 'p1' })
+  const u2 = session.addObject('PathPoint', { x: 2000, y: 0 }, { name: 'p2' })
+  const u3 = session.addObject('PathPoint', { x: 4000, y: -2000 }, { name: 'p3' })
+  const u4 = session.addObject('PathPoint', { x: 4000, y: -4000 }, { name: 'p4' })
+
+  session.ensurePathConnection(u1, u2, { bidirectional: true, postureDir: 'F', curve: false })
+  session.ensurePathConnection(u2, u3, { bidirectional: true, postureDir: 'F', curve: false })
+  session.ensurePathConnection(u3, u4, { bidirectional: true, postureDir: 'F', curve: false })
+
+  // 一键转为贝塞尔弯道时，应自动与 p1-p2（水平向右）及 p3-p4（竖直向下）两端严格相切
+  assert.equal(session.updatePathEdge(u2, u3, { type: 1 }).ok, true)
+  const tangency0 = session.getBezierEdgeTangency(u2, u3)
+  assert.ok(tangency0.start && tangency0.start.isTangent, `p2 end should be tangent, got ${tangency0.start?.angleDiffDeg}`)
+  assert.ok(tangency0.end && tangency0.end.isTangent, `p3 end should be tangent, got ${tangency0.end?.angleDiffDeg}`)
+
+  // 选中 p4 时可检测到与 p2-p3 相切
+  const p4Checks0 = session.getPointTangencyChecks(u4)
+  assert.equal(p4Checks0.length, 1)
+  assert.equal(p4Checks0[0].isTangent, true)
+  assert.ok(p4Checks0[0].angleDiffDeg <= 0.5)
+
+  // 拖动 p4 偏离竖直线（向右偏 400mm）后，立即检出偏角非 0
+  assert.equal(session.updateObject(u4, { position: { x: 4400, y: -4000 } }).ok, true)
+  const p4ChecksOff = session.getPointTangencyChecks(u4)
+  assert.equal(p4ChecksOff.length, 1)
+  assert.equal(p4ChecksOff[0].isTangent, false)
+  assert.ok(p4ChecksOff[0].angleDiffDeg > 10 && p4ChecksOff[0].angleDiffDeg < 13, `expected ~11.3°, got ${p4ChecksOff[0].angleDiffDeg}`)
+
+  // 拖动 p4 靠近出弯切线时，磁吸辅助应将其吸附回 x=4000
+  const p4Rays = session.getTangentSnapRaysForPoint(u4)
+  const snappedP4 = snapPointToTangentRay({ x: 4060, y: -4200 }, p4Rays, 120)
+  assert.ok(snappedP4, 'p4 near exit tangent should snap')
+  assert.equal(snappedP4.pt.x, 4000)
+  assert.equal(snappedP4.pt.y, -4200)
+
+  // 一键对齐 p4 到出弯切线：保持 p3-p4 长度并恢复相切
+  const origDist = Math.hypot(4400 - 4000, -4000 - -2000)
+  const alignPtRes = session.alignPointToTangent(u4, u3, u2)
+  assert.equal(alignPtRes.ok, true)
+  const p4AfterAlign = session.objects.find((o) => o.uid === u4)
+  assert.equal(p4AfterAlign.position.x, 4000)
+  assert.ok(Math.abs(Math.hypot(p4AfterAlign.position.x - 4000, p4AfterAlign.position.y - -2000) - origDist) <= 2)
+  assert.equal(session.getPointTangencyChecks(u4)[0].isTangent, true)
+
+  // 故意把 p4 移到斜方向，测试边属性面板「自动对齐两端切线」反过来让弯道对齐新直线
+  assert.equal(session.updateObject(u4, { position: { x: 4600, y: -4000 } }).ok, true)
+  assert.equal(session.getBezierEdgeTangency(u2, u3).end.isTangent, false)
+  assert.equal(session.updatePathEdge(u2, u3, { alignTangents: true }).ok, true)
+  const tangencyAfter = session.getBezierEdgeTangency(u2, u3)
+  assert.equal(tangencyAfter.start.isTangent, true)
+  assert.equal(tangencyAfter.end.isTangent, true)
+
+  // 续画直线场景：从 p3 获取新点切线吸附射线应与当前出弯方向一致
+  const newPtRays = session.getTangentSnapRaysForNewPoint(u3)
+  assert.equal(newPtRays.length, 1)
+  const p3Pos = session.objects.find((o) => o.uid === u3).position
+  const p4Pos = session.objects.find((o) => o.uid === u4).position
+  const expectedLen = Math.hypot(p4Pos.x - p3Pos.x, p4Pos.y - p3Pos.y)
+  const expectedDirX = (p4Pos.x - p3Pos.x) / expectedLen
+  const expectedDirY = (p4Pos.y - p3Pos.y) / expectedLen
+  assert.ok(Math.abs(newPtRays[0].dir.x - expectedDirX) < 0.02)
+  assert.ok(Math.abs(newPtRays[0].dir.y - expectedDirY) < 0.02)
 })
 
 // 若本机存在真实 28 万点地图 weiron.json，附加一次只读性能与零丢点回归
