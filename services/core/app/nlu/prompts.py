@@ -23,11 +23,12 @@ INTENT_NAMES = {
 
 
 def _format_map_context(map_context: dict | None) -> str:
-    """将当前地图点位/充电桩/可选待机点格式化为提示词上下文。"""
+    """将当前地图点位/充电桩/可选待机点/已保存任务流格式化为提示词上下文。"""
     if not isinstance(map_context, dict):
         return ""
     raw_points = [str(p).strip() for p in (map_context.get("points") or []) if str(p or "").strip()]
     raw_docks = [str(d).strip() for d in (map_context.get("docks") or []) if str(d or "").strip()]
+    raw_flows = [str(f).strip() for f in (map_context.get("flows") or []) if str(f or "").strip()]
     standby = str(map_context.get("standby_point") or "").strip()
     lines: list[str] = []
     if raw_points:
@@ -38,10 +39,15 @@ def _format_map_context(map_context: dict | None) -> str:
         lines.append(f"- 当前地图可用充电桩：{'、'.join(raw_docks[:20])}")
     if standby:
         lines.append(f"- 默认待机点：{standby}（地图无字面「待机点」时兜底对齐到此点位）")
+    if raw_flows:
+        shown_flows = raw_flows[:40]
+        suffix_f = f"（共{len(raw_flows)}个，已展示前40个）" if len(raw_flows) > 40 else ""
+        lines.append(f"- 当前已保存的任务流：{'、'.join(shown_flows)}{suffix_f}")
     if not lines:
         return ""
     return (
-        "\n\n当前地图上下文（用于把口语站点/充电桩名对齐为地图标准名；"
+        "\n\n当前上下文（用于把口语站点/充电桩/任务流名对齐为标准名称；"
+        "若用户说出与「当前已保存的任务流」高度匹配的任务描述，即使没说「执行/运行」，也应优先输出对应的 FLOW_START 并填入精确流程名；"
         "若用户明确说出地图外点名或「不存在的点」，仍输出 GOTO_GOAL 并保留该点名交由后端校验报错，不要输出空列表）：\n"
         + "\n".join(lines)
     )
@@ -84,7 +90,7 @@ def system_prompt(max_intents: int, map_context: dict | None = None) -> str:
 - TASK_RESET 复位任务/货叉复位，slots: {{"needforkreset": true或false}}（提及货叉/叉尺复位时为 true，纯任务复位可省略）
 - CONFIRM 确认 / CANCEL 取消 / ACK_FAILURE 知道了、确认/清除报错弹窗
 - SITE_UNLOCK 解锁、解锁现场、获取控制权（仅车前语音生效） / SITE_LOCK 锁定、结束现场、释放控制权
-- FLOW_START 执行任务流，slots: {{"name": "流程名"}}
+- FLOW_START 执行已保存任务流（用户说「执行XX」或直接口述与上下文「当前已保存的任务流」高度匹配的任务内容时均使用，支持多条 FLOW_START 顺序串联或与其他动作混编），slots: {{"name": "流程名"}}
 - FLOW_PAUSE 暂停任务流 / FLOW_RESUME 继续任务流 / FLOW_CANCEL 取消任务流{ctx_block}
 
 约束：
@@ -100,6 +106,7 @@ def system_prompt(max_intents: int, map_context: dict | None = None) -> str:
   * 说「运回P1」「送到P2点」「放到P2」「去P1放货/卸货」这类运送/放货指令，输出 PLACE_AT(goal)
   * 说「去P1」「前往P1」「回到P1」「回待机点」这类不涉及取放货的移动指令，输出 GOTO_GOAL(goal)
   * 未指定目标点位、直接说「栈板识别取货」「相机取货」时，输出 TASK_GET_PALLET（由后端原地逐项追问高度参数）
+  * 优先匹配已保存任务流：若上下文提供了「当前已保存的任务流」，用户口述的内容与其中一个或多个任务流高度一致（如「从一号厂区A库位拿料」「先从一号厂区A库位拿料，再去二号厂区B库位拿料」），即使没有说「执行/运行」，也要按执行顺序输出对应的 FLOW_START（name 填列表中的精确名称），不要强行拆成不存在的地图点位 PICK_AT
 - 「回待机点/回到待机点/去待机点」必须是 GOTO_GOAL（优先对齐地图上下文里的待机点名称；若上下文里没有，goal 填 "待机点" 交由后端校验），不要输出 IDLE
 - 盲叉、盲叉取货 = TASK_FOLLOW_BACK 且 get_pallet=true（缺起止点即可）；不要收成 TASK_GET_PALLET
 - 站点名优先精确匹配当前地图上下文中的点位名；无地图匹配时去掉尾部「点」字（如 P1点→p1，P4点→p4；「待机点」无地图匹配时可保留「待机点」），字母数字站名用小写；「区」保留（A区）
@@ -131,6 +138,9 @@ def system_prompt(max_intents: int, map_context: dict | None = None) -> str:
 
 输入：栈板识别取货
 输出：{{"intents": [{{"intent": "TASK_GET_PALLET", "slots": {{}}}}]}}
+
+输入：先帮我从一号厂区的A库位拿料，再帮我去二号厂区的B库位拿料
+输出：{{"intents": [{{"intent": "FLOW_START", "slots": {{"name": "去一号厂区的A库位拿料"}}}}, {{"intent": "FLOW_START", "slots": {{"name": "去二号厂区的B库位拿料"}}}}]}}
 
 输入：回到待机点
 输出：{{"intents": [{{"intent": "GOTO_GOAL", "slots": {{"goal": "待机点"}}}}]}}

@@ -9,6 +9,7 @@ run_utterance 遇到应中断复合指令链）。
 - 货叉/TASK_* 走 jarvis 内联路线（/api/control/scheduler）
 - ParamDialogue 统一管：TASK_* 缺参追问 → 集齐汇总确认；货叉超阈值安全确认
 """
+import copy
 import math
 import re
 import time
@@ -32,7 +33,12 @@ from .jarvis.station_names import (
 from .nlu.rules import FORK_INTENTS, MOTION_INTENTS, TASK_INTENTS
 from .taskflow.engine import FlowBusyError, FlowManualModeError
 from .taskflow.matcher import match_flow_name
-from .taskflow.schema import validate as validate_flow
+from .taskflow.schema import (
+    build_units,
+    has_cycle as flow_has_cycle,
+    resolve_entry_unit,
+    validate as validate_flow,
+)
 from .tasks.dialogue import ParamDialogue
 from .tasks.schemas import TASK_SCHEMAS, summary_for, utterance_params_for
 
@@ -44,6 +50,7 @@ FLOW_ELIGIBLE_INTENTS = frozenset({
     "GOTO_GOAL",
     "PICK_AT",
     "PLACE_AT",
+    "FLOW_START",
     "TASK_GET_PALLET",
     "TASK_FOLLOW_BACK",
     "TASK_HEAD",
@@ -1160,12 +1167,27 @@ class IntentExecutor:
             if isinstance(d, (int, float)) and not isinstance(d, bool) and math.isfinite(float(d)):
                 cur_extend = float(d)
 
-        node_specs: list[dict] = []
+        compiled_nodes: list[dict] = []
+        compiled_edges: list[dict] = []
+        compiled_groups: list[list[str]] = []
+        prev_exit_id: str | None = None
+        auto_seq = 0
         step_labels: list[str] = []
 
-        for intent in intent_list:
+        def _attach_linear(specs: list[dict]) -> None:
+            nonlocal prev_exit_id, auto_seq
+            for spec in specs:
+                auto_seq += 1
+                nid = f"n{auto_seq}"
+                compiled_nodes.append({"id": nid, **spec})
+                if prev_exit_id is not None:
+                    compiled_edges.append({"from": prev_exit_id, "to": nid, "on": "success"})
+                prev_exit_id = nid
+
+        for step_idx, intent in enumerate(intent_list):
             iname = intent["name"]
             slots = dict(intent.get("slots") or {})
+            node_specs: list[dict] = []
 
             if iname == "GOTO_GOAL":
                 raw_goal = str(slots.get("goal") or "").strip()
@@ -1593,14 +1615,120 @@ class IntentExecutor:
                 })
                 step_labels.append(lbl)
 
+            elif iname == "FLOW_START":
+                store = self._flow_store
+                if store is None:
+                    return _fail_reason("任务流存储未就绪")
+                raw_fname = str(slots.get("name") or "").strip()
+                if not raw_fname:
+                    return _fail_reason("缺少任务流名称")
+                flow_doc = await store.find_by_name(raw_fname)
+                if flow_doc is None:
+                    best, candidates = match_flow_name(raw_fname, await store.list())
+                    if best is None:
+                        return {
+                            "ok": False,
+                            "error_code": "flow_not_found",
+                            "utterance_key": "fail_flow_not_found",
+                            "utterance_params": {"name": raw_fname},
+                            "speak_kind": "fail",
+                            "speak_style": "fail",
+                        }
+                    if len(candidates) >= 2 and candidates[0]["score"] - candidates[1]["score"] < 0.15:
+                        return {
+                            "ok": False,
+                            "error_code": "flow_ambiguous",
+                            "utterance_key": "fail_flow_ambiguous",
+                            "utterance_params": {
+                                "a": candidates[0]["name"],
+                                "b": candidates[1]["name"],
+                            },
+                            "speak_kind": "fail",
+                            "speak_style": "fail",
+                        }
+                    flow_doc = await store.get(best["id"])
+                    if flow_doc is None:
+                        return {
+                            "ok": False,
+                            "error_code": "flow_not_found",
+                            "utterance_key": "fail_flow_not_found",
+                            "utterance_params": {"name": raw_fname},
+                            "speak_kind": "fail",
+                            "speak_style": "fail",
+                        }
+
+                matched_name = str(flow_doc.get("name") or raw_fname)
+                sub_errs = validate_flow(flow_doc)
+                if sub_errs:
+                    return _fail_reason(f"任务流「{matched_name}」校验失败：" + "；".join(sub_errs))
+
+                sub_nodes = flow_doc.get("nodes") or []
+                sub_edges = flow_doc.get("edges") or []
+                sub_groups = flow_doc.get("parallel_groups") or []
+                sub_ids = [n["id"] for n in sub_nodes]
+                member_of = {m: gi for gi, g in enumerate(sub_groups) for m in g}
+                units, adj, members, entries = build_units(sub_ids, sub_edges, member_of)
+                if flow_has_cycle(units, adj):
+                    return _fail_reason(f"任务流「{matched_name}」为循环流程，请单独执行，暂不支持语音串联组合")
+
+                is_last_step = step_idx == len(intent_list) - 1
+                if not is_last_step:
+                    for sn in sub_nodes:
+                        if sn.get("type") == "wait" and (sn.get("params") or {}).get("time") == -1:
+                            return _fail_reason(f"任务流「{matched_name}」包含无限等待节点，不能串联后续任务")
+
+                entry_u = resolve_entry_unit(flow_doc, units, member_of, entries, has_cycles=False)
+                if entry_u is None or entry_u not in members or not members[entry_u]:
+                    return _fail_reason(f"任务流「{matched_name}」缺少有效入口节点")
+
+                # 沿主成功路径（success 边）找到正常完成出口单元，保留各分支内部 fail 边
+                exit_u = entry_u
+                seen_u = {exit_u}
+                while adj.get(exit_u, {}).get("success") is not None:
+                    nxt_u = adj[exit_u]["success"]
+                    if nxt_u in seen_u:
+                        return _fail_reason(f"任务流「{matched_name}」存在循环，暂不支持语音串联组合")
+                    seen_u.add(nxt_u)
+                    exit_u = nxt_u
+
+                id_map: dict[str, str] = {}
+                for sn in sub_nodes:
+                    auto_seq += 1
+                    new_id = f"n{auto_seq}"
+                    id_map[sn["id"]] = new_id
+                    compiled_nodes.append({
+                        "id": new_id,
+                        "type": sn["type"],
+                        "params": copy.deepcopy(sn.get("params") or {}),
+                    })
+                for se in sub_edges:
+                    compiled_edges.append({
+                        "from": id_map[se["from"]],
+                        "to": id_map[se["to"]],
+                        "on": se["on"],
+                    })
+                for sg in sub_groups:
+                    compiled_groups.append([id_map[m] for m in sg])
+
+                sub_entry_nid = id_map[members[entry_u][0]]
+                sub_exit_nid = id_map[members[exit_u][0]]
+                if prev_exit_id is not None:
+                    compiled_edges.append({"from": prev_exit_id, "to": sub_entry_nid, "on": "success"})
+                prev_exit_id = sub_exit_nid
+
+                cur_lift = None
+                cur_extend = None
+                extend_unknown_after_pallet = True
+                step_labels.append(f"执行任务流{matched_name}")
+
             else:
                 return _fail_reason(f"不支持多步编排的指令：{iname}")
 
-        nodes = [{"id": f"n{i + 1}", **spec} for i, spec in enumerate(node_specs)]
-        edges = [
-            {"from": f"n{i + 1}", "to": f"n{i + 2}", "on": "success"}
-            for i in range(len(nodes) - 1)
-        ]
+            if node_specs:
+                _attach_linear(node_specs)
+
+        nodes = compiled_nodes
+        edges = compiled_edges
         if len(step_labels) == 1:
             summary = step_labels[0]
             confirm_key = "confirm_task"
@@ -1618,6 +1746,8 @@ class IntentExecutor:
             "nodes": nodes,
             "edges": edges,
         }
+        if compiled_groups:
+            flow["parallel_groups"] = compiled_groups
         errs = validate_flow(flow)
         if errs:
             return _fail_reason("任务编排无效：" + "；".join(errs))

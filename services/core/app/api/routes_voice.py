@@ -181,10 +181,12 @@ def _mission(tracer, name, *args, **kwargs) -> None:
 
 
 async def _build_map_context(request: Request, cfg: dict) -> dict | None:
-    """读取当前地图点位与充电桩缓存（含可选 standby_point），供 LLM 对齐站点名。"""
+    """读取当前地图点位、充电桩与已保存任务流名称（含可选 standby_point），供 LLM 对齐站点名与任务流名。"""
     jarvis = getattr(request.app.state, "jarvis", None)
+    flow_store = getattr(request.app.state, "flow_store", None)
     points: list[str] = []
     docks: list[str] = []
+    flows: list[str] = []
     if jarvis is not None:
         try:
             points = list(await jarvis.path_point_names() or [])
@@ -194,10 +196,20 @@ async def _build_map_context(request: Request, cfg: dict) -> dict | None:
             docks = list(await jarvis.dock_names() or [])
         except Exception:
             docks = []
+    if flow_store is not None:
+        try:
+            seen_flows: set[str] = set()
+            for item in await flow_store.list() or []:
+                fname = str((item or {}).get("name") or "").strip()
+                if fname and fname not in seen_flows:
+                    seen_flows.add(fname)
+                    flows.append(fname)
+        except Exception:
+            flows = []
     standby = str((cfg.get("nlu") or {}).get("standby_point") or "").strip()
-    if not points and not docks and not standby:
+    if not points and not docks and not standby and not flows:
         return None
-    return {"points": points, "docks": docks, "standby_point": standby}
+    return {"points": points, "docks": docks, "standby_point": standby, "flows": flows}
 
 
 async def run_utterance(

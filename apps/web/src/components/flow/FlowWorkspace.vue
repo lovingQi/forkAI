@@ -36,6 +36,27 @@
         </template>
       </el-dropdown>
 
+      <el-dropdown trigger="click" :disabled="engineBusy || !flowList.length" @command="onAppendFlow">
+        <el-button :size="ctrlSize" :disabled="engineBusy || !flowList.length" data-testid="flow-append-btn">
+          载入组合
+        </el-button>
+        <template #dropdown>
+          <el-dropdown-menu data-testid="flow-append-menu">
+            <el-dropdown-item
+              v-for="f in flowList"
+              :key="`append-${f.id}`"
+              :command="f.id"
+              :data-testid="`flow-append-item-${f.id}`"
+            >
+              <div class="tpl-opt">
+                <strong>{{ f.name }}</strong>
+                <span>{{ f.nodes }} 节点 · 载入并追加到当前画布</span>
+              </div>
+            </el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
+
       <el-button :size="ctrlSize" type="primary" @click="onSave" :disabled="engineBusy">保存</el-button>
       <el-button :size="ctrlSize" @click="onSaveAs" :disabled="engineBusy || !nodes.length">另存为</el-button>
       <el-button :size="ctrlSize" type="danger" plain @click="onDelete" :disabled="engineBusy || !flowId">删除</el-button>
@@ -1067,6 +1088,155 @@ async function onApplyTemplate(tplId: string) {
   applyFlow(built, false)
   onAutoLayout()
   ElMessage.success(`已套用模板「${tpl.label}」，请检查点位参数后保存`)
+}
+
+// ---- 载入组合：将已有任务流的节点与连线合并追加到当前画布 ----
+function findMainSuccessTailId(): string {
+  if (selectedId.value && outEdgeCount(selectedId.value, 'success') === 0) {
+    return selectedId.value
+  }
+  const start = effectiveEntryId.value
+  if (!start) return ''
+  let cur = start
+  const seen = new Set<string>([cur])
+  while (true) {
+    const nxt = edges.value.find(
+      (e) => e.source === cur && e.data?.on === 'success' && !loopBackEdgeIds.value.has(e.id)
+    )
+    if (!nxt || seen.has(nxt.target)) break
+    seen.add(nxt.target)
+    cur = nxt.target
+  }
+  return outEdgeCount(cur, 'success') === 0 ? cur : ''
+}
+
+function flowDefHasCycle(src: FlowDef): boolean {
+  const adj = new Map<string, string[]>()
+  for (const n of src.nodes || []) adj.set(n.id, [])
+  for (const e of src.edges || []) {
+    if (adj.has(e.from) && adj.has(e.to)) adj.get(e.from)!.push(e.to)
+  }
+  const state = new Map<string, number>() // 0=unvisited, 1=visiting, 2=done
+  const dfs = (u: string): boolean => {
+    state.set(u, 1)
+    for (const v of adj.get(u) || []) {
+      const st = state.get(v) || 0
+      if (st === 1) return true
+      if (st === 0 && dfs(v)) return true
+    }
+    state.set(u, 2)
+    return false
+  }
+  for (const n of src.nodes || []) {
+    if ((state.get(n.id) || 0) === 0 && dfs(n.id)) return true
+  }
+  return false
+}
+
+async function onAppendFlow(id: string) {
+  if (engineBusy.value || !id) return
+  let src: FlowDef
+  try {
+    src = await getFlow(id)
+  } catch (e: any) {
+    ElMessage.error(e?.message || '读取待载入任务流失败')
+    return
+  }
+  const srcNodes = src.nodes || []
+  const srcEdges = src.edges || []
+  if (!srcNodes.length) {
+    ElMessage.warning('该任务流为空，无可载入节点')
+    return
+  }
+
+  // 解析源流程起点
+  const srcIdSet = new Set(srcNodes.map((n) => n.id))
+  const indeg = new Map<string, number>()
+  for (const n of srcNodes) indeg.set(n.id, 0)
+  for (const e of srcEdges) {
+    if (srcIdSet.has(e.from) && srcIdSet.has(e.to)) {
+      indeg.set(e.to, (indeg.get(e.to) || 0) + 1)
+    }
+  }
+  let srcEntryId = src.entry && srcIdSet.has(src.entry) ? src.entry : ''
+  if (!srcEntryId) {
+    const zeroIn = srcNodes.find((n) => (indeg.get(n.id) || 0) === 0)
+    srcEntryId = zeroIn ? zeroIn.id : srcNodes[0].id
+  }
+
+  // 找源流程沿 success 边的尾节点（用于载入后自动选中，便于连续载入第 2/3 个子流）
+  let srcTailId = srcEntryId
+  const seenSrc = new Set<string>([srcTailId])
+  while (true) {
+    const out = srcEdges.find((e) => e.from === srcTailId && e.on === 'success')
+    if (!out || !srcIdSet.has(out.to) || seenSrc.has(out.to)) break
+    seenSrc.add(out.to)
+    srcTailId = out.to
+  }
+
+  const srcPositions = src.ui?.positions || {}
+  const rawPos = new Map<string, { x: number; y: number }>()
+  let minX = Infinity
+  let minY = Infinity
+  srcNodes.forEach((n, idx) => {
+    const p = srcPositions[n.id] || { x: 60 + idx * 290, y: 120 }
+    rawPos.set(n.id, p)
+    if (p.x < minX) minX = p.x
+    if (p.y < minY) minY = p.y
+  })
+  if (!Number.isFinite(minX)) minX = 60
+  if (!Number.isFinite(minY)) minY = 120
+
+  const tailId = autoChain.value && nodes.value.length > 0 ? findMainSuccessTailId() : ''
+  const tailNode = tailId ? nodes.value.find((n) => n.id === tailId) : undefined
+  let baseX = 60
+  let baseY = 120
+  if (nodes.value.length > 0) {
+    const maxCurX = nodes.value.reduce((acc, n) => Math.max(acc, n.position.x), 60)
+    baseX = Math.round(maxCurX + 290)
+    baseY = tailNode ? Math.round(tailNode.position.y) : 120
+  }
+
+  pushHistory()
+  syncSeqFromNodes()
+  const idMap = new Map<string, string>()
+  const addedNodes = srcNodes.map((n) => {
+    const p = rawPos.get(n.id) || { x: minX, y: minY }
+    const created = createNodeObject(
+      n.type,
+      { x: Math.round(baseX + (p.x - minX)), y: Math.round(baseY + (p.y - minY)) },
+      n.params || {}
+    )
+    idMap.set(n.id, created.id)
+    return created
+  })
+  const addedEdges = srcEdges
+    .filter((e) => idMap.has(e.from) && idMap.has(e.to))
+    .map((e) => makeEdge(idMap.get(e.from)!, idMap.get(e.to)!, e.on))
+
+  const newEntryId = idMap.get(srcEntryId)!
+  const newTailId = idMap.get(srcTailId) || addedNodes[addedNodes.length - 1].id
+  let chained = false
+  if (tailId && outEdgeCount(tailId, 'success') === 0) {
+    addedEdges.unshift(makeEdge(tailId, newEntryId, 'success'))
+    chained = true
+  }
+
+  nodes.value = [...nodes.value, ...addedNodes]
+  edges.value = [...edges.value, ...addedEdges]
+  if (!entryNodeId.value) entryNodeId.value = newEntryId
+  selectedId.value = newTailId
+  void nextTick(() => fitView({ padding: 0.22, maxZoom: 1.0, duration: 220 }))
+
+  if (flowDefHasCycle(src)) {
+    ElMessage.warning(
+      `已载入「${src.name}」（${addedNodes.length} 节点），该流程含循环边，如需继续串联请检查或断开回环`
+    )
+  } else if (chained) {
+    ElMessage.success(`已载入并串联「${src.name}」（${addedNodes.length} 节点）`)
+  } else {
+    ElMessage.success(`已载入「${src.name}」（${addedNodes.length} 节点）`)
+  }
 }
 
 // ---- 新建 / 加载 / 保存 / 另存为 / 删除 ----

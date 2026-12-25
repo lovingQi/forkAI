@@ -767,6 +767,138 @@ async def run_unit_tests() -> None:
         f"pick={r18_pick} place={r18_place} gp={r18_gp_empty}",
     )
 
+    # 19. 语音串联多个已保存任务流（含上下文注入、自然口语不吞词、失败边保留、循环/无限等待拦截）
+    p_flows = system_prompt(
+        5,
+        map_context={
+            "points": ["p1", "p2", "p0"],
+            "docks": ["1号充电桩"],
+            "standby_point": "p0",
+            "flows": ["去一号厂区的A库位拿料", "去二号厂区的B库位拿料"],
+        },
+    )
+    ok_19a = (
+        "当前已保存的任务流：去一号厂区的A库位拿料、去二号厂区的B库位拿料" in p_flows
+        and rule_route("从一号厂区A库位拿料")[0] == "need_llm"
+        and rule_route("从一号厂区A库位拿料去二号厂区B库位拿料")[0] == "need_llm"
+        and rule_route("先帮我从一号厂区的A库位拿料，再帮我去二号厂区的B库位拿料")[0] == "need_llm"
+        and rule_route("执行流程A再执行流程B")[0] == "need_llm"
+    )
+    check("19a.任务流上下文注入Prompt且口语拿料/串联句不被贪婪规则吞噬", ok_19a)
+
+    _cfg, _sessions, jarvis19, engine19, ex19, cid19 = make_env(["p1", "p2", "p0"], standby_point="p0")
+    store19 = ex19._flow_store
+    await store19.create({
+        "name": "去一号厂区的A库位拿料",
+        "nodes": [
+            {"id": "n1", "type": "auto_drive", "params": {"goal_name": "p1"}},
+            {"id": "n2", "type": "focklift", "params": {"pos": 150, "wait": 20, "tolerance": 20}},
+            {"id": "n3", "type": "charge", "params": {"goal": "auto", "side": 0, "angle": 5, "waitTime": 10}},
+        ],
+        "edges": [
+            {"from": "n1", "to": "n2", "on": "success"},
+            {"from": "n1", "to": "n3", "on": "fail"},
+        ],
+    })
+    await store19.create({
+        "name": "去二号厂区的B库位拿料",
+        "nodes": [
+            {"id": "n1", "type": "auto_drive", "params": {"goal_name": "p2"}},
+            {"id": "n2", "type": "focklift", "params": {"pos": 180, "wait": 20, "tolerance": 20}},
+        ],
+        "edges": [{"from": "n1", "to": "n2", "on": "success"}],
+    })
+    await store19.create({
+        "name": "无限循环搬运",
+        "entry": "n1",
+        "loop": {"max_iterations": 0},
+        "nodes": [
+            {"id": "n1", "type": "auto_drive", "params": {"goal_name": "p1"}},
+            {"id": "n2", "type": "auto_drive", "params": {"goal_name": "p2"}},
+        ],
+        "edges": [
+            {"from": "n1", "to": "n2", "on": "success"},
+            {"from": "n2", "to": "n1", "on": "success"},
+        ],
+    })
+    await store19.create({
+        "name": "无限等待流程",
+        "nodes": [
+            {"id": "n1", "type": "auto_drive", "params": {"goal_name": "p1"}},
+            {"id": "n2", "type": "wait", "params": {"time": -1}},
+        ],
+        "edges": [{"from": "n1", "to": "n2", "on": "success"}],
+    })
+
+    ctx19 = {"client_id": cid19, "channel": "ptt", "wake_ok": True, "text": ""}
+    # 单步 FLOW_START 不走复合编排，保持原有单流确认
+    single_flow_intents = [{"name": "FLOW_START", "slots": {"name": "去一号厂区的A库位拿料"}, "raw_text": ""}]
+    check("19b.单条FLOW_START保持原单流确认入口", not ex19.can_compile_compound_plan(single_flow_intents))
+
+    # 两条已保存任务流 + 回待机点串联执行
+    chained_intents = [
+        {"name": "FLOW_START", "slots": {"name": "去一号厂区的A库位拿料"}, "raw_text": ""},
+        {"name": "FLOW_START", "slots": {"name": "去二号厂区的B库位拿料"}, "raw_text": ""},
+        {"name": "GOTO_GOAL", "slots": {"goal": "待机点"}, "raw_text": ""},
+    ]
+    check("19c.多条FLOW_START混编进入复合编排", ex19.can_compile_compound_plan(chained_intents))
+    r19 = await ex19.handle_compound_plan(chained_intents, ctx19)
+    utt19 = render(r19["utterance_key"], r19.get("utterance_params") or {})
+    await ex19.handle({"name": "CONFIRM", "slots": {}, "raw_text": "确认"}, {**ctx19, "text": "确认"})
+    st19 = await wait_engine_terminal(engine19)
+    seq19 = [
+        (r["node"].get("cmd"), r["node"].get("goal_name") if r["node"].get("cmd") == "auto_drive" else r["node"].get("pos"))
+        for r in jarvis19.routes_started
+    ]
+    ok_19d = (
+        r19["ok"]
+        and r19.get("plan_segments") == 3
+        and "第1步执行任务流去一号厂区的A库位拿料" in utt19
+        and "第2步执行任务流去二号厂区的B库位拿料" in utt19
+        and "第3步前往p0" in utt19
+        and st19["flowStatus"] == "succeeded"
+        and seq19 == [
+            ("auto_drive", "p1"),
+            ("focklift", 150),
+            ("auto_drive", "p2"),
+            ("focklift", 180),
+            ("auto_drive", "p0"),
+        ]
+    )
+    check("19d.两任务流+回待机点按序执行完成（保留内部fail边不影响主链路）", ok_19d, f"utt={utt19!r} seq={seq19}")
+
+    # 循环流程与无限等待流程串联拦截
+    r19_loop = await ex19.handle_compound_plan(
+        [
+            {"name": "FLOW_START", "slots": {"name": "无限循环搬运"}, "raw_text": ""},
+            {"name": "GOTO_GOAL", "slots": {"goal": "p0"}, "raw_text": ""},
+        ],
+        ctx19,
+    )
+    r19_wait = await ex19.handle_compound_plan(
+        [
+            {"name": "FLOW_START", "slots": {"name": "无限等待流程"}, "raw_text": ""},
+            {"name": "FLOW_START", "slots": {"name": "去二号厂区的B库位拿料"}, "raw_text": ""},
+        ],
+        ctx19,
+    )
+    r19_miss = await ex19.handle_compound_plan(
+        [
+            {"name": "FLOW_START", "slots": {"name": "不存在的流程"}, "raw_text": ""},
+            {"name": "FLOW_START", "slots": {"name": "去二号厂区的B库位拿料"}, "raw_text": ""},
+        ],
+        ctx19,
+    )
+    check(
+        "19e.循环流/无限等待流/不存在流串联均被安全拦截",
+        (not r19_loop["ok"])
+        and "循环流程" in (r19_loop.get("utterance_params") or {}).get("reason", "")
+        and (not r19_wait["ok"])
+        and "无限等待" in (r19_wait.get("utterance_params") or {}).get("reason", "")
+        and r19_miss.get("error_code") == "flow_not_found",
+        f"loop={r19_loop} wait={r19_wait} miss={r19_miss}",
+    )
+
 
 async def run_mock_e2e() -> None:
     """对接运行中的 mock-jarvis(:8080) + forkai-core(:19000) 做 HTTP/FlowEngine 闭环验证。"""

@@ -31,13 +31,13 @@ _COMPOUND_CLAUSE_RE = re.compile(
 )
 # 贪婪站点捕获规则（GOTO_GOAL/TASK_FOLLOW_BACK）槽位中不应出现的动作词/复合衔接词
 _GREEDY_SLOT_ACTION_RE = re.compile(
-    r"取货|叉货|送货|送到|送回|运回|运到|放货|放到|卸货|卸到|叉取|栈板|盲叉|充电|回充|复位|旋转|掉头|"
+    r"取货|叉货|拿料|上料|下料|搬运|转运|送货|送到|送回|运回|运到|放货|放到|卸货|卸到|叉取|栈板|盲叉|充电|回充|复位|旋转|掉头|"
     r"左转|右转|前进|后退|倒车|升起|放下|升叉|降叉|升到|降到|伸出|收回|伸叉|收叉|"
-    r"前往|回到|再去|再回|再送|再取|再升|再降|再伸|再缩|先去|先到"
+    r"前往|回到|再去|再回|再送|再取|再升|再降|再伸|再缩|先去|先到|任务流|流程"
 )
 _GREEDY_STATION_INTENTS = frozenset({"GOTO_GOAL", "TASK_FOLLOW_BACK"})
 # FLOW_START 流程名允许包含「取货/回充/充电」等业务词，仅拦截明显跨步衔接词
-_FLOW_CHAIN_RE = re.compile(r"再去|再回|再送|再取|再升|再降|再伸|再缩")
+_FLOW_CHAIN_RE = re.compile(r"再执行|再运行|再开始|再从|再帮|再去|再回|再送|再取|再升|再降|再伸|再缩")
 
 _SLOT_REQUIRED = {
     "TASK_HEAD": {"angle": (int, float)},
