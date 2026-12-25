@@ -11,7 +11,7 @@ import re
 import time
 
 from fastapi import APIRouter, Depends, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from ..asr.cloud import (
     ASRError,
@@ -231,6 +231,114 @@ async def _build_map_context(request: Request, cfg: dict) -> dict | None:
     }
 
 
+def _audit_of(req):
+    return getattr(req.app.state, "voice_audit", None)
+
+
+def _compact_context(map_ctx: dict | None, req) -> dict | None:
+    jarvis = getattr(req.app.state, "jarvis", None)
+    cached_st = getattr(jarvis, "_state_cache", None) if jarvis is not None else None
+    map_name = str((cached_st or {}).get("map_name") or "").strip() if isinstance(cached_st, dict) else ""
+    if not map_ctx and not map_name:
+        return None
+    mc = map_ctx or {}
+    pts = list(mc.get("points") or [])
+    return {
+        "mapName": map_name or None,
+        "pointsCount": len(pts),
+        "points": pts[:60],
+        "pointAliases": mc.get("point_aliases") or {},
+        "flows": list(mc.get("flows") or [])[:40],
+        "standbyPoint": mc.get("standby_point") or None,
+    }
+
+
+def _record_utterance_audit(
+    req,
+    *,
+    trace_id: str | None,
+    client_id: str,
+    channel: str,
+    raw_input: str,
+    after_wake: str,
+    corrected: str,
+    dlg_before: str | None,
+    asr_info: dict | None,
+    map_ctx: dict | None,
+    nlu_meta: dict,
+    wire_intents: list,
+    compiled_as_compound: bool,
+    plan_segments: int | None,
+    plan_nodes: list | None,
+    out: dict,
+    awaiting: bool,
+    t_start: float,
+) -> None:
+    audit = _audit_of(req)
+    if audit is None:
+        return
+    via = nlu_meta.get("via") or nlu_meta.get("source") or "unknown"
+    first_name = (wire_intents[0].get("name") if wire_intents else None) or (out.get("intent") or {}).get("name")
+    user_decision = None
+    reply_to = None
+    if dlg_before == "confirm" and first_name in ("CONFIRM", "CANCEL"):
+        user_decision = "confirmed" if first_name == "CONFIRM" else "cancelled"
+        reply_to = audit.pop_pending(client_id)
+    elif awaiting:
+        audit.mark_awaiting(client_id, trace_id, corrected, str(out.get("utterance") or ""))
+    elif dlg_before == "confirm":
+        # 用户在待确认期间直接改说新指令，清掉旧待确认记录
+        audit.clear_pending(client_id)
+
+    entry: dict = {
+        "traceId": trace_id,
+        "clientId": client_id,
+        "channel": channel,
+        "dialogStageBefore": dlg_before,
+        "rawInput": raw_input,
+        "afterWakeStrip": after_wake,
+        "correctedText": corrected,
+        "asrChanged": corrected != after_wake,
+        "asr": asr_info or {"source": "text", "rawText": raw_input},
+        "context": _compact_context(map_ctx, req),
+        "nlu": {
+            "via": via,
+            "ruleMatched": nlu_meta.get("ruleMatched"),
+            "ruleCandidate": nlu_meta.get("ruleCandidate"),
+            "model": nlu_meta.get("model"),
+            "ms": nlu_meta.get("ms") if nlu_meta.get("ms") is not None else nlu_meta.get("dur_ms"),
+            "thinking": nlu_meta.get("thinking"),
+            "finish": nlu_meta.get("finish"),
+            "error": nlu_meta.get("error"),
+            "rawContent": nlu_meta.get("rawContent"),
+            "reasoningPreview": nlu_meta.get("reasoningPreview"),
+            "rawExtracted": nlu_meta.get("rawExtracted"),
+            "droppedIntents": nlu_meta.get("droppedIntents") or [],
+            "finalIntents": wire_intents,
+        },
+        "plan": {
+            "compiledAsCompound": compiled_as_compound,
+            "segments": plan_segments,
+            "nodeCount": len(plan_nodes) if isinstance(plan_nodes, list) else 0,
+            "nodes": plan_nodes or [],
+        },
+        "result": {
+            "succeed": bool(out.get("succeed", False)),
+            "awaiting": bool(awaiting),
+            "errorCode": out.get("errorCode"),
+            "utterance": str(out.get("utterance") or ""),
+            "totalMs": int((time.perf_counter() - t_start) * 1000),
+        },
+    }
+    if user_decision:
+        entry["userDecision"] = user_decision
+    if isinstance(reply_to, dict):
+        entry["replyToTraceId"] = reply_to.get("traceId")
+        entry["replyToText"] = reply_to.get("text")
+        entry["replyToUtterance"] = reply_to.get("utterance")
+    audit.record(entry)
+
+
 async def run_utterance(
     request: Request,
     client_id: str,
@@ -239,7 +347,10 @@ async def run_utterance(
     trace_id: str | None = None,
     *,
     force_rule: bool = False,
+    asr_info: dict | None = None,
 ) -> dict:
+    t_start = time.perf_counter()
+    raw_input_text = text
     cfg = request.app.state.cfg
     sessions = request.app.state.sessions
     bus = request.app.state.bus
@@ -319,10 +430,12 @@ async def run_utterance(
 
     # 离线 KWS 快捷指令：直接走本地规则（0ms，不走云端 LLM）
     dlg_session = executor._dialogue.current(client_id)
+    dlg_before = dlg_session.get("stage") if isinstance(dlg_session, dict) else None
+    map_ctx: dict | None = None
     if force_rule:
         hit = parse_intent_rule(corrected)
         intent_list = [hit] if hit.get("name") != "UNKNOWN" else []
-        nlu_meta = {"source": "rule", "dur_ms": 0}
+        nlu_meta = {"via": "rule", "source": "rule", "ruleMatched": hit.get("name"), "dur_ms": 0}
     # 多轮追问/确认挂起期：追问续答与确认/取消/停止直达本地规则，不走云端 LLM
     # （避免关规则快路径时 LLM 对「95」「要」「不要」「p1点」返回空数组 [] 导致续答被吞，同时消除每轮等待延迟）
     elif dlg_session is not None and dlg_session.get("stage") == "collect":
@@ -331,12 +444,12 @@ async def run_utterance(
             intent_list = [hit]
         else:
             intent_list = [{"name": "UNKNOWN", "slots": {}, "raw_text": corrected}]
-        nlu_meta = {"source": "rule", "dur_ms": 0}
+        nlu_meta = {"via": "rule", "source": "rule", "ruleMatched": intent_list[0].get("name"), "dur_ms": 0}
     elif dlg_session is not None and dlg_session.get("stage") == "confirm":
         hit = parse_intent_rule(corrected)
         if hit.get("name") in ("STOP", "CANCEL", "FLOW_CANCEL", "CONFIRM"):
             intent_list = [hit]
-            nlu_meta = {"source": "rule", "dur_ms": 0}
+            nlu_meta = {"via": "rule", "source": "rule", "ruleMatched": hit.get("name"), "dur_ms": 0}
         else:
             map_ctx = await _build_map_context(request, cfg)
             intent_list = await parse_intent(
@@ -369,12 +482,33 @@ async def run_utterance(
 
     if not intent_list:
         unknown = {"name": "UNKNOWN", "slots": {}, "raw_text": corrected}
-        return {
+        out_empty = {
             "succeed": True,
             "intent": _wire_intent(unknown),
             "utterance": "",
             "intents": [],
         }
+        _record_utterance_audit(
+            request,
+            trace_id=trace_id,
+            client_id=client_id,
+            channel=channel,
+            raw_input=raw_input_text,
+            after_wake=text,
+            corrected=corrected,
+            dlg_before=dlg_before,
+            asr_info=asr_info,
+            map_ctx=map_ctx,
+            nlu_meta=nlu_meta,
+            wire_intents=[],
+            compiled_as_compound=False,
+            plan_segments=None,
+            plan_nodes=None,
+            out=out_empty,
+            awaiting=False,
+            t_start=t_start,
+        )
+        return out_empty
 
     if intent_list[0]["name"] == LLM_FAIL:
         utterance = render("fail_nlu")
@@ -414,6 +548,26 @@ async def run_utterance(
         if spoken["engine"]:
             out["ttsEngine"] = spoken["engine"]
         out["target"] = "device"
+        _record_utterance_audit(
+            request,
+            trace_id=trace_id,
+            client_id=client_id,
+            channel=channel,
+            raw_input=raw_input_text,
+            after_wake=text,
+            corrected=corrected,
+            dlg_before=dlg_before,
+            asr_info=asr_info,
+            map_ctx=map_ctx,
+            nlu_meta=nlu_meta,
+            wire_intents=[],
+            compiled_as_compound=False,
+            plan_segments=None,
+            plan_nodes=None,
+            out=out,
+            awaiting=False,
+            t_start=t_start,
+        )
         return out
 
     wire_intents = [_wire_intent(i) for i in intent_list]
@@ -505,12 +659,34 @@ async def run_utterance(
                 "wake_armed", {"clientId": client_id, "until": now_ms() + cfg["wakeArmMs"]}
             )
         out["intents"] = wire_intents
+        _record_utterance_audit(
+            request,
+            trace_id=trace_id,
+            client_id=client_id,
+            channel=channel,
+            raw_input=raw_input_text,
+            after_wake=text,
+            corrected=corrected,
+            dlg_before=dlg_before,
+            asr_info=asr_info,
+            map_ctx=map_ctx,
+            nlu_meta=nlu_meta,
+            wire_intents=wire_intents,
+            compiled_as_compound=True,
+            plan_segments=result.get("plan_segments"),
+            plan_nodes=result.get("plan_nodes"),
+            out=out,
+            awaiting=bool(result.get("awaiting")),
+            t_start=t_start,
+        )
         return out
 
     # 复合指令（非全可入流组合，如查询+动作、或单步指令）：按顺序逐个执行，任一失败即中断并播报该失败；
     # 遇到 awaiting（追问/待确认挂起）也中断，等用户下一轮应答；
     # 每个意图的 TTS 话术依次广播（保持原 broadcast 节奏）
     finished = True
+    any_awaiting = False
+    last_plan_nodes = None
     for idx, intent in enumerate(intent_list):
         _mission(tracer, "mission_step", trace_id, f"s{idx}", "running")
         result = await executor.handle(intent, ctx)
@@ -557,9 +733,11 @@ async def run_utterance(
             del out["audioBase64"]
         if result.get("plan_nodes"):
             out["planNodes"] = result["plan_nodes"]
+            last_plan_nodes = result["plan_nodes"]
         utterance_text = utterance or ""
         if result.get("awaiting"):
             finished = False
+            any_awaiting = True
             _mission(tracer, "mission_step", trace_id, f"s{idx}", "waiting", utterance_text)
             _emit(tracer, "ASK", utterance_text or "等待确认", status="warn", trace_id=trace_id)
             for j in range(idx + 1, len(intent_list)):
@@ -598,7 +776,67 @@ async def run_utterance(
             "wake_armed", {"clientId": client_id, "until": now_ms() + cfg["wakeArmMs"]}
         )
     out["intents"] = wire_intents
+    _record_utterance_audit(
+        request,
+        trace_id=trace_id,
+        client_id=client_id,
+        channel=channel,
+        raw_input=raw_input_text,
+        after_wake=text,
+        corrected=corrected,
+        dlg_before=dlg_before,
+        asr_info=asr_info,
+        map_ctx=map_ctx,
+        nlu_meta=nlu_meta,
+        wire_intents=wire_intents,
+        compiled_as_compound=False,
+        plan_segments=None,
+        plan_nodes=last_plan_nodes,
+        out=out,
+        awaiting=any_awaiting,
+        t_start=t_start,
+    )
     return out
+
+
+@router.get("/api/voice/audit")
+async def voice_audit_query(
+    request: Request,
+    date: str | None = None,
+    limit: int = 200,
+    onlyProblems: bool = False,
+    _client_id: str = Depends(auth),
+):
+    audit = _audit_of(request)
+    if audit is None:
+        return JSONResponse(status_code=503, content={"succeed": False, "error": "audit_unavailable"})
+    try:
+        data = await asyncio.to_thread(audit.query, day=date, limit=limit, only_problems=onlyProblems)
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"succeed": False, "error": "invalid_date", "message": str(exc)})
+    return {"succeed": True, **data}
+
+
+@router.get("/api/voice/audit/export")
+async def voice_audit_export(
+    request: Request,
+    date: str | None = None,
+    _client_id: str = Depends(auth),
+):
+    audit = _audit_of(request)
+    if audit is None:
+        return JSONResponse(status_code=503, content={"succeed": False, "error": "audit_unavailable"})
+    try:
+        path = audit.file_for_day(date)
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"succeed": False, "error": "invalid_date", "message": str(exc)})
+    content = path.read_bytes() if path.is_file() else b""
+    filename = f"voice_audit_{path.stem}.jsonl"
+    return Response(
+        content=content,
+        media_type="application/x-ndjson; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.post("/api/voice/text")
@@ -849,7 +1087,7 @@ async def ws_audio(ws: WebSocket):
             del out["audioBase64"]
         return out
 
-    async def run_final(text: str, trace_id: str | None) -> None:
+    async def run_final(text: str, trace_id: str | None, asr_meta: dict | None = None) -> None:
         text = text.strip()
         if not text:
             await skip_empty_asr("empty_transcription")
@@ -857,7 +1095,7 @@ async def ws_audio(ws: WebSocket):
         bus.broadcast(
             "asr_final", {"clientId": client_id, "channel": channel, "text": text}
         )
-        out = await run_utterance(ws, client_id, channel, text, trace_id)
+        out = await run_utterance(ws, client_id, channel, text, trace_id, asr_info=asr_meta)
         await _ws_send_json(ws, {"type": "final", "text": text, **out})
 
     try:
@@ -967,6 +1205,29 @@ async def ws_audio(ws: WebSocket):
                     )
                     continue
                 out = await speak_asr_fail()
+                audit = _audit_of(ws)
+                if audit is not None:
+                    audit.record({
+                        "traceId": tid,
+                        "clientId": client_id,
+                        "channel": channel,
+                        "rawInput": "",
+                        "afterWakeStrip": "",
+                        "correctedText": "",
+                        "asrChanged": False,
+                        "asr": {
+                            "source": "asr",
+                            "model": model,
+                            "ms": int((time.perf_counter() - t_asr) * 1000),
+                            "audioMs": stats["ms"],
+                            "peak": stats["peak"],
+                            "rawText": "",
+                            "error": reason,
+                        },
+                        "nlu": {"via": "skipped"},
+                        "plan": {"compiledAsCompound": False, "nodeCount": 0, "nodes": []},
+                        "result": {"succeed": False, "awaiting": False, "errorCode": "asr_failed", "utterance": out.get("utterance", "")},
+                    })
                 await _ws_send_json(ws, {"type": "final", "text": "", **out})
                 continue
             heard = (text or "").strip()
@@ -989,7 +1250,19 @@ async def ws_audio(ws: WebSocket):
                 else:
                     await _ws_send_json(ws, {"type": "final", "text": heard, "succeed": True})
                 continue
-            await run_final(text, tid)
+            await run_final(
+                text,
+                tid,
+                {
+                    "source": "asr",
+                    "model": model,
+                    "ms": asr_ms,
+                    "audioMs": stats["ms"],
+                    "peak": stats["peak"],
+                    "rawText": heard,
+                    "error": None,
+                },
+            )
     except WebSocketDisconnect:
         pass
     except RuntimeError:
@@ -1412,7 +1685,22 @@ async def ws_wake(ws: WebSocket):
 
                 bus.broadcast("asr_final", {"clientId": client_id, "channel": "cabin", "text": heard})
                 _arm_for_dialog(cont_s if cont_s > 0 else 10)
-                out = await run_utterance(ws, client_id, "cabin", heard, tid)
+                out = await run_utterance(
+                    ws,
+                    client_id,
+                    "cabin",
+                    heard,
+                    tid,
+                    asr_info={
+                        "source": "asr_wake",
+                        "model": model,
+                        "ms": asr_ms,
+                        "audioMs": stats["ms"],
+                        "peak": stats["peak"],
+                        "rawText": heard,
+                        "error": None,
+                    },
+                )
                 await _ws_send_json(
                     ws,
                     {

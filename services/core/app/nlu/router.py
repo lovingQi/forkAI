@@ -239,8 +239,19 @@ async def parse_intent(
 ) -> list:
     cfg = cfg if cfg is not None else (getattr(llm, "_cfg", None) if llm is not None else {})
     via, intents = rule_route(text, cfg)
+    rule_candidate = intents[0]["name"] if intents else None
     if via == "rule":
-        _fill_meta(meta, via="rule", model=None, ms=None, error=None)
+        _fill_meta(
+            meta,
+            via="rule",
+            ruleMatched=rule_candidate,
+            model=None,
+            ms=None,
+            error=None,
+            rawContent=None,
+            rawExtracted=None,
+            droppedIntents=[],
+        )
         _log("rule", text, [i["name"] for i in intents])
         return intents
 
@@ -275,13 +286,17 @@ async def parse_intent(
         _fill_meta(
             meta,
             via="llm_fail",
+            ruleCandidate=rule_candidate,
             model=info.get("model"),
             ms=info.get("ms", elapsed),
             error=info.get("error") or "失败",
             finish=info.get("finish"),
             thinking=info.get("thinking"),
             contentPreview=info.get("contentPreview"),
+            rawContent=info.get("rawContent"),
             reasoningPreview=info.get("reasoningPreview"),
+            rawExtracted=None,
+            droppedIntents=[],
         )
         _log("llm_fail", text, [LLM_FAIL])
         return _fail(text)
@@ -290,28 +305,36 @@ async def parse_intent(
     map_names = (map_context or {}).get("points") if isinstance(map_context, dict) else None
     point_aliases = (map_context or {}).get("point_aliases") if isinstance(map_context, dict) else None
     valid = []
+    dropped = []
     for e in extracted:
         name = e.get("intent")
         slots = e.get("slots") if isinstance(e.get("slots"), dict) else {}
         if name not in INTENT_NAMES or name == LLM_FAIL:
+            dropped.append({"intent": name, "slots": slots, "reason": "unknown_intent"})
             continue
         if not _slots_sane(name, slots):
+            dropped.append({"intent": name, "slots": slots, "reason": "invalid_slots"})
+            continue
+        if len(valid) >= max_n:
+            dropped.append({"intent": name, "slots": slots, "reason": "exceeds_max_intents"})
             continue
         valid.append({
             "name": name,
             "slots": sanitize_slots(name, slots, cfg, map_names=map_names, point_aliases=point_aliases),
             "raw_text": text,
         })
-        if len(valid) >= max_n:
-            break
 
     common = {
+        "ruleCandidate": rule_candidate,
         "model": info.get("model"),
         "ms": info.get("ms", elapsed),
         "finish": info.get("finish"),
         "thinking": info.get("thinking"),
         "contentPreview": info.get("contentPreview"),
+        "rawContent": info.get("rawContent"),
         "reasoningPreview": info.get("reasoningPreview"),
+        "rawExtracted": extracted,
+        "droppedIntents": dropped,
     }
     if not valid:
         _fill_meta(meta, via="llm_empty", error=None, **common)

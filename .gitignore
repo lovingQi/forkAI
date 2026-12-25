@@ -41,6 +41,7 @@ services/core/data/hmi_map_backups/
 services/core/data/hmi_map_thumbs/
 services/core/data/hmi_map_pending_3d_reload.json
 services/core/data/map_profiles/
+services/core/data/voice_audit/
 
 # forkAI V2: llama.cpp 源码树与编译产物
 services/llm-sidecar/bin/

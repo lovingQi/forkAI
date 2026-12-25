@@ -217,12 +217,14 @@ class LLMClient:
         return content, None, info
 
     def _llm_info(self, model, thinking, t0, finish="", content="", reasoning="") -> dict:
+        text_content = str(content or "")
         return {
             "model": model,
             "ms": int((time.perf_counter() - t0) * 1000),
             "finish": finish or None,
             "thinking": bool(thinking),
-            "contentPreview": str(content or "")[:200],
+            "contentPreview": text_content[:200],
+            "rawContent": text_content[:4000],
             "reasoningPreview": str(reasoning or "")[:200],
         }
 

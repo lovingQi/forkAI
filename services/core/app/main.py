@@ -41,6 +41,7 @@ from .taskflow.store import FlowStore
 from .tls import TlsSidecar
 from .trace_observer import StateObserver
 from .tracer import Tracer
+from .voice_audit import VoiceAuditLog
 from .asr.cloud import close_asr_client
 from .asr.kws import KwsManager
 from .g2a import close_g2a_client
@@ -96,6 +97,7 @@ hmi_store = HmiStore(cfg)
 kws_manager = KwsManager(cfg, hmi_store, console_store.root)
 vehicle_maps = VehicleMapService(cfg)
 point_profiles = PointProfileStore(cfg=cfg)
+voice_audit = VoiceAuditLog(cfg=cfg)
 executor.set_vehicle_maps(vehicle_maps)
 executor.set_point_profiles(point_profiles)
 traverse_maps = TraverseMapDeployService(cfg)
@@ -121,6 +123,7 @@ app.state.hmi_store = hmi_store
 app.state.kws = kws_manager
 app.state.vehicle_maps = vehicle_maps
 app.state.point_profiles = point_profiles
+app.state.voice_audit = voice_audit
 app.state.traverse_maps = traverse_maps
 app.state.network = network
 app.state.flow_history = flow_history
