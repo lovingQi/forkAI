@@ -51,6 +51,8 @@
 | fail_goto | 失败：站点无效 | 错误 |
 | fail_point_not_found | 未找到点位 | 错误（地图 PathPoint 不存在） |
 | fail_point_not_found_named | 未找到点位{point} | 错误（多步指令预检中指定点位不存在） |
+| fail_point_pick_unconfigured | 点位{point}未配置取货参数，请先在地图点位中配置 | 错误（语音点位取货未配置点位工艺） |
+| fail_point_place_unconfigured | 点位{point}未配置放货参数，请先在地图点位中配置 | 错误（语音点位放货未配置点位工艺） |
 | fail_dock_not_found | 未找到充电桩 | 错误（地图 Dock 不存在） |
 | fail_auto_localize_busy | 自动定位校准进行中，无法执行运动指令 | 错误（自动定位校准期间拦截运动/多步计划） |
 | fail_manual_mode | 当前车辆处于手动模式，请先切换为自动模式 | 错误（车身处于手动模式，拦截任务/运动下发） |

@@ -113,7 +113,7 @@ def resolve_fork_lift_limits(cfg: dict | None, fork_info: dict | None = None) ->
 
 
 def resolve_fork_extend_limits(cfg: dict | None, fork_info: dict | None = None) -> tuple[int, int]:
-    """返回生效的货叉前移量程 (min_mm, max_mm)。"""
+    """返回生效的货叉前移量程 (min_mm, max_mm)。车端实时 fork_max_dis 有效时优先采用车端标定值。"""
     cfg = cfg or {}
     console_cfg = cfg.get("console") or {}
     extend = ((console_cfg.get("fork") or {}).get("extend")) or console_cfg.get("forkExtend") or {}
@@ -122,7 +122,7 @@ def resolve_fork_extend_limits(cfg: dict | None, fork_info: dict | None = None) 
     if isinstance(fork_info, dict):
         max_dis = fork_info.get("fork_max_dis")
         if isinstance(max_dis, (int, float)) and not isinstance(max_dis, bool) and max_dis > lo:
-            hi = min(hi, int(round(max_dis))) if hi > lo else int(round(max_dis))
+            hi = int(round(max_dis))
     return lo, hi
 
 

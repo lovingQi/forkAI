@@ -28,6 +28,7 @@ sys.path.insert(0, str(CORE_ROOT))
 from app.config import load_config  # noqa: E402
 from app.events import EventBus  # noqa: E402
 from app.executor import IntentExecutor  # noqa: E402
+from app.hmi.point_profiles import PointProfileStore  # noqa: E402
 from app.jarvis.station_names import (  # noqa: E402
     find_path_point_name,
     resolve_goal_point_name,
@@ -82,7 +83,14 @@ class FakeJarvis:
         self.estop = False
         self.offline = False
         self.fail_cmd = fail_cmd
-        self.last_fork_info = {"fork_height": 90, "fork_down": 75, "fork_up": 210, "fork_cur_dis": 0}
+        self.last_fork_info = {
+            "fork_height": 90,
+            "fork_down": 75,
+            "fork_up": 210,
+            "fork_cur_dis": 0,
+            "fork_max_dis": 640,
+        }
+        self.map_name = "test_map.json"
         self._state_cache: dict = {}
         self.routes_started: list[dict] = []
         self.controls: list[tuple[str, dict]] = []
@@ -174,6 +182,7 @@ class FakeJarvis:
             "battery": 85,
             "alarm": "estop" if self.estop else "normal",
             "mode": "Idle" if routes_name == "TEMP_DEFAULT" else "ModeAutoDrive",
+            "map_name": self.map_name,
             "pose": f"{x},{y},{th}",
             "fork_info": {**self.last_fork_info, "auto_mode": not self.manual_mode},
             "current_routes": {"routes": routes_name, "status": "running"},
@@ -198,6 +207,7 @@ def make_env(
     standby_point: str = "",
     fail_cmd: str | None = None,
     unlock_site: bool = True,
+    point_profiles_data: dict | None = None,
 ):
     cfg = load_config()
     cfg.setdefault("nlu", {})["standby_point"] = standby_point
@@ -213,11 +223,15 @@ def make_env(
     td = tempfile.TemporaryDirectory(prefix="forkai-compound-test-")
     _TMP_DIRS.append(td)
     store = FlowStore(Path(td.name))
+    pstore = PointProfileStore(base_dir=Path(td.name) / "profiles")
+    if point_profiles_data:
+        pstore.save(jarvis.map_name, point_profiles_data, valid_point_names=points)
     engine = FlowEngine(cfg, store, jarvis, bus)
     ex = IntentExecutor(cfg, sessions, jarvis, wd)
     ex.set_flow_engine(engine)
     ex.set_flow_store(store)
     ex.set_bus(bus)
+    ex.set_point_profiles(pstore)
     return cfg, sessions, jarvis, engine, ex, cid
 
 
@@ -242,7 +256,9 @@ async def run_unit_tests() -> None:
         and "当前地图可用充电桩：1号充电桩" in p
         and "默认待机点：standby" in p
         and "严禁把「回待机点/去待机点」判成 IDLE" in p
-        and "前往p1点取货，取完货之后送到p2点，再回到待机点" in p
+        and "去p4点取货并运回p1" in p
+        and "PICK_AT" in p
+        and "PLACE_AT" in p
     )
     check("1.Prompt地图上下文与消歧规则", ok_prompt)
 
@@ -262,6 +278,10 @@ async def run_unit_tests() -> None:
     check("2a.站点与待机点严格匹配/别名兜底（含停靠点/休息点）", ok_station)
 
     anti_swallow_cases = [
+        "去p4点取货并运回p1",
+        "去p4点取货",
+        "去p1放货",
+        "运回p1",
         "前往p1点取货，送到p2点",
         "去p1取货然后去p2",
         "去p1点，然后去p2点",
@@ -274,15 +294,14 @@ async def run_unit_tests() -> None:
     swallowed = [s for s in anti_swallow_cases if rule_route(s)[0] != "need_llm"]
     check("2b.默认rules_enabled下多步复合句不被贪婪规则吞噬", not swallowed, f"swallowed={swallowed}")
 
-    # 3. router.parse_intent 透传 map_context 且保留地图精确站名
+    # 3. router.parse_intent 透传 map_context 且保留地图精确站名（含 PICK_AT / PLACE_AT）
     fake_llm = FakeLLM([
-        {"intent": "GOTO_GOAL", "slots": {"goal": "P1点"}},
-        {"intent": "TASK_GET_PALLET", "slots": {}},
-        {"intent": "GOTO_GOAL", "slots": {"goal": "P2点"}},
+        {"intent": "PICK_AT", "slots": {"goal": "P1点"}},
+        {"intent": "PLACE_AT", "slots": {"goal": "P2点"}},
         {"intent": "GOTO_GOAL", "slots": {"goal": "待机点"}},
     ])
     meta: dict = {}
-    intents = await parse_intent(
+    intents_pp = await parse_intent(
         "前往p1点取货，取完货之后送到p2点，再回到待机点",
         fake_llm,
         {"nlu": {"rules_enabled": True, "max_intents": 5}},
@@ -292,12 +311,18 @@ async def run_unit_tests() -> None:
     ok_router = (
         fake_llm.last_map_context is not None
         and fake_llm.last_map_context["points"] == ["p1", "p2", "待机点"]
-        and [i["name"] for i in intents] == ["GOTO_GOAL", "TASK_GET_PALLET", "GOTO_GOAL", "GOTO_GOAL"]
-        and [i["slots"].get("goal") for i in intents] == ["p1", None, "p2", "待机点"]
+        and [i["name"] for i in intents_pp] == ["PICK_AT", "PLACE_AT", "GOTO_GOAL"]
+        and [i["slots"].get("goal") for i in intents_pp] == ["p1", "p2", "待机点"]
     )
-    check("3.router透传map_context并保留地图点名", ok_router, f"intents={intents}")
+    check("3.router透传map_context并保留地图点名", ok_router, f"intents={intents_pp}")
 
-    # 4. 4 步典型复杂指令：编译 → 汇总确认 → 确认后 FlowEngine 串行执行至 succeeded
+    # 4. 4 步显式高度栈板识别复合指令：编译 → 汇总确认 → 确认后 FlowEngine 串行执行至 succeeded
+    intents = [
+        {"name": "GOTO_GOAL", "slots": {"goal": "p1"}, "raw_text": ""},
+        {"name": "TASK_GET_PALLET", "slots": {"observe_height": 95, "get_pallet_height": 95}, "raw_text": ""},
+        {"name": "GOTO_GOAL", "slots": {"goal": "p2"}, "raw_text": ""},
+        {"name": "GOTO_GOAL", "slots": {"goal": "待机点"}, "raw_text": ""},
+    ]
     _cfg, _sessions, jarvis, engine, ex, cid = make_env(["p1", "p2", "p0"], standby_point="p0")
     ctx = {"client_id": cid, "channel": "ptt", "wake_ok": True, "text": "前往p1点取货，取完货之后送到p2点，再回到待机点"}
     check("4a.can_compile_compound_plan判定为True", ex.can_compile_compound_plan(intents))
@@ -309,7 +334,7 @@ async def run_unit_tests() -> None:
         and res.get("utterance_key") == "confirm_plan"
         and len(jarvis.routes_started) == 0
         and "第1步前往p1" in utt
-        and "第2步栈板识别取货（观察高度95毫米，取货高度95毫米）" in utt
+        and "第2步栈板识别取货（观察95毫米，入叉95毫米）" in utt
         and "第3步前往p2" in utt
         and "第4步前往p0" in utt
     )
@@ -445,13 +470,13 @@ async def run_unit_tests() -> None:
     )
     check("10.单步取货追问兼容+单步回待机点解析", ok_compat)
 
-    # 11. P1-2 取货后货叉增量安全：cur_lift 按 lift_height(95) 递推，cur_extend 未知时拒收 FORK_EXTEND_DELTA
+    # 11. P1-2 取货后货叉增量安全：cur_lift 按 get_pallet_height(95) 递推，cur_extend 未知时拒收 FORK_EXTEND_DELTA
     _cfg, _sessions, jarvis11, engine11, ex11, cid11 = make_env(["p1", "p2"])
     jarvis11.last_fork_info["fork_height"] = 200  # 初始高度 200mm，取货后应落至 lift_height=95mm
     ctx11 = {"client_id": cid11, "channel": "ptt", "wake_ok": True, "text": ""}
     intents11_lift = [
         {"name": "GOTO_GOAL", "slots": {"goal": "p1"}, "raw_text": ""},
-        {"name": "TASK_GET_PALLET", "slots": {}, "raw_text": ""},
+        {"name": "TASK_GET_PALLET", "slots": {"observe_height": 95, "get_pallet_height": 95}, "raw_text": ""},
         {"name": "FORK_LIFT_DELTA", "slots": {"delta": 50}, "raw_text": ""},
         {"name": "GOTO_GOAL", "slots": {"goal": "p2"}, "raw_text": ""},
     ]
@@ -461,7 +486,7 @@ async def run_unit_tests() -> None:
     lift_nodes = [r["node"].get("pos") for r in jarvis11.routes_started if r["node"].get("cmd") == "focklift"]
     intents11_ext = [
         {"name": "GOTO_GOAL", "slots": {"goal": "p1"}, "raw_text": ""},
-        {"name": "TASK_GET_PALLET", "slots": {}, "raw_text": ""},
+        {"name": "TASK_GET_PALLET", "slots": {"observe_height": 95, "get_pallet_height": 95}, "raw_text": ""},
         {"name": "FORK_EXTEND_DELTA", "slots": {"delta": 50}, "raw_text": ""},
     ]
     r11_ext = await ex11.handle_compound_plan(intents11_ext, ctx11)
@@ -479,23 +504,24 @@ async def run_unit_tests() -> None:
     r11_no_h = await ex11.handle_compound_plan(
         [
             {"name": "GOTO_GOAL", "slots": {"goal": "p1"}, "raw_text": ""},
-            {"name": "TASK_GET_PALLET", "slots": {"post_lift": True}, "raw_text": ""},
+            {"name": "TASK_GET_PALLET", "slots": {"observe_height": 95, "get_pallet_height": 95, "post_lift": True}, "raw_text": ""},
         ],
         ctx11,
     )
     r11_imp_h = await ex11.handle_compound_plan(
         [
             {"name": "GOTO_GOAL", "slots": {"goal": "p1"}, "raw_text": ""},
-            {"name": "TASK_GET_PALLET", "slots": {"post_lift_height": 170}, "raw_text": ""},
+            {"name": "TASK_GET_PALLET", "slots": {"observe_height": 95, "get_pallet_height": 95, "post_lift_height": 170}, "raw_text": ""},
         ],
         ctx11,
     )
     ex11._dialogue.cancel(cid11)
     jarvis11.last_fork_info.pop("fork_cur_dis", None)
+    jarvis11.last_fork_info.pop("fork_max_dis", None)
     r11_no_ext = await ex11.handle_compound_plan(
         [
             {"name": "GOTO_GOAL", "slots": {"goal": "p1"}, "raw_text": ""},
-            {"name": "TASK_GET_PALLET", "slots": {"post_retract": True}, "raw_text": ""},
+            {"name": "TASK_GET_PALLET", "slots": {"observe_height": 95, "get_pallet_height": 95, "post_retract": True}, "raw_text": ""},
         ],
         ctx11,
     )
@@ -570,6 +596,175 @@ async def run_unit_tests() -> None:
         r13_chg_none.get("awaiting") is True
         and (not r13_head_bad["ok"])
         and (not r13_nan["ok"]),
+    )
+
+    # 14. 盲叉取货 + 放货组合（「去p4点取货并运回p1」）：11 个底层节点 + 2 个业务段确认播报 + 标定最大伸出距离
+    profiles14 = {
+        "p4": {
+            "pick": {
+                "enabled": True,
+                "mode": "blind",
+                "approach_point": "p4_pre",
+                "entry_height": 95,
+                "extend_pos": None,
+                "post_lift_height": 180,
+            }
+        },
+        "p1": {
+            "place": {
+                "enabled": True,
+                "approach_point": "p1_pre",
+                "pre_drop_height": 180,
+                "extend_pos": None,
+                "drop_height": 95,
+            }
+        },
+    }
+    _cfg, _sessions, jarvis14, engine14, ex14, cid14 = make_env(
+        ["p1_pre", "p1", "p4_pre", "p4", "p5"], point_profiles_data=profiles14
+    )
+    jarvis14.last_fork_info["fork_max_dis"] = 720  # 超过默认兜底 640，验证优先用标定值
+    ctx14 = {"client_id": cid14, "channel": "ptt", "wake_ok": True, "text": "去p4点取货并运回p1"}
+    intents14 = [
+        {"name": "PICK_AT", "slots": {"goal": "p4"}, "raw_text": "去p4点取货并运回p1"},
+        {"name": "PLACE_AT", "slots": {"goal": "p1"}, "raw_text": "去p4点取货并运回p1"},
+    ]
+    r14 = await ex14.handle_compound_plan(intents14, ctx14)
+    utt14 = render(r14["utterance_key"], r14.get("utterance_params") or {})
+    ok_14a = (
+        r14["ok"]
+        and r14.get("awaiting") is True
+        and r14.get("plan_steps") == 11
+        and r14.get("plan_segments") == 2
+        and "确认执行以下2步任务吗" in utt14
+        and "第1步在p4盲叉取货（前置点p4_pre，入叉95毫米，抬升180毫米，缩回）" in utt14
+        and "第2步运回p1放货（前置点p1_pre，对位180毫米，放货95毫米，缩回）" in utt14
+    )
+    check("14a.盲叉取货+放货按业务段确认且编译为11个底层节点", ok_14a, f"utt={utt14!r} steps={r14.get('plan_steps')}")
+
+    await ex14.handle({"name": "CONFIRM", "slots": {}, "raw_text": "确认"}, {**ctx14, "text": "确认"})
+    st14 = await wait_engine_terminal(engine14)
+    seq14 = [
+        (
+            r["node"].get("cmd"),
+            r["node"].get("goal_name")
+            or (f"{r['node'].get('start_name')}->{r['node'].get('target_name')}" if r["node"].get("cmd") == "follow_back" else r["node"].get("pos")),
+        )
+        for r in jarvis14.routes_started
+    ]
+    expected14 = [
+        ("auto_drive", "p4_pre"),
+        ("focklift", 95),
+        ("forkextend", 720),
+        ("follow_back", "p4_pre->p4"),
+        ("focklift", 180),
+        ("forkextend", 0),
+        ("auto_drive", "p1_pre"),
+        ("focklift", 180),
+        ("forkextend", 720),
+        ("focklift", 95),
+        ("forkextend", 0),
+    ]
+    check("14b.盲叉取货+放货11步完整顺序执行（含标定720mm伸叉与缩回）", st14["flowStatus"] == "succeeded" and seq14 == expected14, f"seq={seq14}")
+
+    # 15. 栈板识别点位单步 PICK_AT：4 节点展开 + confirm_task 播报
+    profiles15 = {
+        "p5": {
+            "pick": {
+                "enabled": True,
+                "mode": "vision",
+                "approach_point": "p5_pre",
+                "observe_height": 110,
+                "entry_height": 95,
+                "post_lift_height": 175,
+            }
+        }
+    }
+    _cfg, _sessions, jarvis15, engine15, ex15, cid15 = make_env(["p5_pre", "p5"], point_profiles_data=profiles15)
+    ctx15 = {"client_id": cid15, "channel": "ptt", "wake_ok": True, "text": "去p5取货"}
+    intents15 = [{"name": "PICK_AT", "slots": {"goal": "p5"}, "raw_text": "去p5取货"}]
+    check("15a.单步PICK_AT可进入内联任务流编排", ex15.can_compile_compound_plan(intents15))
+    r15 = await ex15.handle(intents15[0], ctx15)
+    utt15 = render(r15["utterance_key"], r15.get("utterance_params") or {})
+    await ex15.handle({"name": "CONFIRM", "slots": {}, "raw_text": "确认"}, {**ctx15, "text": "确认"})
+    st15 = await wait_engine_terminal(engine15)
+    cmds15 = [r["node"].get("cmd") for r in jarvis15.routes_started]
+    gp_node15 = jarvis15.routes_started[1]["node"] if len(jarvis15.routes_started) > 1 else {}
+    ok_15b = (
+        r15.get("utterance_key") == "confirm_task"
+        and "在p5栈板识别取货（前置点p5_pre，观察110毫米，入叉95毫米，抬升175毫米，缩回）" in utt15
+        and st15["flowStatus"] == "succeeded"
+        and cmds15 == ["auto_drive", "get_pallet", "focklift", "forkextend"]
+        and jarvis15.routes_started[0]["node"].get("goal_name") == "p5_pre"
+        and gp_node15.get("observe_height") == 110
+        and gp_node15.get("get_pallet_height") == 95
+    )
+    check("15b.栈板识别点位4步展开执行成功", ok_15b, f"utt={utt15!r} cmds={cmds15}")
+
+    # 16. 无伸叉车型自动跳过 forkextend 步骤
+    _cfg, _sessions, jarvis16, engine16, ex16, cid16 = make_env(
+        ["p1_pre", "p1", "p4_pre", "p4"], point_profiles_data=profiles14
+    )
+    jarvis16.last_fork_info.pop("fork_cur_dis", None)
+    jarvis16.last_fork_info.pop("fork_max_dis", None)
+    ctx16 = {"client_id": cid16, "channel": "ptt", "wake_ok": True, "text": "去p4点取货并运回p1"}
+    r16 = await ex16.handle_compound_plan(intents14, ctx16)
+    utt16 = render(r16["utterance_key"], r16.get("utterance_params") or {})
+    await ex16.handle({"name": "CONFIRM", "slots": {}, "raw_text": "确认"}, {**ctx16, "text": "确认"})
+    st16 = await wait_engine_terminal(engine16)
+    cmds16 = [r["node"].get("cmd") for r in jarvis16.routes_started]
+    check(
+        "16.无伸叉车型自动跳过forkextend步骤",
+        r16.get("plan_steps") == 7
+        and "缩回" not in utt16
+        and st16["flowStatus"] == "succeeded"
+        and cmds16 == ["auto_drive", "focklift", "follow_back", "focklift", "auto_drive", "focklift", "focklift"],
+        f"cmds={cmds16} utt={utt16!r}",
+    )
+
+    # 17. 点位高度/伸叉超车型量程编译期直接报错拦截（不静默夹紧、零下发）
+    _cfg, _sessions, jarvis17, _engine17, ex17, cid17 = make_env(
+        ["p1_pre", "p1", "p4_pre", "p4"], point_profiles_data=profiles14
+    )
+    jarvis17.last_fork_info["fork_down"] = 110  # p4 入叉高度 95 < 110
+    ctx17 = {"client_id": cid17, "channel": "ptt", "wake_ok": True, "text": ""}
+    r17_low = await ex17.handle_compound_plan([{"name": "PICK_AT", "slots": {"goal": "p4"}, "raw_text": ""}], ctx17)
+    jarvis17.last_fork_info["fork_down"] = 75
+    jarvis17.last_fork_info["fork_up"] = 160  # p1 放货前对位高度 180 > 160
+    r17_high = await ex17.handle_compound_plan([{"name": "PLACE_AT", "slots": {"goal": "p1"}, "raw_text": ""}], ctx17)
+    check(
+        "17.点位参数超车型量程编译期硬拦截（不静默夹紧）",
+        (not r17_low["ok"])
+        and "入叉高度(95毫米)超出当前车型升降量程(110至210毫米)" in (r17_low.get("utterance_params") or {}).get("reason", "")
+        and (not r17_high["ok"])
+        and "放货前对位高度(180毫米)超出当前车型升降量程(75至160毫米)" in (r17_high.get("utterance_params") or {}).get("reason", "")
+        and len(jarvis17.routes_started) == 0,
+        f"low={r17_low} high={r17_high}",
+    )
+
+    # 18. 未配置点位硬拦截 + 复合无参 TASK_GET_PALLET 不再静默填 95mm
+    _cfg, _sessions, jarvis18, _engine18, ex18, cid18 = make_env(["p1", "p4"])
+    ctx18 = {"client_id": cid18, "channel": "ptt", "wake_ok": True, "text": ""}
+    r18_pick = await ex18.handle_compound_plan([{"name": "PICK_AT", "slots": {"goal": "p4"}, "raw_text": ""}], ctx18)
+    r18_place = await ex18.handle_compound_plan([{"name": "PLACE_AT", "slots": {"goal": "p1"}, "raw_text": ""}], ctx18)
+    r18_gp_empty = await ex18.handle_compound_plan(
+        [
+            {"name": "GOTO_GOAL", "slots": {"goal": "p4"}, "raw_text": ""},
+            {"name": "TASK_GET_PALLET", "slots": {}, "raw_text": ""},
+            {"name": "GOTO_GOAL", "slots": {"goal": "p1"}, "raw_text": ""},
+        ],
+        ctx18,
+    )
+    check(
+        "18.未配置点位硬拦截+复合无参TASK_GET_PALLET禁止静默95mm",
+        r18_pick.get("error_code") == "point_profile_missing"
+        and r18_pick.get("utterance_key") == "fail_point_pick_unconfigured"
+        and r18_place.get("error_code") == "point_profile_missing"
+        and r18_place.get("utterance_key") == "fail_point_place_unconfigured"
+        and (not r18_gp_empty["ok"])
+        and "缺少观察高度或取货高度" in (r18_gp_empty.get("utterance_params") or {}).get("reason", "")
+        and len(jarvis18.routes_started) == 0,
+        f"pick={r18_pick} place={r18_place} gp={r18_gp_empty}",
     )
 
 

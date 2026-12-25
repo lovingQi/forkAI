@@ -1359,6 +1359,146 @@
             <span>堆高库位（LiftWarehouse）</span>
           </label>
 
+          <!-- 点位取/放货工艺配置（车端正式地图旁路存储，供语音自动展开完整工艺链） -->
+          <div
+            v-if="selected.kind === 'path' && props.mode === 'vehicle'"
+            class="craft-section"
+            data-testid="point-craft-section"
+          >
+            <div class="bounds-head">
+              <span class="bounds-title">取/放货工艺配置</span>
+            </div>
+            <label class="check-row">
+              <input
+                data-testid="prop-pick-enabled"
+                type="checkbox"
+                v-model="draft.pickEnabled"
+                @change="onTogglePickEnabled"
+              />
+              <span>启用取货工艺</span>
+            </label>
+            <div v-if="draft.pickEnabled" class="craft-group" data-testid="prop-pick-group">
+              <label class="field">
+                <span>取货方式</span>
+                <select data-testid="prop-pick-mode" v-model="draft.pickMode" class="dir-select">
+                  <option value="blind">盲叉取货</option>
+                  <option value="vision">栈板识别取货</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>取货前置点（必填）</span>
+                <select data-testid="prop-pick-approach" v-model="draft.pickApproach" class="dir-select">
+                  <option value="">请选择前置点</option>
+                  <option v-for="pt in otherPathPointNames" :key="`pick-ap-${pt}`" :value="pt">
+                    {{ approachHintInfo.neighborSet.has(pt) ? `${pt}（路网相邻）` : pt }}
+                  </option>
+                </select>
+              </label>
+              <p v-if="approachHintInfo.hint" class="drawer-note" data-testid="prop-pick-approach-hint">
+                {{ approachHintInfo.hint }}
+              </p>
+              <label v-if="draft.pickMode === 'vision'" class="field">
+                <span>观察高度 (mm，必填)</span>
+                <input
+                  data-testid="prop-pick-observe-height"
+                  v-model="draft.pickObserveHeight"
+                  data-hmi-kb="numeric"
+                  inputmode="numeric"
+                  placeholder="例如 95"
+                />
+              </label>
+              <div class="craft-grid">
+                <label class="field">
+                  <span>入叉高度 (mm，必填)</span>
+                  <input
+                    data-testid="prop-pick-entry-height"
+                    v-model="draft.pickEntryHeight"
+                    data-hmi-kb="numeric"
+                    inputmode="numeric"
+                    placeholder="例如 95"
+                  />
+                </label>
+                <label class="field">
+                  <span>取后抬升高度 (mm，必填)</span>
+                  <input
+                    data-testid="prop-pick-post-lift-height"
+                    v-model="draft.pickPostLiftHeight"
+                    data-hmi-kb="numeric"
+                    inputmode="numeric"
+                    placeholder="例如 180"
+                  />
+                </label>
+              </div>
+              <label v-if="draft.pickMode === 'blind'" class="field">
+                <span>伸出距离 (mm，默认标定最大 {{ defaultMaxExtendMm }})</span>
+                <input
+                  data-testid="prop-pick-extend-pos"
+                  v-model="draft.pickExtendPos"
+                  data-hmi-kb="numeric"
+                  inputmode="numeric"
+                  :placeholder="`默认 ${defaultMaxExtendMm}（留空取最大）`"
+                />
+              </label>
+            </div>
+
+            <label class="check-row">
+              <input
+                data-testid="prop-place-enabled"
+                type="checkbox"
+                v-model="draft.placeEnabled"
+                @change="onTogglePlaceEnabled"
+              />
+              <span>启用放货工艺</span>
+            </label>
+            <div v-if="draft.placeEnabled" class="craft-group" data-testid="prop-place-group">
+              <label class="field">
+                <span>放货前置点（必填）</span>
+                <select data-testid="prop-place-approach" v-model="draft.placeApproach" class="dir-select">
+                  <option value="">请选择前置点</option>
+                  <option v-for="pt in otherPathPointNames" :key="`place-ap-${pt}`" :value="pt">
+                    {{ approachHintInfo.neighborSet.has(pt) ? `${pt}（路网相邻）` : pt }}
+                  </option>
+                </select>
+              </label>
+              <p v-if="approachHintInfo.hint" class="drawer-note" data-testid="prop-place-approach-hint">
+                {{ approachHintInfo.hint }}
+              </p>
+              <div class="craft-grid">
+                <label class="field">
+                  <span>放货前对位高度 (mm，必填)</span>
+                  <input
+                    data-testid="prop-place-pre-drop-height"
+                    v-model="draft.placePreDropHeight"
+                    data-hmi-kb="numeric"
+                    inputmode="numeric"
+                    placeholder="例如 180"
+                  />
+                </label>
+                <label class="field">
+                  <span>放货高度 (mm，必填)</span>
+                  <input
+                    data-testid="prop-place-drop-height"
+                    v-model="draft.placeDropHeight"
+                    data-hmi-kb="numeric"
+                    inputmode="numeric"
+                    placeholder="例如 95"
+                  />
+                </label>
+              </div>
+              <label class="field">
+                <span>伸出距离 (mm，默认标定最大 {{ defaultMaxExtendMm }})</span>
+                <input
+                  data-testid="prop-place-extend-pos"
+                  v-model="draft.placeExtendPos"
+                  data-hmi-kb="numeric"
+                  inputmode="numeric"
+                  :placeholder="`默认 ${defaultMaxExtendMm}（留空取最大）`"
+                />
+              </label>
+            </div>
+            <p v-if="pointProfileError" class="modal-err" data-testid="prop-craft-error">{{ pointProfileError }}</p>
+          </div>
+
           <div
             v-if="selected.kind === 'path' && selectedPointTangency.length"
             class="bounds-card"
@@ -1591,7 +1731,14 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { saveMapRevision } from '@/api/mapping'
-import { activateVehicleMap, saveVehicleMap, saveVehicleMapAs } from '@/hmi/api/hmi'
+import {
+  activateVehicleMap,
+  getVehicleMapPointProfiles,
+  saveVehicleMap,
+  saveVehicleMapAs,
+  saveVehicleMapPointProfiles,
+  type PointCraftProfile
+} from '@/hmi/api/hmi'
 import { useHmiStore } from '@/hmi/stores/hmi'
 import { useRobotStore } from '@/stores/robot'
 import {
@@ -1687,6 +1834,10 @@ const sessionTick = ref(0)
 const currentVehicleMapName = ref('')
 const currentDisplayName = ref('')
 const currentIsActive = ref(false)
+const pointProfiles = ref<Record<string, PointCraftProfile>>({})
+const pointProfilesDirty = ref(false)
+const pointProfileError = ref('')
+let pointProfileLoadSeq = 0
 
 const tool = ref<'pointer' | 'place' | 'link' | 'area' | 'eraser' | 'brush' | 'line' | 'box'>('pointer')
 const toolbarOpen = ref(true)
@@ -1786,6 +1937,18 @@ const draft = reactive({
   areaParams: {} as Record<string, string | boolean>,
   pass: false,
   liftWarehouse: false,
+  pickEnabled: false,
+  pickMode: 'blind' as 'blind' | 'vision',
+  pickApproach: '',
+  pickObserveHeight: '',
+  pickEntryHeight: '',
+  pickExtendPos: '',
+  pickPostLiftHeight: '',
+  placeEnabled: false,
+  placeApproach: '',
+  placePreDropHeight: '',
+  placeExtendPos: '',
+  placeDropHeight: '',
   connections: [] as DraftConn[]
 })
 
@@ -1821,6 +1984,106 @@ const selected = computed(() => {
   void sessionTick.value
   return session.value?.objects.find((object) => object.uid === selectedId.value)
 })
+const allPathPointNames = computed(() => {
+  void sessionTick.value
+  const list = (session.value?.objects || [])
+    .filter((o) => o.kind === 'path' && o.name.trim())
+    .map((o) => o.name.trim())
+  return Array.from(new Set(list)).sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
+})
+const otherPathPointNames = computed(() => {
+  const cur = selected.value?.name?.trim() || ''
+  return allPathPointNames.value.filter((n) => n !== cur)
+})
+
+function inferApproachInfoForPoint(targetName: string): {
+  autoPoint: string
+  neighbors: string[]
+  neighborSet: Set<string>
+  hint: string
+} {
+  const cleanTarget = targetName.trim()
+  if (!cleanTarget || !session.value) {
+    return { autoPoint: '', neighbors: [], neighborSet: new Set(), hint: '' }
+  }
+  const targetLow = cleanTarget.toLowerCase()
+  const pathObjs = session.value.objects.filter((o) => o.kind === 'path' && o.name.trim())
+  const incoming: string[] = []
+  const incomingBack: string[] = []
+  const outgoing: string[] = []
+
+  for (const obj of pathObjs) {
+    const uname = obj.name.trim()
+    if (uname.toLowerCase() === targetLow) {
+      for (const conn of obj.connections || []) {
+        const dest = (conn.name || '').trim()
+        if (dest && dest.toLowerCase() !== targetLow && !outgoing.includes(dest)) {
+          outgoing.push(dest)
+        }
+      }
+      continue
+    }
+    for (const conn of obj.connections || []) {
+      const dest = (conn.name || '').trim()
+      if (dest.toLowerCase() !== targetLow) continue
+      if (!incoming.includes(uname)) incoming.push(uname)
+      const dir = (conn.posture || '').split(':').pop()
+      if (dir === 'B' && !incomingBack.includes(uname)) incomingBack.push(uname)
+    }
+  }
+
+  const neighbors = Array.from(new Set([...incoming, ...outgoing]))
+  const neighborSet = new Set(neighbors)
+  let autoPoint = ''
+  let hint = ''
+  if (incoming.length === 1) {
+    autoPoint = incoming[0]
+    hint = `已按路网连线自动推荐唯一上游点「${autoPoint}」，可手动修改`
+  } else if (incoming.length > 1 && incomingBack.length === 1) {
+    autoPoint = incomingBack[0]
+    hint = `已按倒车入库连线自动推荐「${autoPoint}」，也可改为其他相邻点`
+  } else if (incoming.length === 0 && outgoing.length === 1) {
+    autoPoint = outgoing[0]
+    hint = `已按路网连线自动推荐唯一相邻点「${autoPoint}」，可手动修改`
+  } else if (neighbors.length > 1) {
+    hint = `检测到多个相邻点（${neighbors.slice(0, 4).join('、')}），请手动选择前置点`
+  }
+  return { autoPoint, neighbors, neighborSet, hint }
+}
+
+const approachHintInfo = computed(() => {
+  void sessionTick.value
+  if (!selected.value || selected.value.kind !== 'path') {
+    return { autoPoint: '', neighbors: [] as string[], neighborSet: new Set<string>(), hint: '' }
+  }
+  return inferApproachInfoForPoint(selected.value.name)
+})
+
+const defaultMaxExtendMm = computed(() => {
+  const maxDis = Number(robot.forkInfo?.fork_max_dis)
+  if (Number.isFinite(maxDis) && maxDis > 0) return Math.round(maxDis)
+  return 640
+})
+
+function onTogglePickEnabled() {
+  if (!draft.pickEnabled) return
+  if (!draft.pickApproach.trim() && approachHintInfo.value.autoPoint) {
+    draft.pickApproach = approachHintInfo.value.autoPoint
+  }
+  if (!draft.pickExtendPos.trim()) {
+    draft.pickExtendPos = String(defaultMaxExtendMm.value)
+  }
+}
+
+function onTogglePlaceEnabled() {
+  if (!draft.placeEnabled) return
+  if (!draft.placeApproach.trim() && approachHintInfo.value.autoPoint) {
+    draft.placeApproach = approachHintInfo.value.autoPoint
+  }
+  if (!draft.placeExtendPos.trim()) {
+    draft.placeExtendPos = String(defaultMaxExtendMm.value)
+  }
+}
 const selectedEdgeInfo = computed(() => {
   void sessionTick.value
   if (!selectedEdge.value || !session.value) return null
@@ -2527,7 +2790,65 @@ function snapDiameter() {
 function bumpTick() {
   sessionTick.value += 1
   if (session.value) {
-    saveState.value = session.value.dirty ? 'unsaved' : 'saved'
+    saveState.value = session.value.dirty || pointProfilesDirty.value ? 'unsaved' : 'saved'
+  }
+}
+
+function findPointProfileKey(name: string): string | null {
+  const clean = name.trim()
+  if (!clean) return null
+  if (Object.prototype.hasOwnProperty.call(pointProfiles.value, clean)) return clean
+  const low = clean.toLowerCase()
+  for (const k of Object.keys(pointProfiles.value)) {
+    if (k.toLowerCase() === low) return k
+  }
+  return null
+}
+
+function getPointProfile(name: string): PointCraftProfile | undefined {
+  const key = findPointProfileKey(name)
+  return key ? pointProfiles.value[key] : undefined
+}
+
+function parseOptionalIntInput(raw: string, labelText: string): { ok: true; value: number | null } | { ok: false; error: string } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { ok: true, value: null }
+  const num = Number(trimmed)
+  if (!Number.isFinite(num) || num < 0) {
+    return { ok: false, error: `${labelText}必须是非负数字` }
+  }
+  return { ok: true, value: Math.round(num) }
+}
+
+function buildCleanedPointProfiles(): Record<string, PointCraftProfile> {
+  const validSet = new Set(allPathPointNames.value.map((n) => n.toLowerCase()))
+  const validByLower = new Map(allPathPointNames.value.map((n) => [n.toLowerCase(), n]))
+  const out: Record<string, PointCraftProfile> = {}
+  for (const [k, prof] of Object.entries(pointProfiles.value)) {
+    const canonical = validByLower.get(k.toLowerCase())
+    if (!canonical || !validSet.has(k.toLowerCase())) continue
+    if (!prof.pick?.enabled && !prof.place?.enabled) continue
+    out[canonical] = prof
+  }
+  return out
+}
+
+async function loadPointProfilesForMap(mapName: string) {
+  const seq = ++pointProfileLoadSeq
+  pointProfiles.value = {}
+  pointProfilesDirty.value = false
+  pointProfileError.value = ''
+  if (props.mode !== 'vehicle' || !mapName) return
+  try {
+    const res = await getVehicleMapPointProfiles(mapName)
+    if (seq !== pointProfileLoadSeq) return
+    pointProfiles.value = res.points && typeof res.points === 'object' ? { ...res.points } : {}
+    pointProfilesDirty.value = false
+    syncDraft()
+    scheduleDraw()
+  } catch {
+    if (seq !== pointProfileLoadSeq) return
+    pointProfiles.value = {}
   }
 }
 
@@ -3994,6 +4315,35 @@ function syncDraft() {
   draft.areaParams = nextParams
   draft.pass = !!object.allowPassingThrough
   draft.liftWarehouse = !!object.liftWarehouse
+  pointProfileError.value = ''
+  if (object.kind === 'path') {
+    const prof = getPointProfile(object.name)
+    draft.pickEnabled = !!prof?.pick?.enabled
+    draft.pickMode = prof?.pick?.mode === 'vision' ? 'vision' : 'blind'
+    draft.pickApproach = prof?.pick?.approach_point || ''
+    draft.pickObserveHeight = prof?.pick?.observe_height != null ? String(prof.pick.observe_height) : ''
+    draft.pickEntryHeight = prof?.pick?.entry_height != null ? String(prof.pick.entry_height) : ''
+    draft.pickExtendPos =
+      prof?.pick?.extend_pos != null
+        ? String(prof.pick.extend_pos)
+        : prof?.pick?.enabled
+          ? String(defaultMaxExtendMm.value)
+          : ''
+    draft.pickPostLiftHeight = prof?.pick?.post_lift_height != null ? String(prof.pick.post_lift_height) : ''
+    draft.placeEnabled = !!prof?.place?.enabled
+    draft.placeApproach = prof?.place?.approach_point || ''
+    draft.placePreDropHeight = prof?.place?.pre_drop_height != null ? String(prof.place.pre_drop_height) : ''
+    draft.placeExtendPos =
+      prof?.place?.extend_pos != null
+        ? String(prof.place.extend_pos)
+        : prof?.place?.enabled
+          ? String(defaultMaxExtendMm.value)
+          : ''
+    draft.placeDropHeight = prof?.place?.drop_height != null ? String(prof.place.drop_height) : ''
+  } else {
+    draft.pickEnabled = false
+    draft.placeEnabled = false
+  }
   draft.connections = (object.connections || []).map((conn) => {
     const rawPosture = conn.posture || ''
     const suffix = rawPosture.includes(':') ? rawPosture.split(':').pop() : ''
@@ -4312,10 +4662,168 @@ function applyProps() {
         })
     }
   }
+  let nextCraftProfile: PointCraftProfile | null | undefined = undefined
+  if (object.kind === 'path' && props.mode === 'vehicle') {
+    pointProfileError.value = ''
+    const targetPtName = (draft.name || object.name).trim()
+    let pickObj: PointCraftProfile['pick'] = {
+      enabled: false,
+      mode: 'blind',
+      approach_point: null,
+      observe_height: null,
+      entry_height: null,
+      extend_pos: null,
+      post_lift_height: null
+    }
+    if (draft.pickEnabled) {
+      const mode = draft.pickMode === 'vision' ? 'vision' : 'blind'
+      const ap = draft.pickApproach.trim() || null
+      const obs = parseOptionalIntInput(draft.pickObserveHeight, '观察高度')
+      const entry = parseOptionalIntInput(draft.pickEntryHeight, '入叉高度')
+      const ext = parseOptionalIntInput(draft.pickExtendPos, '取货伸出距离')
+      const lift = parseOptionalIntInput(draft.pickPostLiftHeight, '取后抬升高度')
+      if (!obs.ok || !entry.ok || !ext.ok || !lift.ok) {
+        const errText = (!obs.ok && obs.error) || (!entry.ok && entry.error) || (!ext.ok && ext.error) || (!lift.ok && lift.error) || '取货参数无效'
+        pointProfileError.value = errText
+        message.value = errText
+        return
+      }
+      if (!ap) {
+        pointProfileError.value = '启用取货工艺时必须选择前置点'
+        message.value = pointProfileError.value
+        return
+      }
+      if (ap.toLowerCase() === targetPtName.toLowerCase()) {
+        pointProfileError.value = '取货前置点不能与当前点位相同'
+        message.value = pointProfileError.value
+        return
+      }
+      if (mode === 'vision' && obs.value === null) {
+        pointProfileError.value = '栈板识别取货必须填写观察高度'
+        message.value = pointProfileError.value
+        return
+      }
+      if (entry.value === null) {
+        pointProfileError.value = '启用取货工艺时必须填写入叉高度'
+        message.value = pointProfileError.value
+        return
+      }
+      if (lift.value === null) {
+        pointProfileError.value = '启用取货工艺时必须填写取后抬升高度'
+        message.value = pointProfileError.value
+        return
+      }
+      if (lift.value < entry.value) {
+        pointProfileError.value = '取后抬升高度不能低于入叉高度'
+        message.value = pointProfileError.value
+        return
+      }
+      pickObj = {
+        enabled: true,
+        mode,
+        approach_point: ap,
+        observe_height: mode === 'vision' ? obs.value : null,
+        entry_height: entry.value,
+        extend_pos: mode === 'blind' ? ext.value : null,
+        post_lift_height: lift.value
+      }
+    }
+
+    let placeObj: PointCraftProfile['place'] = {
+      enabled: false,
+      approach_point: null,
+      pre_drop_height: null,
+      extend_pos: null,
+      drop_height: null
+    }
+    if (draft.placeEnabled) {
+      const ap = draft.placeApproach.trim() || null
+      const preDrop = parseOptionalIntInput(draft.placePreDropHeight, '放货前对位高度')
+      const ext = parseOptionalIntInput(draft.placeExtendPos, '放货伸出距离')
+      const drop = parseOptionalIntInput(draft.placeDropHeight, '放货高度')
+      if (!preDrop.ok || !ext.ok || !drop.ok) {
+        const errText = (!preDrop.ok && preDrop.error) || (!ext.ok && ext.error) || (!drop.ok && drop.error) || '放货参数无效'
+        pointProfileError.value = errText
+        message.value = errText
+        return
+      }
+      if (!ap) {
+        pointProfileError.value = '启用放货工艺时必须选择前置点'
+        message.value = pointProfileError.value
+        return
+      }
+      if (ap.toLowerCase() === targetPtName.toLowerCase()) {
+        pointProfileError.value = '放货前置点不能与当前点位相同'
+        message.value = pointProfileError.value
+        return
+      }
+      if (preDrop.value === null) {
+        pointProfileError.value = '启用放货工艺时必须填写放货前对位高度'
+        message.value = pointProfileError.value
+        return
+      }
+      if (drop.value === null) {
+        pointProfileError.value = '启用放货工艺时必须填写放货高度'
+        message.value = pointProfileError.value
+        return
+      }
+      if (preDrop.value < drop.value) {
+        pointProfileError.value = '放货前对位高度不能低于放货高度'
+        message.value = pointProfileError.value
+        return
+      }
+      placeObj = {
+        enabled: true,
+        approach_point: ap,
+        pre_drop_height: preDrop.value,
+        extend_pos: ext.value,
+        drop_height: drop.value
+      }
+    }
+    nextCraftProfile = pickObj.enabled || placeObj.enabled ? { pick: pickObj, place: placeObj } : null
+  }
+
+  const prevName = object.name
   const updateRes = session.value.updateObject(object.uid, patch)
   if (!updateRes.ok) {
     if (updateRes.message) message.value = updateRes.message
     return
+  }
+  if (object.kind === 'path' && props.mode === 'vehicle' && nextCraftProfile !== undefined) {
+    const newName = (patch.name ?? object.name).trim()
+    const nextMap = { ...pointProfiles.value }
+    const oldKey = findPointProfileKey(prevName)
+    if (oldKey && oldKey !== newName) {
+      delete nextMap[oldKey]
+    }
+    // 改名时同步更新其他点位引用到的前置点名
+    if (prevName && newName && prevName !== newName) {
+      for (const [k, prof] of Object.entries(nextMap)) {
+        let changed = false
+        const copy: PointCraftProfile = {
+          pick: { ...prof.pick },
+          place: { ...prof.place }
+        }
+        if (copy.pick.approach_point && copy.pick.approach_point.toLowerCase() === prevName.toLowerCase()) {
+          copy.pick.approach_point = newName
+          changed = true
+        }
+        if (copy.place.approach_point && copy.place.approach_point.toLowerCase() === prevName.toLowerCase()) {
+          copy.place.approach_point = newName
+          changed = true
+        }
+        if (changed) nextMap[k] = copy
+      }
+    }
+    const existingKey = findPointProfileKey(newName)
+    if (existingKey && existingKey !== newName) delete nextMap[existingKey]
+    if (nextCraftProfile === null) {
+      delete nextMap[newName]
+    } else {
+      nextMap[newName] = nextCraftProfile
+    }
+    pointProfiles.value = nextMap
+    pointProfilesDirty.value = true
   }
   bumpTick()
   syncDraft()
@@ -4333,6 +4841,15 @@ function locate() {
 function removeSelected() {
   if (!selectedId.value || !session.value) return
   if (selected.value?.readonly) return
+  if (selected.value?.kind === 'path' && props.mode === 'vehicle') {
+    const key = findPointProfileKey(selected.value.name)
+    if (key) {
+      const nextMap = { ...pointProfiles.value }
+      delete nextMap[key]
+      pointProfiles.value = nextMap
+      pointProfilesDirty.value = true
+    }
+  }
   session.value.removeObject(selectedId.value)
   if (linkFromUid.value === selectedId.value) linkFromUid.value = ''
   selectedId.value = ''
@@ -4466,12 +4983,17 @@ async function confirmSaveAs() {
   message.value = ''
   try {
     const payload = session.value.toMap()
+    const cleanedProfiles = buildCleanedPointProfiles()
     const saved = await saveVehicleMapAs(saveAsName.value.trim(), payload.map, {
       overwrite: false,
-      activate: saveAsActivate.value
+      activate: saveAsActivate.value,
+      sourceMap: currentVehicleMapName.value || props.vehicleMapName || '',
+      pointProfiles: cleanedProfiles
     })
     saveAsModalOpen.value = false
     session.value.markSaved()
+    pointProfiles.value = cleanedProfiles
+    pointProfilesDirty.value = false
     saveState.value = 'saved'
     // 将编辑器重新绑定到另存后的新地图文件，避免后续继续保存回原文件
     currentVehicleMapName.value = saved.name
@@ -4501,7 +5023,7 @@ async function confirmSaveAs() {
       savedAs: true
     })
   } catch (err: any) {
-    saveState.value = session.value.dirty ? 'unsaved' : 'saved'
+    saveState.value = session.value.dirty || pointProfilesDirty.value ? 'unsaved' : 'saved'
     const msg = err?.response?.data?.message || err?.response?.data?.error || err?.message || '另存为失败'
     saveAsError.value = msg
     message.value = msg
@@ -4547,13 +5069,28 @@ async function save(reloadImmediately = false) {
     const payload = session.value.toMap()
     if (props.mode === 'vehicle') {
       const targetName = currentVehicleMapName.value || props.vehicleMapName || props.name
+      const cleanedProfiles = buildCleanedPointProfiles()
+      // 仅修改了点位工艺旁路配置、未改地图本体时，只写旁路文件，不覆写车端地图也不触发重载弹窗
+      if (!session.value.dirty && pointProfilesDirty.value && !reloadImmediately) {
+        await saveVehicleMapPointProfiles(targetName, cleanedProfiles)
+        pointProfiles.value = cleanedProfiles
+        pointProfilesDirty.value = false
+        saveState.value = 'saved'
+        message.value = '点位取/放货工艺配置已保存'
+        return
+      }
       const res = await saveVehicleMap(targetName, payload.map, {
         reload: reloadImmediately,
         ...(props.vehicleMapDimension === '3d'
           ? { map2dFromLocalization: payload.map2dFromLocalization }
-          : {})
+          : {}),
+        ...(pointProfilesDirty.value ? { pointProfiles: cleanedProfiles } : {})
       })
       session.value.markSaved()
+      if (pointProfilesDirty.value) {
+        pointProfiles.value = cleanedProfiles
+        pointProfilesDirty.value = false
+      }
       saveState.value = 'saved'
       currentIsActive.value = !!(res.isActive || res.isConfigured || res.isLoaded)
       const needs3d = Boolean(
@@ -5568,7 +6105,16 @@ function drawSemanticObject(
   // 缩放自适应标签（充电点/停靠点始终显示，重合路径点时置于下方）
   const isChargeLike = obj.kind === 'dock' || obj.kind === 'charge'
   if (obj.name && (view.scale >= 0.025 || isSelected || isLinkOrigin || isChargeLike)) {
-    const labelText = isChargeLike ? `⚡ ${obj.name}` : obj.name
+    let craftBadge = ''
+    if (obj.kind === 'path' && props.mode === 'vehicle') {
+      const prof = getPointProfile(obj.name)
+      const hasPick = !!prof?.pick?.enabled
+      const hasPlace = !!prof?.place?.enabled
+      if (hasPick && hasPlace) craftBadge = '[取/放] '
+      else if (hasPick) craftBadge = '[取] '
+      else if (hasPlace) craftBadge = '[放] '
+    }
+    const labelText = isChargeLike ? `⚡ ${obj.name}` : `${craftBadge}${obj.name}`
     ctx.font = isSelected ? '700 12px sans-serif' : '600 11px sans-serif'
     const tw = ctx.measureText(labelText).width
     const padX = 5
@@ -6480,6 +7026,7 @@ function initSession() {
   editorTrackingSwitchId.value = ''
   bumpTick()
   fit()
+  void loadPointProfilesForMap(currentVehicleMapName.value)
 }
 
 watch(
@@ -7568,5 +8115,29 @@ onBeforeUnmount(() => {
 .editor.touch-ui .fab-btn {
   width: 52px;
   height: 52px;
+}
+
+.craft-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--ed-line);
+  background: var(--ed-card);
+}
+
+.craft-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 0 4px 10px;
+  border-left: 2px solid var(--ed-accent);
+}
+
+.craft-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 </style>

@@ -404,6 +404,54 @@ export async function fetchVehicleMapThumbnailBlob(
   return data as Blob
 }
 
+export type PointPickProfile = {
+  enabled: boolean
+  mode: 'blind' | 'vision'
+  approach_point: string | null
+  observe_height: number | null
+  entry_height: number | null
+  extend_pos: number | null
+  post_lift_height: number | null
+}
+
+export type PointPlaceProfile = {
+  enabled: boolean
+  approach_point: string | null
+  pre_drop_height: number | null
+  extend_pos: number | null
+  drop_height: number | null
+}
+
+export type PointCraftProfile = {
+  pick: PointPickProfile
+  place: PointPlaceProfile
+}
+
+export type MapPointProfilesResponse = {
+  succeed: boolean
+  version: number
+  mapName: string
+  updatedAtMs: number
+  points: Record<string, PointCraftProfile>
+}
+
+export async function getVehicleMapPointProfiles(name: string): Promise<MapPointProfilesResponse> {
+  const { data } = await http.get(`/hmi/maps/${encodeURIComponent(name)}/point-profiles`)
+  return data as MapPointProfilesResponse
+}
+
+export async function saveVehicleMapPointProfiles(
+  name: string,
+  points: Record<string, PointCraftProfile>
+): Promise<MapPointProfilesResponse> {
+  const { data } = await http.put(
+    `/hmi/maps/${encodeURIComponent(name)}/point-profiles`,
+    { points },
+    { headers: unlockHeader() }
+  )
+  return data as MapPointProfilesResponse
+}
+
 export async function saveVehicleMap(
   name: string,
   mapData: Record<string, any>,
@@ -411,6 +459,7 @@ export async function saveVehicleMap(
     reload?: boolean
     reload3d?: boolean
     map2dFromLocalization?: { txMm: number; tyMm: number; yawRad: number }
+    pointProfiles?: Record<string, PointCraftProfile>
   } = {}
 ) {
   const { data } = await http.put(
@@ -419,7 +468,8 @@ export async function saveVehicleMap(
       data: mapData,
       reload: !!options.reload,
       ...(options.reload3d ? { reload3d: true } : {}),
-      ...(options.map2dFromLocalization ? { map2dFromLocalization: options.map2dFromLocalization } : {})
+      ...(options.map2dFromLocalization ? { map2dFromLocalization: options.map2dFromLocalization } : {}),
+      ...(options.pointProfiles !== undefined ? { pointProfiles: options.pointProfiles } : {})
     },
     { headers: unlockHeader() }
   )
@@ -446,7 +496,12 @@ export async function saveVehicleMap(
 export async function saveVehicleMapAs(
   name: string,
   mapData: Record<string, any>,
-  options: { overwrite?: boolean; activate?: boolean } = {}
+  options: {
+    overwrite?: boolean
+    activate?: boolean
+    sourceMap?: string
+    pointProfiles?: Record<string, PointCraftProfile>
+  } = {}
 ) {
   const { data } = await http.post(
     '/hmi/maps',
@@ -454,7 +509,9 @@ export async function saveVehicleMapAs(
       name,
       data: mapData,
       overwrite: !!options.overwrite,
-      activate: !!options.activate
+      activate: !!options.activate,
+      ...(options.sourceMap ? { sourceMap: options.sourceMap } : {}),
+      ...(options.pointProfiles !== undefined ? { pointProfiles: options.pointProfiles } : {})
     },
     { headers: unlockHeader() }
   )

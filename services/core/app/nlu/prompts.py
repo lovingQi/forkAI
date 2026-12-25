@@ -8,7 +8,7 @@ INTENT_NAMES 同时供 router 做映射校验（不在集合内的 LLM 输出丢
 INTENT_NAMES = {
     "MOVE_FWD", "MOVE_BACK", "TURN_LEFT", "TURN_RIGHT",
     "SPEED_UP", "SPEED_DOWN", "SPEED_SET",
-    "STOP", "IDLE", "GOTO_GOAL",
+    "STOP", "IDLE", "GOTO_GOAL", "PICK_AT", "PLACE_AT",
     "FORK_LIFT_UP", "FORK_LIFT_DOWN", "FORK_LIFT_TO", "FORK_LIFT_DELTA",
     "FORK_EXTEND_OUT", "FORK_EXTEND_IN", "FORK_EXTEND_TO", "FORK_EXTEND_DELTA",
     "QUERY_BATTERY", "QUERY_MODE", "QUERY_POSE",
@@ -63,7 +63,9 @@ def system_prompt(max_intents: int, map_context: dict | None = None) -> str:
 - MOVE_FWD 前进 / MOVE_BACK 后退 / TURN_LEFT 左转 / TURN_RIGHT 右转
 - SPEED_UP 加速 / SPEED_DOWN 减速 / SPEED_SET 设置点动线速度幅度（mm/s），slots: {{"n": 数字，如 500、1000}}
 - STOP 停止 / IDLE 仅用于「空闲/进入待机/切空闲模式」（原地切模式，不移动；严禁把「回待机点/去待机点」判成 IDLE）
-- GOTO_GOAL 前往某点/去某地/送到某点/回到某点（含「回待机点/去待机点」），slots: {{"goal": "站点名"}}。「送到X点」默认只输出 GOTO_GOAL，除非用户明确说出放货/降叉/伸叉等动作，不要擅自补货叉动作
+- GOTO_GOAL 仅导航前往某点/去某地/回到某点（含「回待机点/去待机点」，不动货叉），slots: {{"goal": "站点名"}}
+- PICK_AT 去指定点位取货/叉货（系统按地图该点位配置的取货工艺自动展开执行），slots: {{"goal": "站点名"}}；仅当用户明确说出「盲叉」时额外带 "mode": "blind"，明确说出「栈板识别/相机」时额外带 "mode": "vision"，未指定方式时不要填 mode
+- PLACE_AT 运回/送到/放到/卸到指定点位放货（系统按地图该点位配置的放货工艺自动展开执行），slots: {{"goal": "站点名"}}
 - FORK_LIFT_UP 升起货叉到最高 / FORK_LIFT_DOWN 放下货叉到最低
 - FORK_LIFT_TO 货叉调到指定绝对高度，slots: {{"n": 毫米}}（米×1000，厘米×10，默认毫米；2米=2000）
 - FORK_LIFT_DELTA 货叉相对微调（升一点/降一点/再升50毫米/降低5厘米），slots: {{"delta": 毫米增量, 升正降负, 默认±50}}
@@ -78,7 +80,7 @@ def system_prompt(max_intents: int, map_context: dict | None = None) -> str:
 - QUERY_STATUS 查车况（电量/模式/当前任务/告警的综合状态）
 - TASK_HEAD 原地旋转/调头，slots: {{"angle": 角度数字}}（左/逆时针为正，右/顺时针为负；掉头=180）
 - TASK_FOLLOW_BACK 点到点跟车（仅当明确说「从A到B / 从A去B / 盲叉 / 盲叉取货」时使用），slots: {{"start_name": "起点", "target_name": "终点", "get_pallet": true或false}}
-- TASK_GET_PALLET 相机识别栈板取货（含复合句中的「取货/叉货」步骤），slots 可选含 {{"observe_height": 毫米, "get_pallet_height": 毫米, "post_lift": true或false, "post_lift_height": 毫米, "post_retract": true或false}}（用户未提及的参数一律留空，不要编造数字） / TASK_CHARGE 回充或去充电桩充电，slots: {{"goal": "充电桩名,可省略"}}
+- TASK_GET_PALLET 仅用于未指定点位的原地相机识别栈板取货（如「栈板识别取货」「相机取货」；只要指定了取货点位必须用 PICK_AT），slots 可选含 {{"observe_height": 毫米, "get_pallet_height": 毫米, "post_lift": true或false, "post_lift_height": 毫米, "post_retract": true或false}}（用户未提及的参数一律留空，不要编造数字） / TASK_CHARGE 回充或去充电桩充电，slots: {{"goal": "充电桩名,可省略"}}
 - TASK_RESET 复位任务/货叉复位，slots: {{"needforkreset": true或false}}（提及货叉/叉尺复位时为 true，纯任务复位可省略）
 - CONFIRM 确认 / CANCEL 取消 / ACK_FAILURE 知道了、确认/清除报错弹窗
 - SITE_UNLOCK 解锁、解锁现场、获取控制权（仅车前语音生效） / SITE_LOCK 锁定、结束现场、释放控制权
@@ -92,9 +94,12 @@ def system_prompt(max_intents: int, map_context: dict | None = None) -> str:
 - 无法识别、与叉车无关、或整句被否定掉（如「不要前进」）时输出 {{"intents": []}}
 - 数字单位：高度一律毫米，点动线速度幅度一律毫米每秒（trans）
 - 复合指令按最终要执行的顺序输出，最多 {n} 条；被「不/别/不要/不是/改成/还是」否定或纠正的动作不要出现
-- 区分「从A到B」与「分步去A取货再送到B」：
-  * 明确说「从A到B / 从A去B / 从P1点去P4点」或「盲叉取货」才用 TASK_FOLLOW_BACK
-  * 说「前往P1点取货，取完货送到P2点」「去P1取货再去P2」这类分步取送指令，必须按顺序拆成 GOTO_GOAL(p1) → TASK_GET_PALLET → GOTO_GOAL(p2)，不要合并成 TASK_FOLLOW_BACK
+- 区分「纯导航」「点位取货」「点位放货」「原地栈板识别」「从A到B跟车」：
+  * 明确说「从A到B / 从A去B / 从P1点去P4点」或无点位的「盲叉 / 盲叉取货」用 TASK_FOLLOW_BACK
+  * 说「去P4取货」「前往P4点盲叉取货」「到P4栈板识别取货」这类带点位的取货指令，输出 PICK_AT(goal)（不要拆成 GOTO_GOAL + TASK_GET_PALLET）
+  * 说「运回P1」「送到P2点」「放到P2」「去P1放货/卸货」这类运送/放货指令，输出 PLACE_AT(goal)
+  * 说「去P1」「前往P1」「回到P1」「回待机点」这类不涉及取放货的移动指令，输出 GOTO_GOAL(goal)
+  * 未指定目标点位、直接说「栈板识别取货」「相机取货」时，输出 TASK_GET_PALLET（由后端原地逐项追问高度参数）
 - 「回待机点/回到待机点/去待机点」必须是 GOTO_GOAL（优先对齐地图上下文里的待机点名称；若上下文里没有，goal 填 "待机点" 交由后端校验），不要输出 IDLE
 - 盲叉、盲叉取货 = TASK_FOLLOW_BACK 且 get_pallet=true（缺起止点即可）；不要收成 TASK_GET_PALLET
 - 站点名优先精确匹配当前地图上下文中的点位名；无地图匹配时去掉尾部「点」字（如 P1点→p1，P4点→p4；「待机点」无地图匹配时可保留「待机点」），字母数字站名用小写；「区」保留（A区）
@@ -115,8 +120,17 @@ def system_prompt(max_intents: int, map_context: dict | None = None) -> str:
 输入：原地旋转90度，再从P1点去P4点
 输出：{{"intents": [{{"intent": "TASK_HEAD", "slots": {{"angle": 90}}}}, {{"intent": "TASK_FOLLOW_BACK", "slots": {{"start_name": "p1", "target_name": "p4"}}}}]}}
 
+输入：去p4点取货并运回p1
+输出：{{"intents": [{{"intent": "PICK_AT", "slots": {{"goal": "p4"}}}}, {{"intent": "PLACE_AT", "slots": {{"goal": "p1"}}}}]}}
+
 输入：前往p1点取货，取完货之后送到p2点，再回到待机点
-输出：{{"intents": [{{"intent": "GOTO_GOAL", "slots": {{"goal": "p1"}}}}, {{"intent": "TASK_GET_PALLET", "slots": {{}}}}, {{"intent": "GOTO_GOAL", "slots": {{"goal": "p2"}}}}, {{"intent": "GOTO_GOAL", "slots": {{"goal": "待机点"}}}}]}}
+输出：{{"intents": [{{"intent": "PICK_AT", "slots": {{"goal": "p1"}}}}, {{"intent": "PLACE_AT", "slots": {{"goal": "p2"}}}}, {{"intent": "GOTO_GOAL", "slots": {{"goal": "待机点"}}}}]}}
+
+输入：去p4点盲叉取货
+输出：{{"intents": [{{"intent": "PICK_AT", "slots": {{"goal": "p4", "mode": "blind"}}}}]}}
+
+输入：栈板识别取货
+输出：{{"intents": [{{"intent": "TASK_GET_PALLET", "slots": {{}}}}]}}
 
 输入：回到待机点
 输出：{{"intents": [{{"intent": "GOTO_GOAL", "slots": {{"goal": "待机点"}}}}]}}

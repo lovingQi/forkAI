@@ -27,6 +27,7 @@ from .executor import IntentExecutor
 from .hmi.history import FlowHistory
 from .hmi.maps import TraverseMapDeployService, VehicleMapService
 from .hmi.network import NetworkService
+from .hmi.point_profiles import PointProfileStore
 from .hmi.store import HmiStore
 from .speak import load_overrides
 from .jarvis.client import JarvisClient
@@ -94,6 +95,9 @@ console_store = ConsoleStore(cfg)
 hmi_store = HmiStore(cfg)
 kws_manager = KwsManager(cfg, hmi_store, console_store.root)
 vehicle_maps = VehicleMapService(cfg)
+point_profiles = PointProfileStore(cfg=cfg)
+executor.set_vehicle_maps(vehicle_maps)
+executor.set_point_profiles(point_profiles)
 traverse_maps = TraverseMapDeployService(cfg)
 network = NetworkService(cfg, console_store.root)
 load_overrides(console_store.root / "utterance_overrides.json")
@@ -116,6 +120,7 @@ app.state.console_store = console_store
 app.state.hmi_store = hmi_store
 app.state.kws = kws_manager
 app.state.vehicle_maps = vehicle_maps
+app.state.point_profiles = point_profiles
 app.state.traverse_maps = traverse_maps
 app.state.network = network
 app.state.flow_history = flow_history

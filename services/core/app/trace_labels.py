@@ -14,6 +14,8 @@ SENT_INTENTS = frozenset(
         "IDLE",
         "DOCK",
         "GOTO_GOAL",
+        "PICK_AT",
+        "PLACE_AT",
         *FORK_INTENTS,
         *TASK_INTENTS,
     }
@@ -32,6 +34,8 @@ INTENT_CALLS = {
     "IDLE": ("nav.idle()", "空闲待机"),
     "DOCK": ("nav.dock()", "回充"),
     "GOTO_GOAL": ('nav.autodrive("{goal}")', "前往 {goal}"),
+    "PICK_AT": ('task.pick_at("{goal}")', "在 {goal} 取货"),
+    "PLACE_AT": ('task.place_at("{goal}")', "运回 {goal} 放货"),
     "FORK_LIFT_UP": ("fork.lift_up()", "升起货叉"),
     "FORK_LIFT_DOWN": ("fork.lift_down()", "放下货叉"),
     "FORK_LIFT_TO": ("fork.lift(pos={n})", "货叉调到 {n}mm"),

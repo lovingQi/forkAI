@@ -24,9 +24,11 @@ from ..hmi.maps import (
     normalize_map_name,
 )
 from ..hmi.network import NetError, reject_busy
+from ..hmi.point_profiles import PointProfileError
 from ..hmi.utterances import editable_keys, scene_of, validate_override
 from ..jarvis.auto_mode import MANUAL_MODE_ERROR, MANUAL_MODE_MESSAGE
 from ..jarvis.client import JarvisError
+from ..jarvis.station_names import extract_path_point_names
 from ..speak import OVERRIDES, TEMPLATES, set_override
 from ..taskflow.engine import FlowBusyError, FlowManualModeError
 from ..taskflow.schema import validate
@@ -1822,6 +1824,51 @@ async def hmi_save_map_index(request: Request, client_id: str = Depends(auth)):
     }
 
 
+@router.get("/api/hmi/maps/{name:path}/point-profiles")
+async def hmi_get_map_point_profiles(name: str, request: Request, _client_id: str = Depends(auth)):
+    vmaps = _vmaps(request)
+    try:
+        entry = await asyncio.to_thread(vmaps.resolve_map_entry, name)
+        if not entry["map2dPath"].is_file():
+            raise VehicleMapError("map_not_found", f"地图不存在：{entry['id']}", 404)
+    except VehicleMapError as exc:
+        return _map_err_response(exc)
+    pstore = request.app.state.point_profiles
+    try:
+        doc = await asyncio.to_thread(pstore.get, entry["mapEntry"])
+    except PointProfileError as exc:
+        return JSONResponse(status_code=exc.status, content={"succeed": False, "error": exc.code, "message": exc.message})
+    return {"succeed": True, **doc}
+
+
+@router.put("/api/hmi/maps/{name:path}/point-profiles")
+async def hmi_save_map_point_profiles(name: str, request: Request, client_id: str = Depends(auth)):
+    denied = _need_map_write_access(request, client_id)
+    if denied:
+        return denied
+    body = await read_body(request)
+    points_raw = body.get("points") if isinstance(body, dict) else None
+    vmaps = _vmaps(request)
+    try:
+        map_doc = await asyncio.to_thread(vmaps.read_map_document, name)
+    except VehicleMapError as exc:
+        return _map_err_response(exc)
+    map_entry = str(map_doc["mapEntry"])
+    configured_name, _ = await asyncio.to_thread(vmaps.read_configured_map)
+    if map_entry == configured_name and request.app.state.flow_engine.is_busy():
+        return JSONResponse(
+            status_code=409,
+            content={"succeed": False, "error": "flow_busy", "message": "任务流执行中，禁止修改当前生效地图的点位工艺配置"},
+        )
+    valid_names = extract_path_point_names(map_doc)
+    pstore = request.app.state.point_profiles
+    try:
+        saved = await asyncio.to_thread(pstore.save, map_entry, points_raw, valid_point_names=valid_names)
+    except PointProfileError as exc:
+        return JSONResponse(status_code=exc.status, content={"succeed": False, "error": exc.code, "message": exc.message})
+    return {"succeed": True, **saved}
+
+
 @router.get("/api/hmi/maps/{name:path}/thumbnail")
 async def hmi_map_thumbnail(name: str, request: Request, theme: str = "dark", _client_id: str = Depends(auth)):
     try:
@@ -1870,6 +1917,14 @@ async def hmi_save_map(name: str, request: Request, client_id: str = Depends(aut
     reload_after = bool(body.get("reload", False))
     reload_3d_req = bool(body.get("reload3d") or body.get("reload_3d"))
     map2d_from_localization = body.get("map2dFromLocalization")
+    has_point_profiles = isinstance(body, dict) and "pointProfiles" in body
+    point_profiles_raw = body.get("pointProfiles") if has_point_profiles else None
+    if has_point_profiles:
+        from ..hmi.point_profiles import validate_point_profiles
+        try:
+            validate_point_profiles(point_profiles_raw, valid_point_names=extract_path_point_names(data))
+        except PointProfileError as exc:
+            return JSONResponse(status_code=exc.status, content={"succeed": False, "error": exc.code, "message": exc.message})
     state, online = await _fetch_jarvis_state(request)
     blocked = _check_active_map_write_gate(request, name, auto_suffix=False, state=state, online=online)
     if blocked:
@@ -1892,6 +1947,17 @@ async def hmi_save_map(name: str, request: Request, client_id: str = Depends(aut
         )
     except VehicleMapError as exc:
         return _map_err_response(exc)
+    if has_point_profiles:
+        pstore = request.app.state.point_profiles
+        try:
+            await asyncio.to_thread(
+                pstore.save,
+                saved["mapEntry"],
+                point_profiles_raw,
+                valid_point_names=extract_path_point_names(data),
+            )
+        except PointProfileError as exc:
+            return JSONResponse(status_code=exc.status, content={"succeed": False, "error": exc.code, "message": exc.message})
     if reload_after:
         need_reload_3d = reload_3d_req or bool(
             saved.get("dimension") == "3d" and (saved.get("transformChanged") or saved.get("needsLoc3dReload"))
@@ -1911,15 +1977,25 @@ async def hmi_save_map_as(request: Request, client_id: str = Depends(auth)):
     data = body.get("data")
     overwrite = bool(body.get("overwrite", False))
     activate = bool(body.get("activate", False))
+    source_map = str(body.get("sourceMap") or body.get("sourceName") or "").strip() if isinstance(body, dict) else ""
+    has_point_profiles = isinstance(body, dict) and "pointProfiles" in body
+    point_profiles_raw = body.get("pointProfiles") if has_point_profiles else None
+    if has_point_profiles:
+        from ..hmi.point_profiles import validate_point_profiles
+        try:
+            validate_point_profiles(point_profiles_raw, valid_point_names=extract_path_point_names(data))
+        except PointProfileError as exc:
+            return JSONResponse(status_code=exc.status, content={"succeed": False, "error": exc.code, "message": exc.message})
     state, online = await _fetch_jarvis_state(request)
     if overwrite:
         blocked = _check_active_map_write_gate(request, name, auto_suffix=True, state=state, online=online)
         if blocked:
             return blocked
     loaded_name = str((state or {}).get("map_name") or "") if online else ""
+    vmaps = _vmaps(request)
     try:
         saved = await asyncio.to_thread(
-            _vmaps(request).save_map,
+            vmaps.save_map,
             name,
             data,
             create=True,
@@ -1928,6 +2004,23 @@ async def hmi_save_map_as(request: Request, client_id: str = Depends(auth)):
         )
     except VehicleMapError as exc:
         return _map_err_response(exc)
+    pstore = request.app.state.point_profiles
+    if has_point_profiles:
+        try:
+            await asyncio.to_thread(
+                pstore.save,
+                saved["mapEntry"],
+                point_profiles_raw,
+                valid_point_names=extract_path_point_names(data),
+            )
+        except PointProfileError as exc:
+            return JSONResponse(status_code=exc.status, content={"succeed": False, "error": exc.code, "message": exc.message})
+    elif source_map:
+        try:
+            src_entry = await asyncio.to_thread(vmaps.resolve_map_entry, source_map)
+            await asyncio.to_thread(pstore.copy, src_entry["mapEntry"], saved["mapEntry"])
+        except Exception:
+            pass
     if activate:
         act = await _activate_vehicle_map(request, saved["name"])
         return _apply_activation_result(saved, act)

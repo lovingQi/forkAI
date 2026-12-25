@@ -15,6 +15,7 @@ import time
 
 from .config import now_ms
 from .faults import explain_current_faults, summarize_alarm_text
+from .hmi.point_profiles import resolve_active_map_entry
 from .jarvis.auto_mode import check_manual_mode, is_manual_mode
 from .jarvis.fork_limits import (
     clamp_get_pallet_heights,
@@ -35,9 +36,14 @@ from .taskflow.schema import validate as validate_flow
 from .tasks.dialogue import ParamDialogue
 from .tasks.schemas import TASK_SCHEMAS, summary_for, utterance_params_for
 
+# 单步也必须经由内联任务流展开的点位工艺意图
+POINT_WORKFLOW_INTENTS = frozenset({"PICK_AT", "PLACE_AT"})
+
 # 可编译为一次性内联任务流（FlowEngine.start_inline）的长耗时动作意图集合
 FLOW_ELIGIBLE_INTENTS = frozenset({
     "GOTO_GOAL",
+    "PICK_AT",
+    "PLACE_AT",
     "TASK_GET_PALLET",
     "TASK_FOLLOW_BACK",
     "TASK_HEAD",
@@ -192,6 +198,8 @@ class IntentExecutor:
         self._tracer = None
         self._bus = None
         self._history = None
+        self._point_profiles = None
+        self._vehicle_maps = None
 
     def set_flow_engine(self, engine) -> None:
         self._flow_engine = engine
@@ -207,6 +215,12 @@ class IntentExecutor:
 
     def set_history(self, history) -> None:
         self._history = history
+
+    def set_point_profiles(self, store) -> None:
+        self._point_profiles = store
+
+    def set_vehicle_maps(self, vehicle_maps) -> None:
+        self._vehicle_maps = vehicle_maps
 
     def _cached_vehicle_ctx(self) -> tuple[str | None, float | None]:
         st = getattr(self._jarvis, "_state_cache", None)
@@ -438,6 +452,9 @@ class IntentExecutor:
         if name == "DOCK":
             name = "TASK_CHARGE"
             intent = {**intent, "name": "TASK_CHARGE", "slots": {}}
+
+        if name in POINT_WORKFLOW_INTENTS:
+            return await self.handle_compound_plan([intent], ctx)
 
         needs_site = name in MOTION_INTENTS or name in FORK_INTENTS or name in TASK_INTENTS
         if needs_site:
@@ -1027,12 +1044,53 @@ class IntentExecutor:
 
     @staticmethod
     def can_compile_compound_plan(intent_list: list) -> bool:
-        """判断是否应作为多步内联任务流编译（≥2 步且全部为可入流长耗时动作）。"""
-        return (
-            isinstance(intent_list, list)
-            and len(intent_list) >= 2
-            and all((it or {}).get("name") in FLOW_ELIGIBLE_INTENTS for it in intent_list)
-        )
+        """判断是否应作为内联任务流编译（≥2 步可入流动作，或单步 PICK_AT/PLACE_AT 点位工艺）。"""
+        if not isinstance(intent_list, list) or not intent_list:
+            return False
+        if not all((it or {}).get("name") in FLOW_ELIGIBLE_INTENTS for it in intent_list):
+            return False
+        if len(intent_list) >= 2:
+            return True
+        return (intent_list[0] or {}).get("name") in POINT_WORKFLOW_INTENTS
+
+    def _resolve_point_profile(self, point_name: str, state_now: dict) -> dict | None:
+        if self._point_profiles is None or not point_name:
+            return None
+        map_entry = resolve_active_map_entry(self._vehicle_maps, str(state_now.get("map_name") or ""))
+        if not map_entry:
+            return None
+        return self._point_profiles.get_point(map_entry, point_name)
+
+    @staticmethod
+    def _supports_fork_extend(fork_info: dict | None) -> bool:
+        if isinstance(fork_info, dict) and fork_info:
+            return ("fork_cur_dis" in fork_info) or ("fork_max_dis" in fork_info)
+        return True
+
+    @staticmethod
+    def _check_lift_in_range(val: int, label: str, point: str, fcfg: dict) -> str | None:
+        lo, hi = int(fcfg["min_pos"]), int(fcfg["max_pos"])
+        if val < lo or val > hi:
+            return f"点位{point}的{label}({val}毫米)超出当前车型升降量程({lo}至{hi}毫米)"
+        return None
+
+    @staticmethod
+    def _check_extend_in_range(val: int, label: str, point: str, ecfg: dict) -> str | None:
+        lo, hi = int(ecfg["min_pos"]), int(ecfg["max_pos"])
+        if val < lo or val > hi:
+            return f"点位{point}的{label}({val}毫米)超出当前车型伸叉量程({lo}至{hi}毫米)"
+        return None
+
+    def _fail_point_unconfigured(self, point: str, kind: str) -> dict:
+        key = "fail_point_pick_unconfigured" if kind == "pick" else "fail_point_place_unconfigured"
+        return {
+            "ok": False,
+            "error_code": "point_profile_missing",
+            "utterance_key": key,
+            "utterance_params": {"point": point},
+            "speak_kind": "fail",
+            "speak_style": "fail",
+        }
 
     def _fail_point_named(self, raw_point: str, cmd: str, field: str = "goal_name") -> dict:
         point = str(raw_point or "").strip() or "未知"
@@ -1084,7 +1142,7 @@ class IntentExecutor:
             return _fail("manual_mode", "fail_manual_mode")
 
         names_in_plan = {it.get("name") for it in intent_list}
-        need_map = bool(names_in_plan & {"GOTO_GOAL", "TASK_FOLLOW_BACK"})
+        need_map = bool(names_in_plan & {"GOTO_GOAL", "TASK_FOLLOW_BACK", "PICK_AT", "PLACE_AT"})
 
         map_names = await self._jarvis.path_point_names() if need_map else []
         raw_fi = state_now.get("fork_info")
@@ -1119,7 +1177,241 @@ class IntentExecutor:
                 node_specs.append({"type": "auto_drive", "params": {"goal_name": goal}})
                 step_labels.append(f"前往{goal}")
 
+            elif iname == "PICK_AT":
+                raw_goal = str(slots.get("goal") or "").strip()
+                if not raw_goal:
+                    return _fail("goto", "fail_goto")
+                goal = resolve_goal_point_name(raw_goal, map_names, standby_cfg)
+                if not goal:
+                    return self._fail_point_named(raw_goal, "pick_at", "goal_name")
+                profile = self._resolve_point_profile(goal, state_now)
+                pick = (profile or {}).get("pick") if isinstance(profile, dict) else None
+                if not isinstance(pick, dict) or not pick.get("enabled"):
+                    return self._fail_point_unconfigured(goal, "pick")
+
+                cfg_mode = str(pick.get("mode") or "").strip().lower()
+                spoken_mode = str(slots.get("mode") or "").strip().lower()
+                mode = spoken_mode if spoken_mode in ("blind", "vision") else cfg_mode
+                if mode not in ("blind", "vision"):
+                    return _fail_reason(f"点位{goal}取货方式配置无效")
+
+                fcfg = self._fork_cfg(fork_info)
+                ecfg = self._fork_extend_cfg(fork_info)
+                supports_extend = self._supports_fork_extend(fork_info)
+
+                entry_num = _finite_number(pick.get("entry_height"))
+                lift_num = _finite_number(pick.get("post_lift_height"))
+                if entry_num is None or lift_num is None:
+                    return self._fail_point_unconfigured(goal, "pick")
+                entry_h = int(round(entry_num))
+                post_lift_h = int(round(lift_num))
+                if post_lift_h < entry_h:
+                    return _fail_reason(f"点位{goal}取后抬升高度({post_lift_h}毫米)不能低于入叉高度({entry_h}毫米)")
+                for val, lbl in ((entry_h, "入叉高度"), (post_lift_h, "取后抬升高度")):
+                    err_msg = self._check_lift_in_range(val, lbl, goal, fcfg)
+                    if err_msg:
+                        return _fail_reason(err_msg)
+
+                ext_pos = ecfg["max_pos"]
+                if supports_extend:
+                    raw_ext = pick.get("extend_pos")
+                    if raw_ext is not None and raw_ext != "":
+                        ext_num = _finite_number(raw_ext)
+                        if ext_num is None:
+                            return _fail_reason(f"点位{goal}的取货伸出距离配置无效")
+                        ext_pos = int(round(ext_num))
+                        err_msg = self._check_extend_in_range(ext_pos, "取货伸出距离", goal, ecfg)
+                        if err_msg:
+                            return _fail_reason(err_msg)
+
+                if mode == "blind":
+                    raw_ap = str(pick.get("approach_point") or "").strip()
+                    if not raw_ap:
+                        return _fail_reason(f"点位{goal}盲叉取货未配置前置点，请先在地图点位中配置")
+                    ap = resolve_goal_point_name(raw_ap, map_names, standby_cfg)
+                    if not ap:
+                        return self._fail_point_named(raw_ap, "follow_back", "start_name")
+                    if ap.lower() == goal.lower():
+                        return _fail_reason(f"点位{goal}盲叉前置点不能与目标点相同")
+
+                    node_specs.append({"type": "auto_drive", "params": {"goal_name": ap}})
+                    node_specs.append({
+                        "type": "focklift",
+                        "params": {"pos": entry_h, "wait": fcfg["wait"], "tolerance": fcfg["tolerance"]},
+                    })
+                    if supports_extend:
+                        node_specs.append({
+                            "type": "forkextend",
+                            "params": {"pos": ext_pos, "wait": ecfg["wait"], "tolerance": ecfg["tolerance"]},
+                        })
+                    node_specs.append({
+                        "type": "follow_back",
+                        "params": {"start_name": ap, "target_name": goal, "get_pallet": True},
+                    })
+                    node_specs.append({
+                        "type": "focklift",
+                        "params": {"pos": post_lift_h, "wait": fcfg["wait"], "tolerance": fcfg["tolerance"]},
+                    })
+                    if supports_extend:
+                        node_specs.append({
+                            "type": "forkextend",
+                            "params": {"pos": 0, "wait": ecfg["wait"], "tolerance": ecfg["tolerance"]},
+                        })
+                    details = [f"前置点{ap}", f"入叉{entry_h}毫米", f"抬升{post_lift_h}毫米"]
+                    if supports_extend:
+                        details.append("缩回")
+                    step_labels.append(f"在{goal}盲叉取货（{'，'.join(details)}）")
+                else:
+                    obs_num = _finite_number(pick.get("observe_height"))
+                    if obs_num is None:
+                        return _fail_reason(f"点位{goal}栈板识别取货未配置观察高度，请先在地图点位中配置")
+                    obs_h = int(round(obs_num))
+                    err_msg = self._check_lift_in_range(obs_h, "观察高度", goal, fcfg)
+                    if err_msg:
+                        return _fail_reason(err_msg)
+
+                    raw_ap = str(pick.get("approach_point") or "").strip()
+                    if not raw_ap:
+                        return _fail_reason(f"点位{goal}栈板识别取货未配置前置点，请先在地图点位中配置")
+                    nav_target = resolve_goal_point_name(raw_ap, map_names, standby_cfg)
+                    if not nav_target:
+                        return self._fail_point_named(raw_ap, "auto_drive", "goal_name")
+                    if nav_target.lower() == goal.lower():
+                        return _fail_reason(f"点位{goal}取货前置点不能与目标点相同")
+
+                    schema = TASK_SCHEMAS["TASK_GET_PALLET"]
+                    gp_cfg = self._cfg.get("get_pallet") or {}
+                    gp_params: dict = {}
+                    for pname, spec in schema["params"].items():
+                        if spec.get("voice_only"):
+                            continue
+                        if pname in gp_cfg and gp_cfg[pname] is not None:
+                            gp_params[pname] = gp_cfg[pname]
+                        elif "default" in spec:
+                            gp_params[pname] = spec["default"]
+                    gp_params["observe_height"] = obs_h
+                    gp_params["get_pallet_height"] = entry_h
+                    gp_params["lift_height"] = entry_h
+                    gp_params["need_extend"] = bool(gp_params.get("need_extend", True)) and supports_extend
+
+                    node_specs.append({"type": "auto_drive", "params": {"goal_name": nav_target}})
+                    node_specs.append({"type": "get_pallet", "params": gp_params})
+                    node_specs.append({
+                        "type": "focklift",
+                        "params": {"pos": post_lift_h, "wait": fcfg["wait"], "tolerance": fcfg["tolerance"]},
+                    })
+                    if supports_extend:
+                        node_specs.append({
+                            "type": "forkextend",
+                            "params": {"pos": 0, "wait": ecfg["wait"], "tolerance": ecfg["tolerance"]},
+                        })
+                    details = [f"前置点{nav_target}", f"观察{obs_h}毫米", f"入叉{entry_h}毫米", f"抬升{post_lift_h}毫米"]
+                    if supports_extend:
+                        details.append("缩回")
+                    step_labels.append(f"在{goal}栈板识别取货（{'，'.join(details)}）")
+
+                cur_lift = float(post_lift_h)
+                if supports_extend:
+                    cur_extend = 0.0
+                    extend_unknown_after_pallet = False
+
+            elif iname == "PLACE_AT":
+                raw_goal = str(slots.get("goal") or "").strip()
+                if not raw_goal:
+                    return _fail("goto", "fail_goto")
+                goal = resolve_goal_point_name(raw_goal, map_names, standby_cfg)
+                if not goal:
+                    return self._fail_point_named(raw_goal, "place_at", "goal_name")
+                profile = self._resolve_point_profile(goal, state_now)
+                place = (profile or {}).get("place") if isinstance(profile, dict) else None
+                if not isinstance(place, dict) or not place.get("enabled"):
+                    return self._fail_point_unconfigured(goal, "place")
+
+                fcfg = self._fork_cfg(fork_info)
+                ecfg = self._fork_extend_cfg(fork_info)
+                supports_extend = self._supports_fork_extend(fork_info)
+
+                pre_drop_num = _finite_number(place.get("pre_drop_height"))
+                drop_num = _finite_number(place.get("drop_height"))
+                if pre_drop_num is None or drop_num is None:
+                    return self._fail_point_unconfigured(goal, "place")
+                pre_drop_h = int(round(pre_drop_num))
+                drop_h = int(round(drop_num))
+                if pre_drop_h < drop_h:
+                    return _fail_reason(f"点位{goal}放货前对位高度({pre_drop_h}毫米)不能低于放货高度({drop_h}毫米)")
+                for val, lbl in ((pre_drop_h, "放货前对位高度"), (drop_h, "放货高度")):
+                    err_msg = self._check_lift_in_range(val, lbl, goal, fcfg)
+                    if err_msg:
+                        return _fail_reason(err_msg)
+
+                ext_pos = ecfg["max_pos"]
+                if supports_extend:
+                    raw_ext = place.get("extend_pos")
+                    if raw_ext is not None and raw_ext != "":
+                        ext_num = _finite_number(raw_ext)
+                        if ext_num is None:
+                            return _fail_reason(f"点位{goal}的放货伸出距离配置无效")
+                        ext_pos = int(round(ext_num))
+                        err_msg = self._check_extend_in_range(ext_pos, "放货伸出距离", goal, ecfg)
+                        if err_msg:
+                            return _fail_reason(err_msg)
+
+                raw_ap = str(place.get("approach_point") or "").strip()
+                if not raw_ap:
+                    return _fail_reason(f"点位{goal}放货未配置前置点，请先在地图点位中配置")
+                nav_target = resolve_goal_point_name(raw_ap, map_names, standby_cfg)
+                if not nav_target:
+                    return self._fail_point_named(raw_ap, "auto_drive", "goal_name")
+                if nav_target.lower() == goal.lower():
+                    return _fail_reason(f"点位{goal}放货前置点不能与目标点相同")
+
+                node_specs.append({"type": "auto_drive", "params": {"goal_name": nav_target}})
+                node_specs.append({
+                    "type": "focklift",
+                    "params": {"pos": pre_drop_h, "wait": fcfg["wait"], "tolerance": fcfg["tolerance"]},
+                })
+                if supports_extend:
+                    node_specs.append({
+                        "type": "forkextend",
+                        "params": {"pos": ext_pos, "wait": ecfg["wait"], "tolerance": ecfg["tolerance"]},
+                    })
+                node_specs.append({
+                    "type": "focklift",
+                    "params": {"pos": drop_h, "wait": fcfg["wait"], "tolerance": fcfg["tolerance"]},
+                })
+                if supports_extend:
+                    node_specs.append({
+                        "type": "forkextend",
+                        "params": {"pos": 0, "wait": ecfg["wait"], "tolerance": ecfg["tolerance"]},
+                    })
+                details = [f"前置点{nav_target}", f"对位{pre_drop_h}毫米", f"放货{drop_h}毫米"]
+                if supports_extend:
+                    details.append("缩回")
+                step_labels.append(f"运回{goal}放货（{'，'.join(details)}）")
+
+                cur_lift = float(drop_h)
+                if supports_extend:
+                    cur_extend = 0.0
+                    extend_unknown_after_pallet = False
+
             elif iname == "TASK_GET_PALLET":
+                # 复合指令中不再静默填充 95mm 默认值：缺观察/取货高度时拦截提示先配置点位或单步语音执行
+                raw_obs = slots.get("observe_height")
+                raw_get = slots.get("get_pallet_height")
+                obs_num = _finite_number(raw_obs)
+                get_num = _finite_number(raw_get)
+                if obs_num is None or get_num is None:
+                    return _fail_reason(
+                        "多步指令中的栈板识别取货缺少观察高度或取货高度，请先在地图点位配置取货参数，或单独语音执行栈板识别取货"
+                    )
+                fcfg = self._fork_cfg(fork_info)
+                obs_h = int(round(obs_num))
+                get_h = int(round(get_num))
+                for val, lbl in ((obs_h, "观察高度"), (get_h, "取货高度")):
+                    if val < int(fcfg["min_pos"]) or val > int(fcfg["max_pos"]):
+                        return _fail_reason(
+                            f"栈板识别{lbl}({val}毫米)超出当前车型升降量程({fcfg['min_pos']}至{fcfg['max_pos']}毫米)"
+                        )
                 schema = TASK_SCHEMAS["TASK_GET_PALLET"]
                 gp_cfg = self._cfg.get("get_pallet") or {}
                 params: dict = {}
@@ -1146,29 +1438,30 @@ class IntentExecutor:
                 if post_retract and isinstance(fork_info, dict) and fork_info and "fork_cur_dis" not in fork_info:
                     return _fail_reason("当前车型不支持叉尺伸缩")
 
-                params = clamp_get_pallet_heights(params, self._cfg, fork_info)
+                params["observe_height"] = obs_h
+                params["get_pallet_height"] = get_h
+                params["lift_height"] = get_h
                 gp_params = {
                     k: v for k, v in params.items() if k not in ("post_lift", "post_lift_height", "post_retract")
                 }
                 node_specs.append({"type": "get_pallet", "params": gp_params})
-                obs_h = int(gp_params.get("observe_height", 95))
-                get_h = int(gp_params.get("get_pallet_height", 95))
-                step_labels.append(f"栈板识别取货（观察高度{obs_h}毫米，取货高度{get_h}毫米）")
+                step_parts = [f"观察{obs_h}毫米", f"入叉{get_h}毫米"]
                 # 更新取货后的虚拟叉高/叉尺基准：防止后续相对增量基于旧基准产生错位或反向缩叉
-                lift_after = _finite_number(gp_params.get("lift_height"))
-                if lift_after is not None:
-                    cur_lift = lift_after
+                cur_lift = float(get_h)
                 if gp_params.get("need_extend"):
                     cur_extend = None
                     extend_unknown_after_pallet = True
                 if want_post_lift and pl_h_num is not None:
-                    fcfg = self._fork_cfg(fork_info)
-                    pos = max(fcfg["min_pos"], min(fcfg["max_pos"], int(round(pl_h_num))))
+                    pos = int(round(pl_h_num))
+                    if pos < int(fcfg["min_pos"]) or pos > int(fcfg["max_pos"]):
+                        return _fail_reason(
+                            f"取货后抬升高度({pos}毫米)超出当前车型升降量程({fcfg['min_pos']}至{fcfg['max_pos']}毫米)"
+                        )
                     node_specs.append({
                         "type": "focklift",
                         "params": {"pos": pos, "wait": fcfg["wait"], "tolerance": fcfg["tolerance"]},
                     })
-                    step_labels.append(f"抬升货叉到{pos}毫米")
+                    step_parts.append(f"抬升{pos}毫米")
                     cur_lift = float(pos)
                 if post_retract:
                     ecfg = self._fork_extend_cfg(fork_info)
@@ -1176,9 +1469,10 @@ class IntentExecutor:
                         "type": "forkextend",
                         "params": {"pos": 0, "wait": ecfg["wait"], "tolerance": ecfg["tolerance"]},
                     })
-                    step_labels.append("缩回货叉")
+                    step_parts.append("缩回")
                     cur_extend = 0.0
                     extend_unknown_after_pallet = False
+                step_labels.append(f"栈板识别取货（{'，'.join(step_parts)}）")
 
             elif iname == "TASK_FOLLOW_BACK":
                 raw_s = str(slots.get("start_name") or "").strip()
@@ -1307,7 +1601,14 @@ class IntentExecutor:
             {"from": f"n{i + 1}", "to": f"n{i + 2}", "on": "success"}
             for i in range(len(nodes) - 1)
         ]
-        summary = "，".join(f"第{i + 1}步{lbl}" for i, lbl in enumerate(step_labels))
+        if len(step_labels) == 1:
+            summary = step_labels[0]
+            confirm_key = "confirm_task"
+            confirm_params = {"summary": summary}
+        else:
+            summary = "，".join(f"第{i + 1}步{lbl}" for i, lbl in enumerate(step_labels))
+            confirm_key = "confirm_plan"
+            confirm_params = {"count": len(step_labels), "summary": summary}
         title = " → ".join(step_labels)
         voice_tid = self._tracer.current_id() if self._tracer is not None else None
         flow = {
@@ -1321,15 +1622,17 @@ class IntentExecutor:
         if errs:
             return _fail_reason("任务编排无效：" + "；".join(errs))
 
-        self._dialogue.start_inline_flow_confirm(client_id, flow, summary, len(nodes))
+        self._dialogue.start_inline_flow_confirm(client_id, flow, summary, len(step_labels))
         return {
             "ok": True,
-            "utterance_key": "confirm_plan",
-            "utterance_params": {"count": len(nodes), "summary": summary},
+            "utterance_key": confirm_key,
+            "utterance_params": confirm_params,
             "speak_kind": "move",
             "speak_style": "ok",
             "awaiting": True,
             "plan_steps": len(nodes),
+            "plan_segments": len(step_labels),
+            "plan_nodes": nodes,
         }
 
     async def _dispatch_exec(self, exec_payload: dict, ctx: dict) -> dict:

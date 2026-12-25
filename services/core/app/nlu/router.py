@@ -31,7 +31,7 @@ _COMPOUND_CLAUSE_RE = re.compile(
 )
 # 贪婪站点捕获规则（GOTO_GOAL/TASK_FOLLOW_BACK）槽位中不应出现的动作词/复合衔接词
 _GREEDY_SLOT_ACTION_RE = re.compile(
-    r"取货|送货|送到|放货|卸货|叉取|栈板|盲叉|充电|回充|复位|旋转|掉头|"
+    r"取货|叉货|送货|送到|送回|运回|运到|放货|放到|卸货|卸到|叉取|栈板|盲叉|充电|回充|复位|旋转|掉头|"
     r"左转|右转|前进|后退|倒车|升起|放下|升叉|降叉|升到|降到|伸出|收回|伸叉|收叉|"
     r"前往|回到|再去|再回|再送|再取|再升|再降|再伸|再缩|先去|先到"
 )
@@ -47,6 +47,8 @@ _SLOT_REQUIRED = {
     "FORK_EXTEND_DELTA": {"delta": (int, float)},
     "SPEED_SET": {"n": (int, float)},
     "GOTO_GOAL": {"goal": str},
+    "PICK_AT": {"goal": str},
+    "PLACE_AT": {"goal": str},
     "FLOW_START": {"name": str},
 }
 
@@ -195,6 +197,14 @@ def sanitize_slots(
         hi = int(sp.get("max", 1000))
         lo = int(sp.get("step", 100))
         out["n"] = max(lo, min(hi, n))
+    elif name == "PICK_AT":
+        raw_mode = out.get("mode")
+        if raw_mode is not None:
+            m = str(raw_mode).strip().lower()
+            if m in ("blind", "vision"):
+                out["mode"] = m
+            else:
+                out.pop("mode", None)
     for key in ("start_name", "target_name", "goal"):
         v = out.get(key)
         if isinstance(v, str) and v.strip() and v != "auto":

@@ -32,6 +32,8 @@ LLM_CASES = [
     "今天电量怎么样还能干活吗",
     "原地旋转90度，再从P1点去P4点",
     "回到待机点",
+    "去p4点取货并运回p1",
+    "去p4点盲叉取货",
     "前往p1点取货，取完货之后送到p2点，再回到待机点",
 ]
 
@@ -57,10 +59,16 @@ EXPECTED = {
         ("TASK_FOLLOW_BACK", {"start_name": "p1", "target_name": "p4"}),
     ],
     "回到待机点": [("GOTO_GOAL", {"goal": "待机点"})],
+    "去p4点取货并运回p1": [
+        ("PICK_AT", {"goal": "p4"}),
+        ("PLACE_AT", {"goal": "p1"}),
+    ],
+    "去p4点盲叉取货": [
+        ("PICK_AT", {"goal": "p4", "mode": "blind"}),
+    ],
     "前往p1点取货，取完货之后送到p2点，再回到待机点": [
-        ("GOTO_GOAL", {"goal": "p1"}),
-        ("TASK_GET_PALLET", {}),
-        ("GOTO_GOAL", {"goal": "p2"}),
+        ("PICK_AT", {"goal": "p1"}),
+        ("PLACE_AT", {"goal": "p2"}),
         ("GOTO_GOAL", {"goal": "待机点"}),
     ],
 }

@@ -401,18 +401,18 @@ async def run_utterance(
         )
         target = resolve_target(channel, result["speak_kind"], cfg)
         spoken = await synthesize(utterance, result["speak_style"], cfg)
-        bus.broadcast(
-            "intent",
-            {
-                "clientId": client_id,
-                "channel": channel,
-                "intent": wire_intents[0],
-                "intents": wire_intents,
-                "ok": result["ok"],
-                "errorCode": result.get("error_code"),
-                "utterance": utterance,
-            },
-        )
+        intent_evt = {
+            "clientId": client_id,
+            "channel": channel,
+            "intent": wire_intents[0],
+            "intents": wire_intents,
+            "ok": result["ok"],
+            "errorCode": result.get("error_code"),
+            "utterance": utterance,
+        }
+        if result.get("plan_nodes"):
+            intent_evt["planNodes"] = result["plan_nodes"]
+        bus.broadcast("intent", intent_evt)
         bus.broadcast(
             "tts",
             {
@@ -437,6 +437,8 @@ async def run_utterance(
             del out["errorCode"]
         if out["audioBase64"] is None:
             del out["audioBase64"]
+        if result.get("plan_nodes"):
+            out["planNodes"] = result["plan_nodes"]
         utterance_text = utterance or ""
         if result.get("awaiting"):
             _mission(tracer, "mission_step", trace_id, "s0", "waiting", utterance_text)
@@ -455,6 +457,8 @@ async def run_utterance(
                 _emit(tracer, "GUARD", "自动定位校准中，拒绝多步任务", status="fail", trace_id=trace_id)
             elif code == "manual_mode":
                 _emit(tracer, "GUARD", "手动模式，拒绝多步任务", status="fail", trace_id=trace_id)
+            elif code == "point_profile_missing":
+                _emit(tracer, "GUARD", f"点位未配置工艺参数：{utterance_text}", status="fail", trace_id=trace_id)
             else:
                 _emit(tracer, "TASK", f"多步任务编排失败：{utterance_text}", status="fail", trace_id=trace_id)
             for j in range(1, len(intent_list)):
@@ -520,6 +524,8 @@ async def run_utterance(
             del out["errorCode"]
         if out["audioBase64"] is None:
             del out["audioBase64"]
+        if result.get("plan_nodes"):
+            out["planNodes"] = result["plan_nodes"]
         utterance_text = utterance or ""
         if result.get("awaiting"):
             finished = False
