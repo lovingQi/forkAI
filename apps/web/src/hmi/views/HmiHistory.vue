@@ -179,6 +179,37 @@
                 </div>
               </div>
 
+              <div v-if="item.palletSnapshot || item.palletDiag" class="hmi-snap-section" data-testid="hmi-history-pallet-snapshot">
+                <div class="sec-label">
+                  栈板识别过程与末帧第一视角快照
+                  <template v-if="item.palletSnapshot">
+                    · {{ fullDateTime(item.palletSnapshot.capturedAt) }}
+                    （{{ item.palletSnapshot.imageKind === 'live_rgb' ? '相机原图·未检出红框' : 'YOLO检测图' }}）
+                  </template>
+                </div>
+                <div v-if="item.palletDiag?.stageHistory?.length" class="hmi-stage-trail">
+                  <template v-for="(st, idx) in item.palletDiag.stageHistory" :key="`${st.stage}-${st.ts}-${idx}`">
+                    <span v-if="idx > 0" class="hmi-stage-arrow">→</span>
+                    <span class="hmi-stage-pill" :class="{ fail: st.stage === 'Failed' || st.stage === 'Stopped', ok: st.stage === 'Succeed' }">
+                      {{ palletStageName(st.stage) }}
+                    </span>
+                  </template>
+                </div>
+                <template v-if="item.palletSnapshot">
+                  <div v-if="hmiSnapshotLoadingId === item.runId" class="hmi-snap-msg">正在加载检测图快照...</div>
+                  <div v-else-if="hmiSnapshotErrId === item.runId" class="hmi-snap-msg warn">检测图快照加载失败</div>
+                  <button
+                    v-else-if="hmiSnapshotUrls[item.runId]"
+                    type="button"
+                    class="hmi-snap-btn"
+                    @click="zoomSnapshotRunId = item.runId"
+                  >
+                    <img :src="hmiSnapshotUrls[item.runId]" alt="栈板识别末帧第一视角快照" class="hmi-snap-img" />
+                    <span class="hmi-snap-hint">点击放大</span>
+                  </button>
+                </template>
+              </div>
+
               <div v-if="item.steps && item.steps.length" class="steps-section">
                 <div class="sec-label">步骤执行明细</div>
                 <StepTimelineBar :steps="item.steps" large />
@@ -343,14 +374,26 @@
         </div>
       </div>
     </div>
+
+    <!-- 车载屏只读快照放大层（z-index=54 < 急停横幅 60） -->
+    <div v-if="zoomSnapshotRunId && hmiSnapshotUrls[zoomSnapshotRunId]" class="hmi-snap-modal" @click="zoomSnapshotRunId = null">
+      <div class="hmi-snap-modal-card" @click.stop>
+        <div class="hmi-snap-modal-head">
+          <span>栈板识别末帧检测快照</span>
+          <button type="button" class="hmi-snap-close" @click="zoomSnapshotRunId = null">关闭</button>
+        </div>
+        <img :src="hmiSnapshotUrls[zoomSnapshotRunId]" alt="栈板识别末帧检测快照" class="hmi-snap-modal-img" />
+      </div>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   CATEGORY_COLORS,
   CATEGORY_OPTIONS,
+  fetchHistoryPalletSnapshotBlob,
   formatDurationMs,
   getHistoryStats,
   queryHistory,
@@ -371,6 +414,7 @@ import TrendStackedChart from '@/components/history/TrendStackedChart.vue'
 import HmiIcon from '@/hmi/components/HmiIcon.vue'
 import { useTraceStore } from '@/stores/trace'
 import { sourceLabel } from '@/utils/faults'
+import { formatPalletStage } from '@/utils/pallet'
 
 const trace = useTraceStore()
 
@@ -380,6 +424,10 @@ const totalCount = ref(0)
 const hasMore = ref(false)
 const loadingMore = ref(false)
 const expandedId = ref<string | null>(null)
+const hmiSnapshotUrls = reactive<Record<string, string>>({})
+const hmiSnapshotLoadingId = ref<string | null>(null)
+const hmiSnapshotErrId = ref<string | null>(null)
+const zoomSnapshotRunId = ref<string | null>(null)
 
 // 筛选条件
 const statusFilter = ref('')
@@ -485,9 +533,35 @@ function failureOf(item: HistoryRecord) {
   }
 }
 
-function toggleExpand(runId: string) {
-  expandedId.value = expandedId.value === runId ? null : runId
+async function ensureHmiSnapshot(item: HistoryRecord | undefined) {
+  if (!item?.palletSnapshot) return
+  if (hmiSnapshotUrls[item.runId]) return
+  hmiSnapshotLoadingId.value = item.runId
+  hmiSnapshotErrId.value = null
+  try {
+    const blob = await fetchHistoryPalletSnapshotBlob(item.runId)
+    hmiSnapshotUrls[item.runId] = URL.createObjectURL(blob)
+  } catch {
+    hmiSnapshotErrId.value = item.runId
+  } finally {
+    if (hmiSnapshotLoadingId.value === item.runId) hmiSnapshotLoadingId.value = null
+  }
 }
+
+function toggleExpand(runId: string) {
+  const next = expandedId.value === runId ? null : runId
+  expandedId.value = next
+  if (next) {
+    const target = items.value.find((x) => x.runId === next)
+    void ensureHmiSnapshot(target)
+  }
+}
+
+onBeforeUnmount(() => {
+  for (const url of Object.values(hmiSnapshotUrls)) {
+    if (url) URL.revokeObjectURL(url)
+  }
+})
 
 function tone(status: string) {
   if (status === 'succeeded') return 'ok'
@@ -514,6 +588,18 @@ function fullTime(ts?: number) {
   const d = new Date(ts)
   const p = (n: number) => String(n).padStart(2, '0')
   return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+function fullDateTime(ts?: number) {
+  if (!ts) return '-'
+  const d = new Date(ts)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+function palletStageName(stage?: string) {
+  if (!stage) return '未知'
+  return formatPalletStage(stage, true)
 }
 
 function batteryDeltaText(item: HistoryRecord) {
@@ -1376,6 +1462,117 @@ watch(
   color: var(--hmi-ok);
   font-size: 16px;
   font-weight: 700;
+}
+
+.hmi-snap-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.hmi-stage-trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.hmi-stage-arrow {
+  color: var(--hmi-muted);
+}
+.hmi-stage-pill {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--hmi-line);
+  background: var(--hmi-surface-2);
+  color: var(--hmi-text);
+}
+.hmi-stage-pill.ok {
+  border-color: var(--hmi-ok);
+  color: var(--hmi-ok);
+}
+.hmi-stage-pill.fail {
+  border-color: var(--hmi-danger);
+  color: var(--hmi-danger);
+  font-weight: 700;
+}
+.hmi-snap-msg {
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--hmi-surface-inset);
+  color: var(--hmi-muted);
+  font-size: 14px;
+}
+.hmi-snap-msg.warn {
+  color: var(--hmi-warn);
+}
+.hmi-snap-btn {
+  position: relative;
+  border: 1px solid var(--hmi-line);
+  border-radius: 12px;
+  padding: 0;
+  overflow: hidden;
+  background: #040706;
+  max-width: 440px;
+  width: 100%;
+  cursor: pointer;
+  display: block;
+}
+.hmi-snap-img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.hmi-snap-hint {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(4, 8, 6, 0.78);
+  color: #fff;
+  font-size: 12px;
+}
+.hmi-snap-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 54;
+  background: rgba(0, 0, 0, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.hmi-snap-modal-card {
+  width: min(820px, 92vw);
+  background: var(--hmi-surface-1);
+  border: 1px solid var(--hmi-line);
+  border-radius: 16px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.hmi-snap-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 17px;
+  font-weight: 700;
+}
+.hmi-snap-close {
+  border: 1px solid var(--hmi-line);
+  border-radius: 10px;
+  background: var(--hmi-surface-2);
+  color: var(--hmi-text);
+  padding: 6px 14px;
+  font-size: 15px;
+  cursor: pointer;
+}
+.hmi-snap-modal-img {
+  width: 100%;
+  height: auto;
+  border-radius: 10px;
+  display: block;
 }
 
 @media (max-width: 960px) {

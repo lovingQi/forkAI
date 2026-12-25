@@ -105,6 +105,8 @@ network = NetworkService(cfg, console_store.root)
 load_overrides(console_store.root / "utterance_overrides.json")
 console = ConsoleController(cfg, sessions, jarvis, watchdog, bus, flow_engine)
 pallet_camera = PalletCameraService(cfg, jarvis, flow_engine)
+state_observer.set_pallet_camera(pallet_camera)
+flow_history.set_pallet_providers(pallet_camera=pallet_camera, diag_provider=state_observer.build_pallet_diag)
 params_svc = ParamsService(cfg, jarvis, console_store, sessions, flow_engine=flow_engine)
 tls_sidecar = TlsSidecar(cfg)
 

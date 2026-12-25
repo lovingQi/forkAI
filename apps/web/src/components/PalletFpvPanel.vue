@@ -340,15 +340,14 @@ const emptyDetail = computed(() => {
 })
 
 const detectFrameTag = computed(() => {
-  const fn = frameMeta.fileName || ''
-  const m = fn.match(/^(\d{2}:\d{2}:\d{2})/)
-  if (m) return m[1]
   if (frameMeta.fileMtimeMs > 0) {
     const d = new Date(frameMeta.fileMtimeMs)
     const pad = (n: number) => String(n).padStart(2, '0')
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
   }
-  return ''
+  const fn = frameMeta.fileName || ''
+  const m = fn.match(/^(\d{2}:\d{2}:\d{2})/)
+  return m ? m[1] : ''
 })
 
 function signed(v: number, digits: number): string {

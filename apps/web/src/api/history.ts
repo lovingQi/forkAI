@@ -1,4 +1,5 @@
 import { http } from '@/api/http'
+import type { FpvCalibration } from '@/utils/pallet'
 
 export type HistoryStatus = 'succeeded' | 'failed' | 'cancelled'
 export type HistorySource = 'hmi' | 'voice' | 'backend' | 'external'
@@ -55,6 +56,38 @@ export interface HistoryTraceEntry {
   data?: Record<string, unknown>
 }
 
+export interface HistoryPalletSnapshot {
+  capturedAt: number
+  sourceFile: string
+  imageKind?: 'yolo_detect' | 'live_rgb' | string
+  width: number
+  height: number
+  size: number
+  url: string
+  calibration?: FpvCalibration | null
+}
+
+export interface HistoryPalletStageItem {
+  stage: string
+  ts: number
+  sampleCount?: number
+  needFrames?: number
+}
+
+export interface HistoryPalletDiag {
+  source?: string
+  finalStage?: string
+  lastActiveStage?: string
+  stageHistory?: HistoryPalletStageItem[]
+  filtered?: boolean
+  sampleCount?: number
+  needFrames?: number
+  palletWidth?: number
+  palletLength?: number
+  rawLocal?: { x: number; y: number; th: number }
+  alignment?: { longitudinalMm: number; lateralMm: number; headingDeg: number }
+}
+
 export interface HistoryRecord {
   runId: string
   flowId: string
@@ -83,6 +116,8 @@ export interface HistoryRecord {
   traceId: string | null
   traceCount: number
   traceSnapshot?: HistoryTraceEntry[]
+  palletSnapshot?: HistoryPalletSnapshot
+  palletDiag?: HistoryPalletDiag
 }
 
 export interface HistoryQueryParams {
@@ -333,4 +368,11 @@ export async function cleanupHistory(payload: {
 }): Promise<{ succeed: boolean; deletedRecords: number; deletedDays: number }> {
   const { data } = await http.post('/history/cleanup', payload)
   return data
+}
+
+export async function fetchHistoryPalletSnapshotBlob(runId: string): Promise<Blob> {
+  const { data } = await http.get(`/history/${encodeURIComponent(runId)}/pallet-snapshot`, {
+    responseType: 'blob'
+  })
+  return data as Blob
 }

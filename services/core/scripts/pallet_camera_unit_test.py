@@ -260,13 +260,200 @@ def test_detect_dir_and_jpeg_parse() -> None:
     print("[PALLET-CAM-UNIT] PASS  5. detect 目录最新完整 *_rknn.jpg 监听、半帧防撕裂与模拟检测图", flush=True)
 
 
+def test_history_pallet_snapshot_archive() -> None:
+    import os
+    import time
+    from app.hmi.history import FlowHistory
+
+    sof0 = b"\xff\xc0\x00\x11\x08" + struct.pack(">HH", 480, 640) + b"\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01"
+    good_jpg = b"\xff\xd8" + sof0 + (b"\x00" * 1100) + b"\xff\xd9"
+
+    with tempfile.TemporaryDirectory() as td:
+        detect_dir = Path(td) / "detect"
+        hist_dir = Path(td) / "history"
+        detect_dir.mkdir()
+        fh = FlowHistory(hist_dir, cfg={"pallet_camera": {"detect_dir": str(detect_dir)}})
+
+        now_s = time.time()
+        now_ms = int(now_s * 1000)
+        f_fresh = detect_dir / "14:55:10.123_rknn.jpg"
+        f_fresh.write_bytes(good_jpg)
+        os.utime(f_fresh, (now_s - 2, now_s - 2))
+
+        # 1) 栈板识别任务在时间窗口内 -> 自动归档末帧检测快照
+        rec1 = fh.append(
+            {
+                "flowId": "flow_pallet",
+                "flowName": "取板测试",
+                "source": "backend",
+                "startedTs": now_ms - 10_000,
+                "endedTs": now_ms,
+                "status": "failed",
+                "steps": [{"id": "n1", "type": "get_pallet", "label": "栈板取货", "status": "failed"}],
+            }
+        )
+        ps = rec1.get("palletSnapshot")
+        assert isinstance(ps, dict) and ps["width"] == 640 and ps["height"] == 480
+        assert ps["sourceFile"] == f_fresh.name and ps["url"].endswith("/pallet-snapshot")
+        found = fh.get_pallet_snapshot_bytes(rec1["runId"])
+        assert found is not None and found[0] == good_jpg
+
+        # 2) 非栈板任务（纯导航）不附带栈板快照
+        rec_nav = fh.append(
+            {
+                "flowId": "flow_nav",
+                "flowName": "前往A点",
+                "source": "backend",
+                "startedTs": now_ms - 5_000,
+                "endedTs": now_ms,
+                "status": "succeeded",
+                "steps": [{"id": "n1", "type": "auto_drive", "label": "前往A点", "status": "succeeded"}],
+            }
+        )
+        assert "palletSnapshot" not in rec_nav
+
+        # 3) 仅有 1 小时前旧图 -> 栈板任务不误挂旧图
+        os.utime(f_fresh, (now_s - 3600, now_s - 3600))
+        rec_stale = fh.append(
+            {
+                "flowId": "flow_pallet_2",
+                "flowName": "取板未开相机失败",
+                "source": "backend",
+                "startedTs": now_ms - 5_000,
+                "endedTs": now_ms,
+                "status": "failed",
+                "steps": [{"id": "n1", "type": "get_pallet", "label": "栈板取货", "status": "failed"}],
+            }
+        )
+        assert "palletSnapshot" not in rec_stale
+
+        # 4) 删除单条记录同步清理磁盘快照文件
+        assert fh.delete_run(rec1["runId"]) is True
+        assert fh.get_pallet_snapshot_bytes(rec1["runId"]) is None
+        snap_files = list((hist_dir / "snapshots").rglob("*.jpg"))
+        assert snap_files == [], f"orphan snapshot left behind: {snap_files}"
+
+    print("[PALLET-CAM-UNIT] PASS  6. 任务记录自动归档末帧检测快照、时间窗防误挂与同步清理", flush=True)
+
+
+def test_failure_live_rgb_fallback_and_stage_trail() -> None:
+    import os
+    import time
+    from app.hmi.history import FlowHistory
+    from app.trace_observer import StateObserver
+
+    sof0 = b"\xff\xc0\x00\x11\x08" + struct.pack(">HH", 480, 640) + b"\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01"
+    yolo_jpg = b"\xff\xd8" + sof0 + (b"\x01" * 1100) + b"\xff\xd9"
+    rgb_jpg = b"\xff\xd8" + sof0 + (b"\x02" * 1100) + b"\xff\xd9"
+
+    class _StubJarvis:
+        async def get_state(self, max_age_s: float = 0.0):
+            return {"mode": "ModeIdle"}
+
+    with tempfile.TemporaryDirectory() as td:
+        detect_dir = Path(td) / "detect"
+        hist_dir = Path(td) / "history"
+        detect_dir.mkdir()
+
+        svc = pc.PalletCameraService({"pallet_camera": {"detect_dir": str(detect_dir)}}, _StubJarvis())
+        svc._use_ros = lambda: False
+        obs = StateObserver({}, _StubJarvis(), tracer=None, pallet_camera=svc)
+        fh = FlowHistory(hist_dir, cfg={"pallet_camera": {"detect_dir": str(detect_dir)}})
+        fh.set_pallet_providers(pallet_camera=svc, diag_provider=obs.build_pallet_diag)
+
+        now_s = time.time()
+        now_ms = int(now_s * 1000)
+
+        # 模拟小阶段流转：ForkPrevlift -> PalletObserve (0/10 漏检) -> Failed
+        obs.observe_pallet_state(
+            {
+                "mode": "ModeAutoGetPallet",
+                "pose": [-11696, -624, 90],
+                "pallet_detect": {"version": 1, "active": True, "stage": "ForkPrevlift", "sample_count": 0, "need_frames": 10},
+            }
+        )
+        obs.observe_pallet_state(
+            {
+                "mode": "ModeAutoGetPallet",
+                "pose": [-11696, -624, 90],
+                "pallet_detect": {"version": 1, "active": True, "stage": "PalletObserve", "sample_count": 0, "need_frames": 10},
+            }
+        )
+        obs.observe_pallet_state(
+            {
+                "mode": "ModeIdle",
+                "pose": [-11696, -624, 90],
+                "pallet_detect": {"version": 1, "active": False, "stage": "Failed", "sample_count": 0, "need_frames": 10},
+            }
+        )
+
+        # 场景 A：YOLO 彻底漏检（detect 目录无图），但被动抓帧缓存了 live_rgb -> 必须归档失败时刻第一视角原图 + 标定 + 阶段轨迹
+        svc._last_rgb_frame = (rgb_jpg, now_ms - 400, 640, 480, "image/jpeg")
+        rec_miss = fh.append(
+            {
+                "flowId": "flow_miss",
+                "flowName": "取板漏检失败",
+                "source": "backend",
+                "startedTs": now_ms - 8_000,
+                "endedTs": now_ms,
+                "status": "failed",
+                "steps": [{"id": "n1", "type": "get_pallet", "label": "栈板取货", "status": "failed"}],
+            }
+        )
+        ps = rec_miss.get("palletSnapshot")
+        diag = rec_miss.get("palletDiag")
+        assert isinstance(ps, dict) and ps["imageKind"] == "live_rgb" and isinstance(ps.get("calibration"), dict)
+        found = fh.get_pallet_snapshot_bytes(rec_miss["runId"])
+        assert found is not None and found[0] == rgb_jpg
+        assert isinstance(diag, dict) and diag["lastActiveStage"] == "PalletObserve"
+        assert [s["stage"] for s in diag["stageHistory"]] == ["ForkPrevlift", "PalletObserve", "Failed"]
+
+        # 场景 B：有 4 秒前 YOLO 图，但失败瞬间（-300ms）有更新的 live_rgb -> 失败任务优先保留失败瞬间原图
+        f_old_yolo = detect_dir / "14:57:00.000_rknn.jpg"
+        f_old_yolo.write_bytes(yolo_jpg)
+        os.utime(f_old_yolo, (now_s - 4.0, now_s - 4.0))
+        svc._last_rgb_frame = (rgb_jpg, now_ms - 300, 640, 480, "image/jpeg")
+        rec_lost = fh.append(
+            {
+                "flowId": "flow_lost",
+                "flowName": "中途跟丢失败",
+                "source": "backend",
+                "startedTs": now_ms - 8_000,
+                "endedTs": now_ms,
+                "status": "failed",
+                "steps": [{"id": "n1", "type": "get_pallet", "label": "栈板取货", "status": "failed"}],
+            }
+        )
+        assert rec_lost["palletSnapshot"]["imageKind"] == "live_rgb"
+        assert fh.get_pallet_snapshot_bytes(rec_lost["runId"])[0] == rgb_jpg
+
+        # 场景 C：成功任务保留带红框的 YOLO 检测图
+        rec_ok = fh.append(
+            {
+                "flowId": "flow_ok",
+                "flowName": "取板成功",
+                "source": "backend",
+                "startedTs": now_ms - 8_000,
+                "endedTs": now_ms,
+                "status": "succeeded",
+                "steps": [{"id": "n1", "type": "get_pallet", "label": "栈板取货", "status": "succeeded"}],
+            }
+        )
+        assert rec_ok["palletSnapshot"]["imageKind"] == "yolo_detect"
+        assert fh.get_pallet_snapshot_bytes(rec_ok["runId"])[0] == yolo_jpg
+
+    print("[PALLET-CAM-UNIT] PASS  7. 失败漏检/跟丢回退原图快照、标定外参与小阶段轨迹归档", flush=True)
+
+
 def main() -> int:
     test_decoders()
     asyncio.run(test_fail_closed_and_ownership())
     asyncio.run(test_flow_engine_and_orphan_ttl())
     asyncio.run(test_calibration_loading())
     test_detect_dir_and_jpeg_parse()
-    print("[PALLET-CAM-UNIT] ===== 5/5 PASS =====", flush=True)
+    test_history_pallet_snapshot_archive()
+    test_failure_live_rgb_fallback_and_stage_trail()
+    print("[PALLET-CAM-UNIT] ===== 7/7 PASS =====", flush=True)
     return 0
 
 

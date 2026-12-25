@@ -4,13 +4,16 @@ from __future__ import annotations
 import calendar
 import datetime as dt
 import json
+import os
 import re
+import shutil
 import threading
 import uuid
 from pathlib import Path
 from typing import Any
 
 from ..config import CORE_ROOT, now_ms
+from ..console.pallet_camera import _DEFAULT_DETECT_DIR, _parse_jpeg_size, read_latest_detect_jpeg
 
 _DATE_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.jsonl$")
 _RUN_ID_DATE_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})-")
@@ -264,9 +267,46 @@ def normalize_record(raw: dict, *, include_trace: bool = True) -> dict:
     }
     if isinstance(rec.get("failure"), dict):
         out["failure"] = rec["failure"]
+    ps = rec.get("palletSnapshot")
+    if isinstance(ps, dict) and ps.get("file"):
+        ps_out: dict[str, Any] = {
+            "capturedAt": _to_int(ps.get("capturedAt")) or ended_ts,
+            "sourceFile": str(ps.get("sourceFile") or ""),
+            "imageKind": str(ps.get("imageKind") or "yolo_detect"),
+            "width": _to_int(ps.get("width")) or 640,
+            "height": _to_int(ps.get("height")) or 480,
+            "size": _to_int(ps.get("size")) or 0,
+            "url": f"/api/history/{run_id}/pallet-snapshot",
+        }
+        if isinstance(ps.get("calibration"), dict):
+            ps_out["calibration"] = ps["calibration"]
+        out["palletSnapshot"] = ps_out
+    if isinstance(rec.get("palletDiag"), dict):
+        out["palletDiag"] = rec["palletDiag"]
     if include_trace:
         out["traceSnapshot"] = trace_snap
     return out
+
+
+_PALLET_NAME_KEYWORDS = ("get_pallet", "follow_back", "pallet", "栈板", "取货", "取板")
+
+
+def _is_pallet_record(rec: dict) -> bool:
+    if str(rec.get("category") or "").strip().lower() == "pallet":
+        return True
+    steps = rec.get("steps")
+    if isinstance(steps, list):
+        for s in steps:
+            if not isinstance(s, dict):
+                continue
+            st = str(s.get("type") or "").strip().lower()
+            sc = str(s.get("call") or "").strip().lower()
+            if st in ("get_pallet", "follow_back") or "get_pallet" in sc or "follow_back" in sc:
+                return True
+    text = " ".join(
+        str(rec.get(k) or "") for k in ("flowName", "flowId", "routeName")
+    ).lower()
+    return any(kw in text for kw in _PALLET_NAME_KEYWORDS)
 
 
 class FlowHistory:
@@ -275,6 +315,9 @@ class FlowHistory:
         self._retain_days = max(1, min(3650, _to_int(hcfg.get("retainDays")) or 90))
         self._max_total_bytes = max(5, _to_int(hcfg.get("maxTotalMb")) or 200) * 1024 * 1024
         self._trace_snapshot_cap = max(0, min(200, _to_int(hcfg.get("traceSnapshotCap")) or 60))
+        cam_cfg = ((cfg or {}).get("pallet_camera") or {}) if isinstance(cfg, dict) else {}
+        env_detect_dir = os.environ.get("FORKAI_PALLET_DETECT_DIR", "").strip()
+        self._detect_dir = Path(env_detect_dir or str(cam_cfg.get("detect_dir") or _DEFAULT_DETECT_DIR))
 
         self._legacy_path: Path | None = None
         if path is None:
@@ -288,6 +331,9 @@ class FlowHistory:
             else:
                 self._dir = p
 
+        self._snapshots_dir = self._dir / "snapshots"
+        self._pallet_camera = None
+        self._diag_provider = None
         self._lock = threading.RLock()
         # {date_str: (mtime_ns, size, list[raw_dict])}
         self._day_cache: dict[str, tuple[int, int, list[dict]]] = {}
@@ -296,6 +342,10 @@ class FlowHistory:
         self._dir.mkdir(parents=True, exist_ok=True)
         self._migrate_legacy()
         self.prune()
+
+    def set_pallet_providers(self, *, pallet_camera=None, diag_provider=None) -> None:
+        self._pallet_camera = pallet_camera
+        self._diag_provider = diag_provider
 
     @property
     def archive_dir(self) -> Path:
@@ -311,6 +361,187 @@ class FlowHistory:
 
     def _day_file(self, date_str: str) -> Path:
         return self._dir / f"{date_str}.jsonl"
+
+    def _day_snapshot_dir(self, date_str: str) -> Path:
+        return self._snapshots_dir / date_str
+
+    def _dir_size(self, d: Path) -> int:
+        if not d.is_dir():
+            return 0
+        total = 0
+        try:
+            for entry in d.iterdir():
+                if entry.is_file():
+                    try:
+                        total += entry.stat().st_size
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        return total
+
+    def _remove_day_snapshots(self, date_str: str) -> None:
+        sdir = self._day_snapshot_dir(date_str)
+        if sdir.is_dir():
+            try:
+                shutil.rmtree(sdir, ignore_errors=True)
+            except OSError:
+                pass
+
+    def _safe_snapshot_path(self, rel_file: str) -> Path | None:
+        rel = str(rel_file or "").strip().lstrip("/")
+        if not rel or ".." in Path(rel).parts:
+            return None
+        try:
+            root = self._snapshots_dir.resolve()
+            target = (self._snapshots_dir / rel).resolve()
+            if root == target or root not in target.parents:
+                return None
+            return target
+        except OSError:
+            return None
+
+    def _capture_pallet_snapshot(self, rec: dict, day: str) -> dict | None:
+        """为栈板识别相关任务（无论成功/失败/取消）归档末帧第一视角快照。
+
+        优先取执行窗口内最新的完整 YOLO 检测图（*_rknn.jpg）；若模型完全漏检未产出检测图，
+        或失败瞬间实时相机原图明显更新于末次 YOLO 图（>1.5s，说明失败前已跟丢目标），
+        则回退归档任务期间被动缓存的第一视角相机原图，并同步附带相机标定外参以便回放叠加 3D 引导线。
+        """
+        if not _is_pallet_record(rec):
+            return None
+        started_ts = _to_int(rec.get("startedTs")) or 0
+        ended_ts = _to_int(rec.get("endedTs")) or started_ts
+        win_start = max(0, started_ts - 3000)
+        win_end = ended_ts + 5000
+        status = str(rec.get("status") or "").strip().lower()
+
+        yolo_bytes: bytes | None = None
+        yolo_ts = 0
+        yolo_name = ""
+        if self._detect_dir.is_dir():
+            try:
+                _dm, fkey, raw, file_mtime_ms = read_latest_detect_jpeg(self._detect_dir)
+                if raw is not None and fkey is not None and (started_ts <= 0 or win_start <= file_mtime_ms <= win_end):
+                    yolo_bytes = raw
+                    yolo_ts = file_mtime_ms
+                    yolo_name = fkey[0]
+            except Exception:
+                pass
+
+        rgb_frame = None
+        if self._pallet_camera is not None:
+            try:
+                rgb_frame = self._pallet_camera.get_recent_rgb_frame(started_ts, ended_ts)
+            except Exception:
+                rgb_frame = None
+
+        chosen_bytes: bytes | None = None
+        chosen_ts = 0
+        chosen_name = ""
+        image_kind = "yolo_detect"
+        w, h = 640, 480
+        ext = ".jpg"
+
+        use_live_rgb = False
+        if yolo_bytes is None and rgb_frame is not None:
+            use_live_rgb = True
+        elif status == "failed" and yolo_bytes is not None and rgb_frame is not None:
+            if int(rgb_frame[1]) > yolo_ts + 1500:
+                use_live_rgb = True
+
+        if use_live_rgb and rgb_frame is not None:
+            chosen_bytes, chosen_ts, w, h, mime = rgb_frame
+            image_kind = "live_rgb"
+            chosen_name = "live_rgb.png" if mime == "image/png" else "live_rgb.jpg"
+            ext = ".png" if mime == "image/png" else ".jpg"
+        elif yolo_bytes is not None:
+            chosen_bytes = yolo_bytes
+            chosen_ts = yolo_ts
+            chosen_name = yolo_name
+            image_kind = "yolo_detect"
+            w, h = _parse_jpeg_size(yolo_bytes)
+            ext = ".jpg"
+
+        if chosen_bytes is None:
+            return None
+
+        run_id = re.sub(r"[^A-Za-z0-9._-]", "_", str(rec.get("runId") or ""))
+        if not run_id:
+            return None
+        rel = f"{day}/{run_id}{ext}"
+        dst = self._safe_snapshot_path(rel)
+        if dst is None:
+            return None
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dst.with_suffix(ext + ".tmp")
+            tmp.write_bytes(chosen_bytes)
+            tmp.replace(dst)
+        except OSError:
+            return None
+        meta: dict[str, Any] = {
+            "file": rel,
+            "capturedAt": chosen_ts or ended_ts,
+            "sourceFile": chosen_name,
+            "imageKind": image_kind,
+            "width": w,
+            "height": h,
+            "size": len(chosen_bytes),
+        }
+        if self._pallet_camera is not None:
+            try:
+                calib = self._pallet_camera.get_calibration()
+                if isinstance(calib, dict):
+                    meta["calibration"] = calib
+            except Exception:
+                pass
+        return meta
+
+    def _capture_pallet_diag(self, rec: dict) -> dict | None:
+        if not _is_pallet_record(rec) or self._diag_provider is None:
+            return None
+        started_ts = _to_int(rec.get("startedTs")) or 0
+        ended_ts = _to_int(rec.get("endedTs")) or started_ts
+        try:
+            diag = self._diag_provider(started_ts, ended_ts)
+            return diag if isinstance(diag, dict) else None
+        except Exception:
+            return None
+
+    def get_pallet_snapshot_bytes(self, run_id: str) -> tuple[bytes, dict] | None:
+        rid = str(run_id or "").strip()
+        if not rid:
+            return None
+        with self._lock:
+            m = _RUN_ID_DATE_RE.match(rid)
+            candidates: list[tuple[str, Path]] = []
+            if m:
+                day_hint = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+                fp = self._day_file(day_hint)
+                if fp.is_file():
+                    candidates.append((day_hint, fp))
+            for day_str, fp in reversed(self._list_day_files()):
+                if not candidates or candidates[0][0] != day_str:
+                    candidates.append((day_str, fp))
+            for _day_str, fp in candidates:
+                for raw in reversed(self._read_day_raw(_day_str, fp)):
+                    item_rid = str(raw.get("runId") or "").strip() or _make_run_id(
+                        _to_int(raw.get("startedTs")), str(raw.get("flowId") or ""), deterministic=True
+                    )
+                    if item_rid != rid:
+                        continue
+                    ps = raw.get("palletSnapshot")
+                    if not isinstance(ps, dict) or not ps.get("file"):
+                        return None
+                    sp = self._safe_snapshot_path(str(ps["file"]))
+                    if sp is None or not sp.is_file():
+                        return None
+                    try:
+                        return sp.read_bytes(), ps
+                    except OSError:
+                        return None
+        return None
 
     def _list_day_files(self) -> list[tuple[str, Path]]:
         if not self._dir.is_dir():
@@ -407,10 +638,11 @@ class FlowHistory:
                         removed_days += 1
                     except OSError:
                         pass
+                    self._remove_day_snapshots(day_str)
                     self._day_cache.pop(day_str, None)
                     continue
                 try:
-                    sz = fp.stat().st_size
+                    sz = fp.stat().st_size + self._dir_size(self._day_snapshot_dir(day_str))
                 except OSError:
                     continue
                 remaining.append((day_str, fp, sz))
@@ -424,7 +656,17 @@ class FlowHistory:
                     total_bytes -= sz
                 except OSError:
                     pass
+                self._remove_day_snapshots(day_str)
                 self._day_cache.pop(day_str, None)
+
+            # 清理无对应 jsonl 的孤立过期快照目录
+            if self._snapshots_dir.is_dir():
+                valid_days = {x[0] for x in remaining}
+                for entry in list(self._snapshots_dir.iterdir()):
+                    if entry.is_dir() and entry.name not in valid_days:
+                        d = _parse_date(entry.name)
+                        if d is not None and d < cutoff:
+                            shutil.rmtree(entry, ignore_errors=True)
 
             self._last_prune_day = ref_today.isoformat()
         return {"removedDays": removed_days}
@@ -449,6 +691,14 @@ class FlowHistory:
                 rec["traceSnapshot"] = snap[-self._trace_snapshot_cap :]
 
         day = _ts_to_date_str(started_ts)
+        if not isinstance(rec.get("palletSnapshot"), dict):
+            snap_meta = self._capture_pallet_snapshot(rec, day)
+            if snap_meta is not None:
+                rec["palletSnapshot"] = snap_meta
+        if not isinstance(rec.get("palletDiag"), dict):
+            diag_meta = self._capture_pallet_diag(rec)
+            if diag_meta is not None:
+                rec["palletDiag"] = diag_meta
         with self._lock:
             self._dir.mkdir(parents=True, exist_ok=True)
             fp = self._day_file(day)
@@ -603,13 +853,24 @@ class FlowHistory:
                 rows = self._read_day_raw(day_str, fp)
                 kept: list[dict] = []
                 removed = False
+                removed_snap_file = ""
                 for raw in rows:
                     item = normalize_record(raw, include_trace=False)
                     if not removed and item["runId"] == rid:
                         removed = True
+                        ps = raw.get("palletSnapshot")
+                        if isinstance(ps, dict) and ps.get("file"):
+                            removed_snap_file = str(ps["file"])
                         continue
                     kept.append(raw)
                 if removed:
+                    if removed_snap_file:
+                        sp = self._safe_snapshot_path(removed_snap_file)
+                        if sp is not None and sp.is_file():
+                            try:
+                                sp.unlink()
+                            except OSError:
+                                pass
                     if kept:
                         tmp = fp.with_suffix(".jsonl.tmp")
                         tmp.write_text(
@@ -649,7 +910,10 @@ class FlowHistory:
                         deleted_days += 1
                     except OSError:
                         pass
+                    self._remove_day_snapshots(day_str)
                     self._day_cache.pop(day_str, None)
+            if m == "all" and self._snapshots_dir.is_dir():
+                shutil.rmtree(self._snapshots_dir, ignore_errors=True)
         return {"deletedRecords": deleted_records, "deletedDays": deleted_days}
 
     def _period_bounds(self, range_type: str, anchor: str | None) -> tuple[dt.date, dt.date, dt.date, dt.date, str]:

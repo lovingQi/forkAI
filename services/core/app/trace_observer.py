@@ -1,5 +1,7 @@
 """车况差量观察：按配置间隔读 get_state，记录状态变化并追踪外部调度路线（如 7273）。"""
 import asyncio
+from collections import deque
+import math
 import uuid
 
 from .config import now_ms
@@ -68,11 +70,12 @@ def _ext_title(route_name: str, route_id: str) -> str:
 
 
 class StateObserver:
-    def __init__(self, cfg: dict, jarvis, tracer, history=None, flow_engine=None):
+    def __init__(self, cfg: dict, jarvis, tracer, history=None, flow_engine=None, pallet_camera=None):
         self._jarvis = jarvis
         self._tracer = tracer
         self._history = history
         self._flow_engine = flow_engine
+        self._pallet_camera = pallet_camera
         tf = (cfg or {}).get("trace") or {}
         try:
             self._poll_ms = int(tf.get("observe_poll_ms", 1000) or 0)
@@ -85,6 +88,167 @@ class StateObserver:
         self._lost = False
         self._ext: dict | None = None
         self._route_track: dict | None = None
+        self._pallet_stage_log: deque[dict] = deque(maxlen=80)
+        self._last_pallet_ctx: dict | None = None
+        self._last_pallet_active: bool = False
+
+    def set_pallet_camera(self, pallet_camera) -> None:
+        self._pallet_camera = pallet_camera
+
+    @staticmethod
+    def _parse_robot_pose(raw_pose) -> tuple[float, float, float] | None:
+        if isinstance(raw_pose, (list, tuple)) and len(raw_pose) >= 3:
+            try:
+                return float(raw_pose[0]), float(raw_pose[1]), float(raw_pose[2])
+            except (TypeError, ValueError):
+                return None
+        if isinstance(raw_pose, str):
+            parts = raw_pose.split(",")
+            if len(parts) >= 3:
+                try:
+                    return float(parts[0]), float(parts[1]), float(parts[2])
+                except (TypeError, ValueError):
+                    return None
+        return None
+
+    @staticmethod
+    def _compute_alignment(robot_pose: tuple[float, float, float] | None, target_pose: dict | None) -> dict | None:
+        if robot_pose is None or not isinstance(target_pose, dict):
+            return None
+        try:
+            px = float(target_pose["x"])
+            py = float(target_pose["y"])
+            pth = float(target_pose["th"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        rad = math.radians(pth)
+        ux, uy = math.cos(rad), math.sin(rad)
+        vx, vy = -uy, ux
+        dx = robot_pose[0] - px
+        dy = robot_pose[1] - py
+        hdg = robot_pose[2] - pth
+        while hdg > 180.0:
+            hdg -= 360.0
+        while hdg < -180.0:
+            hdg += 360.0
+        return {
+            "longitudinalMm": round(dx * ux + dy * uy, 1),
+            "lateralMm": round(dx * vx + dy * vy, 1),
+            "headingDeg": round(hdg, 2),
+        }
+
+    def observe_pallet_state(self, state: dict) -> bool:
+        """记录栈板识别小阶段轨迹与最新上下文；返回当前是否处于活跃栈板识别态。"""
+        pd = state.get("pallet_detect") if isinstance(state.get("pallet_detect"), dict) else None
+        mode = str(state.get("mode") or "").strip()
+        active = bool((pd and pd.get("active")) or mode in ("ModeAutoGetPallet", "ModeFollowBack"))
+        ts_now = now_ms()
+        if pd is not None:
+            stage = str(pd.get("stage") or "").strip()
+            ver = int(pd.get("version") or 0)
+            sc = int(pd.get("sample_count") or 0)
+            nf = int(pd.get("need_frames") or 10)
+            rpose = self._parse_robot_pose(state.get("pose"))
+            self._last_pallet_ctx = {
+                "ts": ts_now,
+                "pd": dict(pd),
+                "robotPose": rpose,
+            }
+            if stage:
+                prev = self._pallet_stage_log[-1] if self._pallet_stage_log else None
+                if (
+                    prev is None
+                    or prev.get("stage") != stage
+                    or prev.get("version") != ver
+                    or prev.get("active") != bool(pd.get("active"))
+                ):
+                    self._pallet_stage_log.append(
+                        {
+                            "stage": stage,
+                            "ts": ts_now,
+                            "active": bool(pd.get("active")),
+                            "version": ver,
+                            "sampleCount": sc,
+                            "needFrames": nf,
+                        }
+                    )
+        return active
+
+    def build_pallet_diag(self, started_ts: int, ended_ts: int) -> dict | None:
+        """汇总本次栈板识别任务的小阶段轨迹、失败前活跃阶段与末次观测偏差。"""
+        win_start = max(0, (started_ts or 0) - 3000)
+        win_end = (ended_ts or now_ms()) + 5000
+        stages: list[dict] = []
+        last_active_stage = ""
+        for entry in list(self._pallet_stage_log):
+            ets = int(entry.get("ts") or 0)
+            if started_ts > 0 and not (win_start <= ets <= win_end):
+                continue
+            st = str(entry.get("stage") or "")
+            if not st:
+                continue
+            if not stages or stages[-1]["stage"] != st:
+                stages.append(
+                    {
+                        "stage": st,
+                        "ts": ets,
+                        "sampleCount": int(entry.get("sampleCount") or 0),
+                        "needFrames": int(entry.get("needFrames") or 10),
+                    }
+                )
+            if st not in ("Succeed", "Failed", "Stopped"):
+                last_active_stage = st
+
+        ctx = self._last_pallet_ctx
+        pd = None
+        rpose = None
+        if ctx is not None and (started_ts <= 0 or win_start <= int(ctx.get("ts") or 0) <= win_end):
+            pd = ctx.get("pd")
+            rpose = ctx.get("robotPose")
+        elif hasattr(self._jarvis, "cached_state"):
+            try:
+                cs = self._jarvis.cached_state() or {}
+                if isinstance(cs.get("pallet_detect"), dict):
+                    pd_cand = cs["pallet_detect"]
+                    upd = int(pd_cand.get("updated_ms") or 0)
+                    if started_ts <= 0 or upd == 0 or (win_start <= upd <= win_end):
+                        pd = pd_cand
+                        rpose = self._parse_robot_pose(cs.get("pose"))
+            except Exception:
+                pass
+
+        if pd is None and not stages:
+            return None
+
+        final_stage = str((pd or {}).get("stage") or (stages[-1]["stage"] if stages else ""))
+        if not last_active_stage and final_stage and final_stage not in ("Succeed", "Failed", "Stopped"):
+            last_active_stage = final_stage
+        target_pose = (pd or {}).get("pose") or (pd or {}).get("raw_pose")
+        raw_local = (pd or {}).get("raw_local") if isinstance((pd or {}).get("raw_local"), dict) else None
+        out: dict = {
+            "source": str((pd or {}).get("source") or "get_pallet"),
+            "finalStage": final_stage,
+            "lastActiveStage": last_active_stage or final_stage,
+            "stageHistory": stages[-20:],
+            "filtered": bool((pd or {}).get("filtered")),
+            "sampleCount": int((pd or {}).get("sample_count") or 0),
+            "needFrames": int((pd or {}).get("need_frames") or 10),
+            "palletWidth": float((pd or {}).get("pallet_width") or 0),
+            "palletLength": float((pd or {}).get("pallet_length") or 0),
+        }
+        if raw_local is not None:
+            try:
+                out["rawLocal"] = {
+                    "x": round(float(raw_local["x"]), 1),
+                    "y": round(float(raw_local["y"]), 1),
+                    "th": round(float(raw_local["th"]), 2),
+                }
+            except (KeyError, TypeError, ValueError):
+                pass
+        al = self._compute_alignment(rpose, target_pose)
+        if al is not None:
+            out["alignment"] = al
+        return out
 
     async def start(self) -> None:
         if self._poll_ms <= 0 or self._tracer is None:
@@ -750,6 +914,13 @@ class StateObserver:
                 self._fail_streak = 0
                 if not isinstance(state, dict):
                     continue
+                try:
+                    pallet_active = self.observe_pallet_state(state)
+                    if self._pallet_camera is not None and pallet_active != self._last_pallet_active:
+                        self._last_pallet_active = pallet_active
+                        await self._pallet_camera.set_passive_capture(pallet_active)
+                except Exception:
+                    pass
                 if self._baseline:
                     self._prev = self._snap(state)
                     self._baseline = False

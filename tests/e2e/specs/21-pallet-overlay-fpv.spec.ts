@@ -132,10 +132,11 @@ test('用例21：地图栈板观测叠层、任务结束保留/手动清除与�
     await expect(page.getByTestId('fpv-mode-depth')).toHaveClass(/on/)
     await expect(page.getByTestId('pallet-fpv-panel')).toContainText('DEPTH')
 
-    // 切到第三路「检测」调试图视图（带红框 YOLO 检测图 + 保留 3D 标定引导线）
+    // 切到第三路「检测」调试图视图（带红框 YOLO 检测图 + 完整年月日时分秒 + 保留 3D 标定引导线）
     await page.getByTestId('fpv-mode-detect').click()
     await expect(page.getByTestId('fpv-mode-detect')).toHaveClass(/on/)
     await expect(page.getByTestId('pallet-fpv-panel')).toContainText('YOLO检测')
+    await expect(page.getByTestId('pallet-fpv-panel')).toContainText(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/)
     await expect(img).toBeVisible({ timeout: 10_000 })
     await expect(page.getByTestId('fpv-calibrated-guides')).toBeVisible()
 

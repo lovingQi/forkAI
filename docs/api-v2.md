@@ -245,7 +245,7 @@ core 把 `/api/mapping/{path}` 原样转到 `http://127.0.0.1:19010/api/v1/mappi
 | GET/PUT | /api/hmi/utterances | 可改话术。PUT `{key,text}`，`text` 为空表示恢复该键。占位符必须与默认一致 |
 | POST | /api/hmi/utterances/reset-all | 清空全部覆盖 |
 | GET | /api/hmi/info | 车辆编号、core 版本、提交号、车端摘要、建图服务是否可用 |
-| GET | /api/hmi/history | `?limit=`，默认 50，上限 500。任务流终态记录；失败记录附加结构化 `failure`（同 `/api/flow-engine/status.lastFailure`） |
+| GET | /api/hmi/history | `?limit=`，默认 50，上限 500。任务流终态记录；失败记录附加结构化 `failure`（同 `/api/flow-engine/status.lastFailure`）；栈板识别任务无论成功/失败/取消均自动归档 `palletDiag`（小阶段轨迹 `stageHistory`、失败前活跃阶段 `lastActiveStage`、攒帧数、局部观测与中轴偏差）与末帧第一视角快照 `palletSnapshot`（含 `imageKind="yolo_detect"|"live_rgb"`、`capturedAt`、`calibration`、`url`：YOLO 漏检或失败前跟丢时自动回退归档任务期间被动缓存的第一视角相机原图），图像经 `GET /api/history/{run_id}/pallet-snapshot`（Bearer 鉴权）读取并随记录删除/清理同步回收 |
 | POST | /api/hmi/run-adhoc | 校验后写入隐藏任务 `hmi-adhoc` 并启动。占用 `409 already_running` |
 | GET | /api/hmi/maps | 读取车端正式地图目录（默认 `/usr/local/urobot/params/map`，可配 `maps.jarvisMapDir`/`FORKAI_JARVIS_MAP_DIR`）与 `map.json`，对比车端 `/api/state.map_name` 返回同步态与卡片元数据 |
 | GET | /api/hmi/maps/{name}/thumbnail | `?theme=dark\|light&v=`。返回按 `(path, mtime_ns, size, theme)` 缓存的 RGB8 PNG 缩略图 |

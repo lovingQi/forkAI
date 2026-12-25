@@ -186,6 +186,20 @@ async def cleanup_history(request: Request, _client_id: str = Depends(auth)):
     return {"succeed": True, **result}
 
 
+@router.get("/api/history/{run_id}/pallet-snapshot")
+async def get_history_pallet_snapshot(run_id: str, request: Request, _client_id: str = Depends(auth)):
+    found = _history(request).get_pallet_snapshot_bytes(run_id)
+    if found is None:
+        return JSONResponse(status_code=404, content={"succeed": False, "error": "not_found"})
+    raw, _meta = found
+    media_type = "image/png" if raw.startswith(b"\x89PNG\r\n\x1a\n") else "image/jpeg"
+    return Response(
+        content=raw,
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
 @router.get("/api/history/{run_id}")
 async def get_history_detail(run_id: str, request: Request, _client_id: str = Depends(auth)):
     item = _history(request).get_by_id(run_id)

@@ -409,9 +409,11 @@ class PalletCameraService:
 
         self._preview_enabled_by_us = False
         self._mock_preview_enabled = False
+        self._passive_active = False
         self._last_frame_ts = 0
         self._last_meta: dict[str, Any] = {}
         self._last_detect_packet: bytes | None = None
+        self._last_rgb_frame: tuple[bytes, int, int, int, str] | None = None
         self._last_error = ""
         self._ros_unavailable_reason = ""
         self._ros_calib: dict[str, Any] | None = None
@@ -448,6 +450,51 @@ class PalletCameraService:
         out["forkSpacingMm"] = self._fork_spacing_mm
         out["forkYmm"] = self._fork_y_mm
         return out
+
+    def get_calibration(self) -> dict[str, Any] | None:
+        return self._resolve_calibration("ros" if self._use_ros() else "mock")
+
+    def get_recent_rgb_frame(self, started_ts: int, ended_ts: int) -> tuple[bytes, int, int, int, str] | None:
+        """返回任务执行窗口 [started_ts - 3s, ended_ts + 5s] 内缓存的最新一帧第一视角原图。"""
+        frame = self._last_rgb_frame
+        if frame is None:
+            return None
+        _raw, ts_ms, _w, _h, _mime = frame
+        if started_ts > 0 and not (max(0, started_ts - 3000) <= ts_ms <= ended_ts + 5000):
+            return None
+        return frame
+
+    async def set_passive_capture(self, active: bool) -> None:
+        """栈板识别任务运行期间按需被动只读缓存 RGB 末帧（绝不调 enable），保障漏检/失败也能留快照。"""
+        if not self._enabled_cfg:
+            return
+        want = bool(active)
+        async with self._lock:
+            if self._passive_active == want:
+                return
+            self._passive_active = want
+            if want:
+                if self._idle_stop_task is not None and not self._idle_stop_task.done():
+                    self._idle_stop_task.cancel()
+                    self._idle_stop_task = None
+                if not self._subs:
+                    self._mode = "rgb"
+                    need_start = self._runner_task is None or self._runner_task.done()
+                    if need_start:
+                        self._last_error = ""
+                        self._ros_unavailable_reason = ""
+                        self._ready_event.clear()
+                        if self._use_ros():
+                            self._runner_task = asyncio.create_task(self._ros_loop())
+                        else:
+                            self._runner_task = asyncio.create_task(self._mock_loop())
+                    else:
+                        await self._send_watcher_cmd({"cmd": "mode", "mode": "rgb"})
+            else:
+                if not self._subs:
+                    if self._idle_stop_task is not None and not self._idle_stop_task.done():
+                        self._idle_stop_task.cancel()
+                    self._idle_stop_task = asyncio.create_task(self._delayed_stop())
 
     def _use_ros(self) -> bool:
         if not self._enabled_cfg:
@@ -584,10 +631,14 @@ class PalletCameraService:
     async def unsubscribe(self, sub: _CamSub) -> None:
         async with self._lock:
             self._subs.discard(sub)
-            if not self._subs:
+            if not self._subs and not self._passive_active:
                 if self._idle_stop_task is not None and not self._idle_stop_task.done():
                     self._idle_stop_task.cancel()
                 self._idle_stop_task = asyncio.create_task(self._delayed_stop())
+            elif not self._subs and self._passive_active:
+                self._mode = "rgb"
+                self._sync_detect_task_locked()
+                await self._send_watcher_cmd({"cmd": "mode", "mode": "rgb"})
 
     async def set_mode(self, mode: str) -> dict[str, Any]:
         m = _norm_mode(mode)
@@ -728,10 +779,10 @@ class PalletCameraService:
     async def _delayed_stop(self, grace_s: float = _IDLE_STOP_GRACE_S) -> None:
         try:
             await asyncio.sleep(grace_s)
-            if self._subs:
+            if self._subs or self._passive_active:
                 return
             async with self._enable_lock:
-                if self._subs:
+                if self._subs or self._passive_active:
                     return
                 if self._preview_enabled_by_us:
                     task_state, _ = await self._check_pallet_task_state(fresh=True)
@@ -789,6 +840,7 @@ class PalletCameraService:
             self._idle_stop_task.cancel()
         self._idle_stop_task = None
         self._subs.clear()
+        self._passive_active = False
         async with self._enable_lock:
             if self._preview_enabled_by_us:
                 task_state, _ = await self._check_pallet_task_state(fresh=True)
@@ -917,6 +969,14 @@ class PalletCameraService:
                         break
                     self._last_frame_ts = int(meta.get("tsMs") or int(time.time() * 1000))
                     self._last_meta = meta
+                    if meta.get("mode") == "rgb":
+                        self._last_rgb_frame = (
+                            payload,
+                            self._last_frame_ts,
+                            int(meta.get("width") or 640),
+                            int(meta.get("height") or 480),
+                            str(meta.get("mime") or "image/jpeg"),
+                        )
                     packet = encode_binary_frame(meta, payload)
                     for s in list(self._subs):
                         s.push(packet)
@@ -1007,7 +1067,7 @@ class PalletCameraService:
         interval = 1.0 / min(6.0, self._fps)
         last_active: bool | None = None
         try:
-            while self._subs:
+            while self._subs or self._passive_active:
                 task_state, pd = await self._check_pallet_task_state(fresh=False)
                 pallet_active = task_state == "active"
                 if last_active is not None and pallet_active != last_active:
@@ -1035,6 +1095,8 @@ class PalletCameraService:
                     if mode == "detect":
                         meta["fileName"] = "mock_rknn.jpg"
                         meta["fileMtimeMs"] = now_ms
+                    if mode == "rgb":
+                        self._last_rgb_frame = (png, now_ms, 480, 360, "image/png")
                     self._last_frame_ts = now_ms
                     self._last_meta = meta
                     packet = encode_binary_frame(meta, png)

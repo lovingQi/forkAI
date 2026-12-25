@@ -127,6 +127,7 @@
                 <span>{{ formatDateTime(item.startedTs) }}</span>
                 <span>{{ formatShortDur(item.durMs) }}</span>
                 <span v-if="item.stepSummary?.total">{{ item.stepSummary.succeeded }}/{{ item.stepSummary.total }}步</span>
+                <span v-if="item.palletSnapshot" class="snap-tag">检测图</span>
                 <span v-if="item.traceCount > 0" class="trace-tag">TRACE {{ item.traceCount }}</span>
               </div>
 
@@ -237,6 +238,114 @@
               </p>
               <div v-if="detail.failure.suggestion" class="fail-guide">
                 排查建议：{{ detail.failure.suggestion }}
+              </div>
+            </div>
+
+            <!-- 栈板识别过程与末帧第一视角快照 -->
+            <div v-if="detail.palletSnapshot || detail.palletDiag" class="d-card" data-testid="web-history-pallet-snapshot">
+              <div class="card-h snap-head">
+                <div class="snap-head-l">
+                  <span>栈板识别过程与末帧第一视角快照</span>
+                  <span
+                    v-if="detail.palletSnapshot"
+                    class="snap-kind-badge"
+                    :class="detail.palletSnapshot.imageKind === 'live_rgb' ? 'raw' : 'yolo'"
+                  >
+                    {{ detail.palletSnapshot.imageKind === 'live_rgb' ? '相机原图（未检出红框）' : 'YOLO检测图' }}
+                  </span>
+                </div>
+                <div class="snap-head-r">
+                  <button
+                    v-if="detail.palletSnapshot && snapshotGuides"
+                    type="button"
+                    class="snap-guide-btn"
+                    :class="{ on: showSnapshotGuides }"
+                    @click="showSnapshotGuides = !showSnapshotGuides"
+                  >
+                    引导线
+                  </button>
+                  <span v-if="detail.palletSnapshot" class="muted mono">
+                    {{ formatDateTime(detail.palletSnapshot.capturedAt) }}
+                    · {{ detail.palletSnapshot.width }}×{{ detail.palletSnapshot.height }}
+                  </span>
+                </div>
+              </div>
+
+              <!-- 识别小阶段轨迹 -->
+              <div v-if="detail.palletDiag" class="pallet-diag-summary" data-testid="web-history-pallet-diag">
+                <div v-if="detail.palletDiag.stageHistory?.length" class="stage-trail">
+                  <template v-for="(st, idx) in detail.palletDiag.stageHistory" :key="`${st.stage}-${st.ts}-${idx}`">
+                    <span v-if="idx > 0" class="stage-arrow">→</span>
+                    <span
+                      class="stage-pill"
+                      :class="{
+                        fail: st.stage === 'Failed' || st.stage === 'Stopped',
+                        ok: st.stage === 'Succeed',
+                        stuck:
+                          detail.status === 'failed' &&
+                          st.stage === detail.palletDiag.lastActiveStage &&
+                          st.stage !== 'Failed'
+                      }"
+                    >
+                      {{ palletStageName(st.stage) }}
+                    </span>
+                  </template>
+                </div>
+                <div class="diag-metrics mono">
+                  <span v-if="detail.palletDiag.lastActiveStage">
+                    终止前阶段：<b>{{ palletStageName(detail.palletDiag.lastActiveStage) }}</b>
+                  </span>
+                  <span>
+                    攒帧：<b>{{ detail.palletDiag.sampleCount ?? 0 }}/{{ detail.palletDiag.needFrames ?? 10 }}</b>
+                    <template v-if="detail.palletDiag.filtered">（KF融合）</template>
+                  </span>
+                  <span v-if="detail.palletDiag.rawLocal">
+                    局部观测：X {{ Math.round(detail.palletDiag.rawLocal.x) }} · Y {{ Math.round(detail.palletDiag.rawLocal.y) }} mm · θ {{ detail.palletDiag.rawLocal.th.toFixed(1) }}°
+                  </span>
+                  <span v-else class="warn-txt">未收到有效栈板位姿帧</span>
+                  <span v-if="detail.palletDiag.alignment">
+                    中轴偏差：横偏 {{ signedNum(detail.palletDiag.alignment.lateralMm, 0) }} mm · 航偏 {{ signedNum(detail.palletDiag.alignment.headingDeg, 1) }}° · 距前沿 {{ Math.round(detail.palletDiag.alignment.longitudinalMm) }} mm
+                  </span>
+                </div>
+              </div>
+
+              <div v-if="detail.palletSnapshot" class="snap-box">
+                <div v-if="snapshotLoading" class="snap-placeholder">正在加载检测图快照...</div>
+                <div v-else-if="snapshotError" class="snap-placeholder warn">{{ snapshotError }}</div>
+                <button
+                  v-else-if="snapshotUrl"
+                  type="button"
+                  class="snap-thumb-btn"
+                  data-testid="web-history-pallet-snapshot-open"
+                  title="点击放大查看"
+                  @click="snapshotModalOpen = true"
+                >
+                  <div class="snap-media">
+                    <img
+                      :src="snapshotUrl"
+                      alt="栈板识别末帧第一视角快照"
+                      class="snap-thumb"
+                      data-testid="web-history-pallet-snapshot-img"
+                    />
+                    <svg
+                      v-if="showSnapshotGuides && snapshotGuides"
+                      class="snap-guides-svg"
+                      :viewBox="`0 0 ${snapshotGuides.width} ${snapshotGuides.height}`"
+                      preserveAspectRatio="none"
+                      aria-hidden="true"
+                    >
+                      <line :x1="snapshotGuides.centerLine.p1.x" :y1="snapshotGuides.centerLine.p1.y" :x2="snapshotGuides.centerLine.p2.x" :y2="snapshotGuides.centerLine.p2.y" class="sg-axis" />
+                      <line :x1="snapshotGuides.leftForkLine.p1.x" :y1="snapshotGuides.leftForkLine.p1.y" :x2="snapshotGuides.leftForkLine.p2.x" :y2="snapshotGuides.leftForkLine.p2.y" class="sg-fork" />
+                      <line :x1="snapshotGuides.rightForkLine.p1.x" :y1="snapshotGuides.rightForkLine.p1.y" :x2="snapshotGuides.rightForkLine.p2.x" :y2="snapshotGuides.rightForkLine.p2.y" class="sg-fork" />
+                      <g v-for="tk in snapshotGuides.distanceTicks" :key="tk.distMm">
+                        <line :x1="tk.p1.x" :y1="tk.p1.y" :x2="tk.p2.x" :y2="tk.p2.y" class="sg-tick" />
+                        <text :x="tk.p2.x + 6" :y="tk.p2.y + 4" class="sg-tick-lbl">{{ tk.label }}</text>
+                      </g>
+                      <circle v-if="snapshotGuides.vanishingPoint" :cx="snapshotGuides.vanishingPoint.x" :cy="snapshotGuides.vanishingPoint.y" r="6" class="sg-vp" />
+                    </svg>
+                  </div>
+                  <span class="snap-hint">点击放大查看原图</span>
+                </button>
               </div>
             </div>
 
@@ -514,11 +623,46 @@
         </el-button>
       </template>
     </el-dialog>
+
+    <!-- 栈板检测快照放大预览弹窗 -->
+    <el-dialog
+      v-model="snapshotModalOpen"
+      title="栈板识别末帧检测快照"
+      width="min(860px, 94vw)"
+      class="auth-dialog"
+      data-testid="web-history-pallet-snapshot-dialog"
+    >
+      <div v-if="detail?.palletSnapshot" class="snap-modal-meta mono">
+        <span>拍摄时间：{{ formatDateTime(detail.palletSnapshot.capturedAt) }}</span>
+        <span>来源：{{ detail.palletSnapshot.imageKind === 'live_rgb' ? '相机原图（未检出红框）' : 'YOLO检测图' }}</span>
+        <span>分辨率：{{ detail.palletSnapshot.width }}×{{ detail.palletSnapshot.height }}</span>
+        <span v-if="detail.palletSnapshot.sourceFile">源文件：{{ detail.palletSnapshot.sourceFile }}</span>
+      </div>
+      <div v-if="snapshotUrl" class="snap-media">
+        <img :src="snapshotUrl" alt="栈板识别末帧第一视角快照原图" class="snap-modal-img" />
+        <svg
+          v-if="showSnapshotGuides && snapshotGuides"
+          class="snap-guides-svg"
+          :viewBox="`0 0 ${snapshotGuides.width} ${snapshotGuides.height}`"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <line :x1="snapshotGuides.centerLine.p1.x" :y1="snapshotGuides.centerLine.p1.y" :x2="snapshotGuides.centerLine.p2.x" :y2="snapshotGuides.centerLine.p2.y" class="sg-axis" />
+          <line :x1="snapshotGuides.leftForkLine.p1.x" :y1="snapshotGuides.leftForkLine.p1.y" :x2="snapshotGuides.leftForkLine.p2.x" :y2="snapshotGuides.leftForkLine.p2.y" class="sg-fork" />
+          <line :x1="snapshotGuides.rightForkLine.p1.x" :y1="snapshotGuides.rightForkLine.p1.y" :x2="snapshotGuides.rightForkLine.p2.x" :y2="snapshotGuides.rightForkLine.p2.y" class="sg-fork" />
+          <g v-for="tk in snapshotGuides.distanceTicks" :key="tk.distMm">
+            <line :x1="tk.p1.x" :y1="tk.p1.y" :x2="tk.p2.x" :y2="tk.p2.y" class="sg-tick" />
+            <text :x="tk.p2.x + 6" :y="tk.p2.y + 4" class="sg-tick-lbl">{{ tk.label }}</text>
+          </g>
+          <circle v-if="snapshotGuides.vanishingPoint" :cx="snapshotGuides.vanishingPoint.x" :cy="snapshotGuides.vanishingPoint.y" r="6" class="sg-vp" />
+        </svg>
+      </div>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -528,6 +672,7 @@ import {
   cleanupHistory,
   deleteHistoryRun,
   exportHistoryFile,
+  fetchHistoryPalletSnapshotBlob,
   formatDurationMs,
   formatShortDur,
   getHistoryDetail,
@@ -551,6 +696,7 @@ import SuccessRateRing from '@/components/history/SuccessRateRing.vue'
 import TrendStackedChart from '@/components/history/TrendStackedChart.vue'
 import { useTraceStore } from '@/stores/trace'
 import { sourceLabel } from '@/utils/faults'
+import { buildFpvForkGuides, formatPalletStage } from '@/utils/pallet'
 
 const router = useRouter()
 const trace = useTraceStore()
@@ -578,6 +724,63 @@ const hourFilter = ref<number | null>(null)
 const selectedId = ref<string | null>(null)
 const detail = ref<HistoryRecord | null>(null)
 const loadingDetail = ref(false)
+const snapshotUrl = ref('')
+const snapshotLoading = ref(false)
+const snapshotError = ref('')
+const snapshotModalOpen = ref(false)
+const showSnapshotGuides = ref(true)
+let snapshotSeq = 0
+
+const snapshotGuides = computed(() => buildFpvForkGuides(detail.value?.palletSnapshot?.calibration))
+
+function palletStageName(stage?: string) {
+  if (!stage) return '未知'
+  return formatPalletStage(stage, true)
+}
+
+function signedNum(v: number, digits: number) {
+  const s = v.toFixed(digits)
+  return v > 0 ? `+${s}` : s
+}
+
+function clearSnapshot() {
+  snapshotSeq += 1
+  if (snapshotUrl.value) {
+    URL.revokeObjectURL(snapshotUrl.value)
+    snapshotUrl.value = ''
+  }
+  snapshotLoading.value = false
+  snapshotError.value = ''
+  snapshotModalOpen.value = false
+}
+
+async function loadSnapshotFor(rec: HistoryRecord | null) {
+  clearSnapshot()
+  if (!rec?.palletSnapshot) return
+  const seq = ++snapshotSeq
+  snapshotLoading.value = true
+  try {
+    const blob = await fetchHistoryPalletSnapshotBlob(rec.runId)
+    if (seq !== snapshotSeq) return
+    snapshotUrl.value = URL.createObjectURL(blob)
+  } catch {
+    if (seq !== snapshotSeq) return
+    snapshotError.value = '快照文件不存在或加载失败'
+  } finally {
+    if (seq === snapshotSeq) snapshotLoading.value = false
+  }
+}
+
+watch(
+  () => detail.value?.runId,
+  () => {
+    void loadSnapshotFor(detail.value)
+  }
+)
+
+onBeforeUnmount(() => {
+  clearSnapshot()
+})
 
 const traceCatOn = reactive<Record<string, boolean>>({})
 for (const c of CATS) traceCatOn[c.id] = true
@@ -1561,6 +1764,211 @@ watch(
   gap: 6px;
   font-size: 12px;
   color: var(--hud-muted);
+}
+
+.snap-tag {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid rgba(34, 211, 238, 0.45);
+  background: rgba(34, 211, 238, 0.14);
+  color: #67e8f9;
+}
+.snap-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.snap-placeholder {
+  width: 100%;
+  padding: 20px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--hud-muted);
+  background: rgba(0, 0, 0, 0.25);
+  border-radius: 4px;
+}
+.snap-placeholder.warn {
+  color: var(--hud-warn);
+}
+.snap-thumb-btn {
+  position: relative;
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  border-radius: 6px;
+  padding: 0;
+  background: #040706;
+  overflow: hidden;
+  cursor: zoom-in;
+  max-width: 480px;
+  width: 100%;
+  display: block;
+}
+.snap-thumb {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.snap-hint {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 8px;
+  font-size: 11px;
+  border-radius: 4px;
+  background: rgba(4, 8, 6, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #e2e8f0;
+}
+.snap-modal-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--hud-muted);
+  margin-bottom: 10px;
+}
+.snap-modal-img {
+  width: 100%;
+  height: auto;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  display: block;
+}
+.snap-head {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.snap-head-l,
+.snap-head-r {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.snap-kind-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 3px;
+}
+.snap-kind-badge.yolo {
+  background: rgba(34, 211, 238, 0.14);
+  border: 1px solid rgba(34, 211, 238, 0.45);
+  color: #67e8f9;
+}
+.snap-kind-badge.raw {
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  color: #fbbf24;
+}
+.snap-guide-btn {
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.7);
+  color: #cbd5e1;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.snap-guide-btn.on {
+  border-color: rgba(34, 211, 238, 0.7);
+  background: rgba(34, 211, 238, 0.2);
+  color: #67e8f9;
+}
+.pallet-diag-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.26);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+.stage-trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+}
+.stage-arrow {
+  color: var(--hud-muted);
+}
+.stage-pill {
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  color: #e2e8f0;
+}
+.stage-pill.ok {
+  background: rgba(34, 197, 94, 0.15);
+  border-color: rgba(34, 197, 94, 0.5);
+  color: #4ade80;
+}
+.stage-pill.stuck {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fbbf24;
+  font-weight: 700;
+}
+.stage-pill.fail {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #f87171;
+  font-weight: 700;
+}
+.diag-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 11px;
+  color: var(--hud-muted);
+}
+.diag-metrics b {
+  color: #e2e8f0;
+}
+.diag-metrics .warn-txt {
+  color: #fbbf24;
+}
+.snap-media {
+  position: relative;
+  width: 100%;
+  display: block;
+}
+.snap-guides-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.sg-axis {
+  stroke: rgba(34, 211, 238, 0.78);
+  stroke-width: 1.8;
+}
+.sg-fork {
+  stroke: rgba(250, 204, 21, 0.88);
+  stroke-width: 2.1;
+}
+.sg-tick {
+  stroke: rgba(74, 222, 128, 0.72);
+  stroke-width: 1.3;
+  stroke-dasharray: 5 3;
+}
+.sg-tick-lbl {
+  fill: #4ade80;
+  font-size: 13px;
+  font-family: Consolas, monospace;
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: rgba(4, 8, 6, 0.88);
+  stroke-width: 3px;
+}
+.sg-vp {
+  fill: none;
+  stroke: rgba(34, 211, 238, 0.92);
+  stroke-width: 1.8;
 }
 
 @media (max-width: 1120px) {
