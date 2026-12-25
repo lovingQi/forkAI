@@ -63,7 +63,6 @@
       <div class="line">{{ lines.core }}</div>
       <div class="line">{{ lines.jarvis }}</div>
       <div v-if="lines.driver" class="line" :class="{ fail: driverHasFault }">{{ lines.driver }}</div>
-      <div class="line">{{ lines.ros }}</div>
       <p v-if="waiting" class="wait">{{ waiting }}</p>
       <p v-if="error" class="fail">{{ error }}</p>
       <div v-if="error" class="boot-actions">
@@ -149,8 +148,7 @@ const waiting = ref('')
 const lines = reactive({
   core: '[ .. ] core',
   jarvis: '[ .. ] jarvis',
-  driver: '',
-  ros: '[ .. ] rosbridge'
+  driver: ''
 })
 const driverHasFault = ref(false)
 
@@ -388,7 +386,6 @@ async function run() {
       lines.jarvis = check.jarvis.ok
         ? `[ OK ] jarvis ${check.jarvis.latencyMs ?? 0}ms`
         : '[WAIT] jarvis 等待启动...'
-      lines.ros = `[ -- ] rosbridge ${check.rosbridge.detail || '二期接入'}`
       // 后台调试屏（PC/手机）在 jarvis-g 未启动时继续停在自检页等待并自动重试
       if (!check.ok) {
         waiting.value = '等待启动...'

@@ -347,7 +347,7 @@ function paintScreenCard() {
     ctx.letterSpacing = '0px'
     ctx.fillStyle = '#e8f5e1'
     ctx.font = `${16 * scale}px Consolas, monospace`
-    const lines = ['[ .. ] core', '[ .. ] jarvis', '[ .. ] rosbridge']
+    const lines = ['[ .. ] core', '[ .. ] jarvis']
     let y = pad + 28 * scale + 16 * scale
     for (const line of lines) {
       ctx.fillText(line, pad, y)

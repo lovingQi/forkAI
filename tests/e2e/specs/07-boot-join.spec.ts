@@ -110,6 +110,7 @@ test('jarvis 尚未启动时：车载屏秒进并透出直连驱动故障与电�
   await expect(page.getByText('等待启动...', { exact: true })).toBeVisible()
   await expect(page.getByTestId('boot-card')).toContainText('0x0102')
   await expect(page.getByTestId('boot-card')).toContainText('68%')
+  await expect(page.getByTestId('boot-card')).not.toContainText('rosbridge')
   await expect(page.getByTestId('boot-card')).toHaveCount(0, { timeout: 15000 })
   expect(selfcheckCalls).toBeGreaterThanOrEqual(3)
 
