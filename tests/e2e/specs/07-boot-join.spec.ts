@@ -129,3 +129,57 @@ test('jarvis 尚未启动时：车载屏秒进并透出直连驱动故障与电�
   await expect(page.getByTestId('hmi-fault-drawer')).toContainText('0x0102')
   await expect(page.getByTestId('hmi-fault-drawer')).toContainText('Lift driver overcurrent')
 })
+
+test('非安全 HTTP 扫码未装证书时直接进入主页，仅点语音时按需弹出证书引导', async ({ page, request }) => {
+  await ensureSetupCompleted(request)
+
+  // 通过车载屏获取一次性扫码凭证
+  const localRes = await request.post('/api/pair/local', { data: { kioskToken: kioskToken() } })
+  expect(localRes.ok()).toBeTruthy()
+  const { pairToken } = await localRes.json()
+  const jtRes = await request.get('/api/pair/join-ticket', {
+    headers: { Authorization: `Bearer ${pairToken}` }
+  })
+  expect(jtRes.ok()).toBeTruthy()
+  const { ticket } = await jtRes.json()
+
+  // 模拟局域网 HTTP（非安全上下文）且服务端开启了 HTTPS，但本机未信任根证书
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true })
+    window.localStorage.setItem('forkai_intro_seen', '1')
+  })
+  await page.route('**/api/tls/status', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        enabled: true,
+        active: true,
+        port: 19443,
+        hasCaCert: true,
+        httpsUrl: 'https://127.0.0.1:19443/',
+        caUrl: 'http://127.0.0.1:19000/api/tls/ca.crt'
+      })
+    })
+  })
+  await page.route('https://**:19443/api/health', async (route) => {
+    await route.abort('failed')
+  })
+
+  // 1. 扫码直接进入主页，不出现证书拦截页或弹窗
+  await page.goto(`/?join=${encodeURIComponent(ticket)}`)
+  await expect(page.getByRole('button', { name: /按住说话/ })).toBeVisible({ timeout: 15000 })
+  await expect(page.getByTestId('tls-guide-dialog')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /切到 HTTPS 开麦|启用语音/ })).toBeVisible()
+
+  // 2. 点击「按住说话」后，按需弹出证书引导弹窗
+  await page.getByRole('button', { name: /按住说话/ }).dispatchEvent('mousedown')
+  await expect(page.getByTestId('tls-guide-dialog')).toBeVisible({ timeout: 5000 })
+  await expect(page.getByTestId('tls-guide-dialog')).toContainText('安装内网根证书')
+  await page.getByRole('button', { name: '暂不用语音，关闭' }).click()
+  await expect(page.getByTestId('tls-guide-dialog')).toBeHidden()
+
+  // 3. 点击「切到 HTTPS 开麦」同样打开弹窗
+  await page.getByRole('button', { name: /切到 HTTPS 开麦|启用语音/ }).click()
+  await expect(page.getByTestId('tls-guide-dialog')).toBeVisible({ timeout: 5000 })
+})

@@ -79,6 +79,7 @@ class Tracer:
             metric = data.get("metric")
             if (
                 isinstance(metric, dict)
+                and metric.get("kind") in ("asr", "llm", "tts")
                 and isinstance(metric.get("ms"), (int, float))
                 and not isinstance(metric.get("ms"), bool)
             ):

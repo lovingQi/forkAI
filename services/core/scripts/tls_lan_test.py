@@ -159,6 +159,62 @@ async def run_tests() -> None:
                 hr = await sc.get(f"https://127.0.0.1:{HTTPS_PORT}/api/health")
                 check("HTTPS /api/health 严格校验证书链通过", hr.status_code == 200 and hr.json().get("ok") is True)
 
+                # 4b. HTTP → HTTPS 免重配 handoff 回归测试
+                async with httpx.AsyncClient(timeout=5.0, trust_env=False) as hc2:
+                    unauth = await hc2.post(f"http://127.0.0.1:{HTTP_PORT}/api/pair/handoff")
+                    check("未配对请求 /api/pair/handoff 返回 401", unauth.status_code == 401)
+
+                    ps = (await hc2.post(f"http://127.0.0.1:{HTTP_PORT}/api/pair/start")).json()
+                    pc = (
+                        await hc2.post(
+                            f"http://127.0.0.1:{HTTP_PORT}/api/pair/confirm",
+                            json={"code": ps["code"]},
+                        )
+                    ).json()
+                    http_token = pc.get("pairToken", "")
+                    http_client_id = pc.get("clientId", "")
+
+                    ho = await hc2.post(
+                        f"http://127.0.0.1:{HTTP_PORT}/api/pair/handoff",
+                        headers={"Authorization": f"Bearer {http_token}"},
+                    )
+                    ho_body = ho.json()
+                    check(
+                        "HTTP 已配对会话可签发 handoff 凭证",
+                        ho.status_code == 200 and ho_body.get("succeed") is True and bool(ho_body.get("ticket")),
+                        str(ho_body),
+                    )
+                    ho_ticket = ho_body.get("ticket", "")
+
+                # 在 HTTPS 源上核销 handoff 凭证：保留原 clientId，且为一次性凭证
+                hj = await sc.post(
+                    f"https://127.0.0.1:{HTTPS_PORT}/api/pair/join",
+                    json={"ticket": ho_ticket},
+                )
+                hj_body = hj.json()
+                check(
+                    "HTTPS 核销 handoff 凭证免重配并保留 clientId",
+                    hj.status_code == 200
+                    and hj_body.get("succeed") is True
+                    and hj_body.get("clientId") == http_client_id
+                    and bool(hj_body.get("pairToken"))
+                    and hj_body.get("local") is False,
+                    str(hj_body),
+                )
+                hj_again = await sc.post(
+                    f"https://127.0.0.1:{HTTPS_PORT}/api/pair/join",
+                    json={"ticket": ho_ticket},
+                )
+                check("handoff 凭证一次性核销后再次使用被拒绝", hj_again.status_code == 400)
+
+                # 新签发的 HTTPS pairToken 可直接通过鉴权
+                https_token = hj_body.get("pairToken", "")
+                site_res = await sc.get(
+                    f"https://127.0.0.1:{HTTPS_PORT}/api/site",
+                    headers={"Authorization": f"Bearer {https_token}"},
+                )
+                check("HTTPS handoff 后的新 pairToken 可直接访问受保护接口", site_res.status_code == 200)
+
             async with websockets.connect(f"wss://127.0.0.1:{HTTPS_PORT}/ws/events", ssl=ssl_ctx) as ws:
                 await ws.send(json.dumps({"type": "ping"}))
                 check("WSS /ws/events 严格校验证书链握手通过", True)

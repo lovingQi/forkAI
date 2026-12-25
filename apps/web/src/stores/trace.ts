@@ -22,11 +22,12 @@ export const useTraceStore = defineStore('trace', {
       const out: { cat: string; kind: string; ms: number; ok: boolean }[] = []
       const source = state.metrics.length ? state.metrics : state.entries
       for (const e of source) {
+        const kind = e.data?.metric?.kind
         const ms = e.data?.metric?.ms
-        if (typeof ms === 'number') {
+        if ((kind === 'asr' || kind === 'llm' || kind === 'tts') && typeof ms === 'number') {
           out.push({
             cat: e.cat,
-            kind: String(e.data?.metric?.kind || e.cat),
+            kind,
             ms,
             ok: e.data?.metric?.ok !== false && e.status !== 'fail'
           })
@@ -37,8 +38,9 @@ export const useTraceStore = defineStore('trace', {
   },
   actions: {
     _pushMetric(entry: TraceEntry) {
+      const kind = entry?.data?.metric?.kind
       const ms = entry?.data?.metric?.ms
-      if (typeof ms !== 'number') return
+      if ((kind !== 'asr' && kind !== 'llm' && kind !== 'tts') || typeof ms !== 'number') return
       if (this.metrics.some((e) => e.id === entry.id)) return
       this.metrics.push(entry)
       this.metrics.sort((a, b) => a.id - b.id)

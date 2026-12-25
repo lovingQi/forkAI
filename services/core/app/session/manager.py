@@ -23,8 +23,10 @@ class SessionManager:
         self._site_nonce = str(uuid.uuid4())
         self._site_code = _gen_code()
         self._join_ticket = None  # {"ticket","expiresAt"} | None
+        self._handoff_tickets: dict[str, dict] = {}  # ticket -> {"clientId","expiresAt","tokenExpiresAt"}
         console = cfg.get("console") or {}
         self._join_ttl = int(console.get("joinTicketTtlMs", 120000))
+        self._handoff_ttl = int(console.get("handoffTicketTtlMs", 60000))
         self._wake_armed_until = 0
         self._wake_client_id = None
 
@@ -103,6 +105,56 @@ class SessionManager:
             return None
         self._join_ticket = None
         return self._mint_token(False)
+
+    def _prune_handoff_tickets(self, now: int) -> None:
+        expired = [k for k, v in self._handoff_tickets.items() if v.get("expiresAt", 0) < now]
+        for k in expired:
+            self._handoff_tickets.pop(k, None)
+
+    def issue_handoff_ticket(self, pair_token: str) -> dict | None:
+        """为已配对会话签发一次性跨源跳转凭证（用于 HTTP → HTTPS 切换免重配）。"""
+        rec = self.resolve_token(pair_token)
+        if not rec:
+            return None
+        now = now_ms()
+        self._prune_handoff_tickets(now)
+        # 防止异常堆积，超出上限时清理最早的一条
+        if len(self._handoff_tickets) >= 32:
+            oldest = min(self._handoff_tickets.items(), key=lambda kv: kv[1].get("expiresAt", 0))[0]
+            self._handoff_tickets.pop(oldest, None)
+        ticket = secrets.token_urlsafe(24)
+        expires_at = min(rec["expiresAt"], now + self._handoff_ttl)
+        self._handoff_tickets[ticket] = {
+            "clientId": rec["clientId"],
+            "expiresAt": expires_at,
+            "tokenExpiresAt": rec["expiresAt"],
+        }
+        return {"ticket": ticket, "expiresAt": expires_at}
+
+    def consume_handoff_ticket(self, ticket: str):
+        """核销 HTTP → HTTPS 跳转凭证：保留原 clientId（含现场控制权），始终为非车载屏会话。"""
+        key = str(ticket or "")
+        if not key:
+            return None
+        now = now_ms()
+        self._prune_handoff_tickets(now)
+        rec = self._handoff_tickets.pop(key, None)
+        if not rec or rec.get("expiresAt", 0) < now or rec.get("tokenExpiresAt", 0) < now:
+            return None
+        pair_token = str(uuid.uuid4())
+        expires_at = int(rec["tokenExpiresAt"])
+        client_id = str(rec["clientId"])
+        self._tokens[pair_token] = {
+            "clientId": client_id,
+            "expiresAt": expires_at,
+            "local": False,
+        }
+        return {
+            "pairToken": pair_token,
+            "expiresAt": expires_at,
+            "clientId": client_id,
+            "local": False,
+        }
 
     def resolve_token(self, pair_token):
         if not pair_token:

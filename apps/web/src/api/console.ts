@@ -111,6 +111,11 @@ export async function getJoinTicket() {
   return data as { ticket: string; expiresAt: number; url: string; httpsUrl?: string; tls?: TlsStatus }
 }
 
+export async function createPairHandoff() {
+  const { data } = await http.post('/pair/handoff')
+  return data as { succeed: boolean; ticket: string; expiresAt: number }
+}
+
 export async function getSetup() {
   const { data } = await http.get('/console/setup')
   return data as { completed: boolean; completedAt?: number }

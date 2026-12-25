@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from ..console.net import resolve_public_host
-from .deps import read_body, require_local
+from .deps import auth, read_body, require_local
 
 router = APIRouter()
 
@@ -78,16 +78,22 @@ async def pair_local(request: Request):
 
 @router.post("/api/pair/join")
 async def pair_join(request: Request):
-    """核销扫码凭证：仅完成配对，不自动解锁现场锁（需操作员主动解锁现场）。"""
+    """核销扫码凭证或 HTTP→HTTPS 跨源跳转凭证：仅完成配对，不自动解锁现场锁。"""
     body = await read_body(request)
+    ticket = str(body.get("ticket") or "")
     sessions = request.app.state.sessions
-    result = sessions.consume_join_ticket(str(body.get("ticket") or ""))
+    is_qr_join = True
+    result = sessions.consume_join_ticket(ticket)
+    if not result:
+        is_qr_join = False
+        result = sessions.consume_handoff_ticket(ticket)
     if not result:
         return JSONResponse(status_code=400, content={"succeed": False, "error": "invalid_ticket"})
-    request.app.state.bus.broadcast(
-        "join_consumed",
-        {"clientId": result["clientId"]},
-    )
+    if is_qr_join:
+        request.app.state.bus.broadcast(
+            "join_consumed",
+            {"clientId": result["clientId"]},
+        )
     return {
         "succeed": True,
         "pairToken": result["pairToken"],
@@ -95,6 +101,20 @@ async def pair_join(request: Request):
         "clientId": result["clientId"],
         "vehicleId": request.app.state.cfg["vehicleId"],
         "local": False,
+    }
+
+
+@router.post("/api/pair/handoff")
+async def pair_handoff(request: Request, _client_id: str = Depends(auth)):
+    """已配对终端签发一次性跳转凭证（供 HTTP → HTTPS 切换免重新扫码/配对）。"""
+    sessions = request.app.state.sessions
+    issued = sessions.issue_handoff_ticket(getattr(request.state, "pair_token", ""))
+    if not issued:
+        return JSONResponse(status_code=401, content={"succeed": False, "error": "unpaired"})
+    return {
+        "succeed": True,
+        "ticket": issued["ticket"],
+        "expiresAt": issued["expiresAt"],
     }
 
 

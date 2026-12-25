@@ -29,7 +29,7 @@
       <div class="step-item">
         <span class="num hmi-num">2</span>
         <span>
-          使用浏览器扫码打开接入链接{{ tls?.active ? '（已装证书自动切 HTTPS 开麦，新设备自动弹出证书下载引导）' : '' }}
+          使用浏览器扫码直接进入{{ tls?.active ? '（已装证书自动切 HTTPS 开麦，未装证书直接 HTTP 进入）' : '' }}
         </span>
       </div>
       <div class="step-item">
@@ -38,7 +38,7 @@
       </div>
       <div v-if="canShowCa" class="step-item ca-hint">
         <span class="num hmi-num">!</span>
-        <span>手机/平板首次开麦请先切到「语音根证书」扫码安装并信任根证书（每台设备仅需一次）</span>
+        <span>不用语音可直接扫码使用；如需手机/平板开麦，可切到「语音根证书」或在进入后点击语音按钮按引导安装（每台设备仅需一次）</span>
       </div>
     </div>
 

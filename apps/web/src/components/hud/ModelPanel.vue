@@ -91,7 +91,6 @@ const cards = computed(() => {
   const llmModel = llm?.data?.metric?.model
   const asrMs = metricMs(asr)
   const llmMs = metricMs(llm)
-  const rulesMs = metricMs(rules)
   const ttsMs = metricMs(tts)
   const ttsEngine = tts?.data?.metric?.engine
   return [
@@ -114,7 +113,7 @@ const cards = computed(() => {
       name: rulesOn.value ? '规则快路径 开' : '规则快路径 关',
       where: 'LOCAL',
       live: live(rules?.ts),
-      detail: rulesMs != null ? `${rulesMs}ms` : '—'
+      detail: '—'
     },
     {
       key: 'TTS',

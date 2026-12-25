@@ -27,11 +27,14 @@
       </el-button>
       <el-button type="danger" @click="onStop">停</el-button>
       <el-button @click="showText = !showText">{{ isMobile ? '文本' : '文本调试' }}</el-button>
-      <el-button v-if="insecureHttp && tlsHttpsUrl" type="warning" plain @click="openHttps">
-        {{ isMobile ? 'HTTPS' : '切到 HTTPS 开麦' }}
-      </el-button>
-      <el-button v-if="insecureHttp && tlsCaUrl" link type="info" @click="downloadCa">
-        {{ isMobile ? '根证书' : '下载根证书' }}
+      <el-button
+        v-if="insecureHttp && tlsHttpsOrigin"
+        type="warning"
+        plain
+        :loading="httpsChecking"
+        @click="requestHttpsVoice"
+      >
+        {{ isMobile ? '启用语音' : '切到 HTTPS 开麦' }}
       </el-button>
       <el-popover placement="top" :width="isMobile ? 310 : 420" trigger="click">
         <template #reference>
@@ -68,6 +71,12 @@
 
     <div v-if="pttDown" class="partial">{{ partialText || '聆听中…' }}</div>
     <div v-else-if="recognizing" class="partial">识别中…</div>
+
+    <TlsGuideDialog
+      v-model="tlsDialogOpen"
+      :https-origin="tlsHttpsOrigin"
+      :has-ca-cert="tlsHasCa"
+    />
   </div>
 </template>
 
@@ -87,6 +96,8 @@ import {
 } from '@/api/http'
 import { AudioWs, MicCapture, type AudioFinalMessage } from '@/api/audio'
 import { getTlsStatus } from '@/api/console'
+import TlsGuideDialog from '@/components/TlsGuideDialog.vue'
+import { navigateToHttpsWithHandoff, probeHttps, resolveHttpsOrigin } from '@/utils/tls'
 
 const session = useSessionStore()
 const isMobile = ref(window.innerWidth < 768)
@@ -112,8 +123,10 @@ const cacheFiles = ref(0)
 const prewarmTotal = ref(0)
 const prewarmDone = ref(0)
 const insecureHttp = !window.isSecureContext
-const tlsHttpsUrl = ref('')
-const tlsCaUrl = ref('')
+const tlsHttpsOrigin = ref('')
+const tlsHasCa = ref(false)
+const tlsDialogOpen = ref(false)
+const httpsChecking = ref(false)
 let cachePoll: number | null = null
 const cacheHint = computed(() => {
   if (prewarming.value && prewarmTotal.value > 0) {
@@ -333,21 +346,25 @@ function flushPttToWs() {
 }
 
 function insecureMicTip(): string {
-  if (tlsHttpsUrl.value) {
-    return `当前为 HTTP 非安全地址无法开麦，请点击「切到 HTTPS 开麦」或访问 ${tlsHttpsUrl.value}`
+  if (tlsHttpsOrigin.value) {
+    return `当前为 HTTP 非安全地址无法开麦，请点击「切到 HTTPS 开麦」或访问 ${tlsHttpsOrigin.value}`
   }
   return '当前为 HTTP 非安全地址，浏览器已禁用麦克风，请改用 HTTPS 访问或使用文本调试'
 }
 
-function openHttps() {
-  if (!tlsHttpsUrl.value) return
-  const target = tlsHttpsUrl.value.replace(/\/$/, '') + window.location.pathname + window.location.search + window.location.hash
-  window.location.href = target
-}
-
-function downloadCa() {
-  if (!tlsCaUrl.value) return
-  window.open(tlsCaUrl.value, '_blank')
+async function requestHttpsVoice() {
+  if (!tlsHttpsOrigin.value || httpsChecking.value || tlsDialogOpen.value) return
+  httpsChecking.value = true
+  try {
+    const trusted = await probeHttps(tlsHttpsOrigin.value, 1500)
+    if (trusted) {
+      await navigateToHttpsWithHandoff(tlsHttpsOrigin.value, true)
+      return
+    }
+    tlsDialogOpen.value = true
+  } finally {
+    httpsChecking.value = false
+  }
 }
 
 async function ensureMic(silent = false): Promise<boolean> {
@@ -442,8 +459,16 @@ function finishPttUtterance() {
 
 async function startPtt() {
   if (pttDown.value) return
+  if (insecureHttp) {
+    if (tlsHttpsOrigin.value) {
+      void requestHttpsVoice()
+    } else {
+      ElMessage.info(insecureMicTip())
+    }
+    return
+  }
   if (micBroken) {
-    ElMessage.info(insecureHttp ? insecureMicTip() : '麦克风不可用，请用文本调试')
+    ElMessage.info('麦克风不可用，请用文本调试')
     return
   }
   const gen = ++pttGen
@@ -625,12 +650,12 @@ onMounted(() => {
   if (insecureHttp) {
     void getTlsStatus()
       .then((st) => {
-        if (st.active && st.httpsUrl) tlsHttpsUrl.value = st.httpsUrl
-        if (st.hasCaCert && st.caUrl) tlsCaUrl.value = st.caUrl
+        if (st.active && st.port) tlsHttpsOrigin.value = resolveHttpsOrigin(st.port)
+        tlsHasCa.value = Boolean(st.hasCaCert)
       })
       .catch(() => {})
   }
-  if (getPairToken()) void ensureMic(insecureHttp)
+  if (getPairToken() && !insecureHttp) void ensureMic(false)
   window.addEventListener('forkai-providers-changed', onProvidersChanged)
   window.addEventListener('resize', onResize)
   window.addEventListener('keydown', onSpaceDown)

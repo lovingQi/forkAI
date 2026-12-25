@@ -106,14 +106,17 @@ def test_offline() -> None:
     )
 
     tr_keep = Tracer(_Bus(), 3)
+    tr_keep.emit("HEAR", "识别：前进", status="ok", dur_ms=512, data={"metric": {"kind": "asr", "model": "asr-x", "where": "cloud", "ok": True, "ms": 512}})
+    tr_keep.emit("NLU", "LLM 理解", status="ok", dur_ms=820, data={"metric": {"kind": "llm", "model": "llm-x", "where": "cloud", "ok": True, "ms": 820}})
+    tr_keep.emit("SAY", "好的", status="ok", dur_ms=15, data={"metric": {"kind": "tts", "engine": "cloud-cache", "where": "cloud", "ok": True, "ms": 15}})
     tr_keep.emit("NLU", "规则快路径：前进", status="ok", dur_ms=1, data={"metric": {"kind": "rules", "where": "local", "ok": True, "ms": 1}})
     for i in range(10):
         tr_keep.emit("OBS", f"obs-{i}")
     check(
-        "大量 OBS 顶出主缓冲后独立 metrics 缓冲仍保留调用耗时",
+        "大量 OBS/规则日志顶出主缓冲后独立 metrics 仅保留 ASR/LLM/TTS 耗时",
         len(tr_keep.history(10)) == 3
-        and len(tr_keep.metrics(48)) == 1
-        and tr_keep.metrics(48)[0]["data"]["metric"]["ms"] == 1,
+        and [e["data"]["metric"]["kind"] for e in tr_keep.metrics(48)] == ["asr", "llm", "tts"]
+        and [e["data"]["metric"]["ms"] for e in tr_keep.metrics(48)] == [512, 820, 15],
         str(tr_keep.metrics(48)),
     )
     check("看门狗 GUARD", any(c == "GUARD" and "看门狗" in m for c, m, w in cats))
@@ -1136,9 +1139,9 @@ async def online() -> None:
         check("历史含 HEAR", any(e.get("cat") == "HEAR" and "前进" in str(e.get("msg")) for e in entries))
         check("历史含 NLU", any(e.get("cat") == "NLU" for e in entries))
         check(
-            "独立 metrics 含规则快路径与 TTS 耗时",
-            any((e.get("data") or {}).get("metric", {}).get("kind") == "rules" and isinstance((e.get("data") or {}).get("metric", {}).get("ms"), int) for e in metrics)
-            and any((e.get("data") or {}).get("metric", {}).get("kind") == "tts" and isinstance((e.get("data") or {}).get("metric", {}).get("ms"), int) for e in metrics),
+            "独立 metrics 仅保留 ASR/LLM/TTS（不含 rules）",
+            any((e.get("data") or {}).get("metric", {}).get("kind") == "tts" and isinstance((e.get("data") or {}).get("metric", {}).get("ms"), int) for e in metrics)
+            and all((e.get("data") or {}).get("metric", {}).get("kind") in ("asr", "llm", "tts") for e in metrics),
             str([e.get("data", {}).get("metric") for e in metrics[-6:]]),
         )
 
