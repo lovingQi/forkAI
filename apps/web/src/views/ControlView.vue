@@ -144,10 +144,10 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.control { height: 100%; display: grid; grid-template-columns: 1fr 420px; min-height: 0; }
-.map { min-width: 0; min-height: 0; position: relative; }
-.side { border-left: 1px solid var(--hud-line, rgba(182, 255, 59, 0.22)); display: flex; flex-direction: column; min-height: 0; }
-.status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px; font-size: 12px; color: var(--hud-muted, #7f8f84); }
+.control { height: 100%; display: grid; grid-template-columns: 1fr 420px; min-height: 0; overflow: hidden; }
+.map { min-width: 0; min-height: 0; position: relative; overflow: hidden; }
+.side { border-left: 1px solid var(--hud-line, rgba(182, 255, 59, 0.22)); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.status { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 8px 10px; font-size: 12px; color: var(--hud-muted, #7f8f84); }
 .status .ok { color: #4ade80; font-weight: 600; }
 .status .warn { color: #fbbf24; font-weight: 700; }
 .manual-banner {
@@ -169,7 +169,19 @@ onBeforeUnmount(() => {
   border-radius: 4px;
   cursor: pointer;
 }
-.body { position: relative; flex: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 14px; }
+.body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
 .drive-mode-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -198,9 +210,10 @@ onBeforeUnmount(() => {
 }
 @media (max-width: 899px) {
   .control { display: flex; flex-direction: column; }
-  .map { height: 210px; flex: none; }
+  .map { height: 180px; flex: none; }
   .control.map-collapsed .map { height: 0; }
   .side { border-left: 0; border-top: 1px solid var(--hud-line, rgba(182, 255, 59, 0.22)); flex: 1; min-height: 0; }
-  .body { padding: 10px; gap: 12px; }
+  .status { padding: 6px 10px; gap: 4px 8px; }
+  .body { padding: 10px 10px 24px; gap: 12px; }
 }
 </style>

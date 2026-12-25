@@ -320,7 +320,7 @@
     <el-dialog
       v-model="restartModalOpen"
       title="正在重启车端导航服务"
-      width="460px"
+      width="min(460px, 92vw)"
       :close-on-click-modal="false"
       :show-close="!restartPolling"
     >
@@ -337,7 +337,7 @@
     </el-dialog>
 
     <!-- 备份与恢复抽屉 -->
-    <el-drawer v-model="backupOpen" title="备份与恢复" size="480px">
+    <el-drawer v-model="backupOpen" title="备份与恢复" size="min(480px, 92vw)">
       <div v-if="!backups.length" class="empty-drawer">暂无备份记录</div>
       <div v-for="item in backups" :key="item.id" class="backup-row">
         <div class="backup-meta">
@@ -355,7 +355,7 @@
     </el-drawer>
 
     <!-- 修改记录抽屉 -->
-    <el-drawer v-model="logOpen" title="修改记录" size="520px">
+    <el-drawer v-model="logOpen" title="修改记录" size="min(520px, 92vw)">
       <div v-if="!logs.length" class="empty-drawer">暂无修改记录</div>
       <div v-for="(row, i) in reversedLogs" :key="i" class="log-card">
         <div class="log-head">
@@ -370,13 +370,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import ParamEditor from '@/components/ParamEditor.vue'
 import QuickFieldEditor, { type QuickSubmitPayload } from '@/components/QuickFieldEditor.vue'
 import ParamFileExplorer from '@/components/ParamFileExplorer.vue'
-import VehicleParamView from '@/components/vehicle/VehicleParamView.vue'
+
+const VehicleParamView = defineAsyncComponent(() => import('@/components/vehicle/VehicleParamView.vue'))
 import {
   applyConsoleParams,
   consoleErrorMessage,
@@ -1239,6 +1240,21 @@ onBeforeUnmount(() => {
   .preview {
     position: static;
     height: 360px;
+  }
+}
+@media (max-width: 767px) {
+  .params {
+    padding: 10px 10px 24px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .global-search-box,
+  .search-input {
+    width: 100%;
+  }
+  .search-dropdown {
+    left: 0;
+    right: 0;
+    width: auto;
   }
 }
 .cards-grid {

@@ -480,7 +480,7 @@ function onRadarUp(ev: PointerEvent) {
   border: 1px solid var(--hud-line, rgba(182, 255, 59, 0.2));
   background: radial-gradient(circle at center, rgba(182, 255, 59, 0.08) 0%, #070d09 72%);
   padding: 8px;
-  touch-action: none;
+  touch-action: pan-y;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -492,11 +492,17 @@ function onRadarUp(ev: PointerEvent) {
 }
 .radar-wrap.draggable {
   cursor: crosshair;
+  touch-action: none;
 }
 .radar-svg {
   width: min(230px, 100%);
   height: auto;
   display: block;
+}
+@media (max-width: 767px) {
+  .radar-svg {
+    width: min(184px, 100%);
+  }
 }
 .ring-outer { fill: none; stroke: rgba(182, 255, 59, 0.35); stroke-width: 1.2; }
 .ring-mid { fill: none; stroke: rgba(182, 255, 59, 0.16); stroke-dasharray: 4 4; stroke-width: 1; }
@@ -587,6 +593,12 @@ function onRadarUp(ev: PointerEvent) {
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+}
+@media (max-width: 767px) {
+  .deadman-btn {
+    min-height: 72px;
+    padding: 8px;
+  }
 }
 .deadman-btn.engaged {
   border-color: var(--hud-accent, #b6ff3b);

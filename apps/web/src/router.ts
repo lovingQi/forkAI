@@ -1,6 +1,17 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import { useConsoleStore } from '@/stores/console'
 import { useSessionStore } from '@/stores/session'
+
+const CHUNK_RELOAD_KEY = 'forkai_chunk_reload_ts'
+const CHUNK_RELOAD_COOLDOWN_MS = 15_000
+
+function isChunkLoadError(err: unknown): boolean {
+  const msg = String((err as { message?: unknown })?.message || err || '')
+  return /Failed to fetch dynamically imported module|Importing a module script failed|Unable to preload CSS|error loading dynamically imported module|Loading chunk|ChunkLoadError/i.test(
+    msg
+  )
+}
 
 const router = createRouter({
   history: createWebHashHistory(),
@@ -70,6 +81,36 @@ router.beforeEach(async (to) => {
   if (consoleStore.isKiosk && !onHmi) return { name: 'hmi-home' }
   if (!consoleStore.isKiosk && onHmi) return { name: 'dashboard' }
   return true
+})
+
+router.onError((err, to) => {
+  console.error('[forkai] router navigation error:', err)
+  if (isChunkLoadError(err)) {
+    const targetHash = to?.fullPath ? `#${to.fullPath}` : window.location.hash
+    let lastReload = 0
+    try {
+      lastReload = Number(window.sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0)
+    } catch {
+      lastReload = 0
+    }
+    const now = Date.now()
+    if (!lastReload || now - lastReload > CHUNK_RELOAD_COOLDOWN_MS) {
+      try {
+        window.sessionStorage.setItem(CHUNK_RELOAD_KEY, String(now))
+      } catch {
+        /* 忽略隐私模式存储限制 */
+      }
+      if (targetHash && window.location.hash !== targetHash) {
+        window.location.hash = targetHash
+      }
+      window.location.reload()
+      return
+    }
+    ElMessage.error('页面资源加载失败，请检查与车端的连接后刷新重试')
+    return
+  }
+  const msg = (err as { message?: string })?.message || String(err || '未知错误')
+  ElMessage.error(`页面切换失败：${msg}`)
 })
 
 export default router

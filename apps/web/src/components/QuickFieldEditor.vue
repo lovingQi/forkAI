@@ -86,7 +86,7 @@
       </div>
     </div>
 
-    <el-dialog v-model="dialog" title="确认参数改动" width="680px">
+    <el-dialog v-model="dialog" title="确认参数改动" width="min(680px, 92vw)">
       <el-alert
         v-if="hasRestartItem"
         type="warning"

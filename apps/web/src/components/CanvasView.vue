@@ -2143,7 +2143,22 @@ onBeforeUnmount(() => {
   max-width: 100%;
   pointer-events: auto;
 }
+.canvas-legend {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  background: rgba(8, 12, 9, 0.78);
+  border: 1px solid rgba(182, 255, 59, 0.22);
+  border-radius: 0;
+}
 @media (max-width: 767px) {
+  .canvas-wrap {
+    min-height: 0;
+  }
   .canvas-top-stack {
     top: 8px;
     right: 8px;
@@ -2160,18 +2175,6 @@ onBeforeUnmount(() => {
   .canvas-legend {
     display: none;
   }
-}
-.canvas-legend {
-  position: absolute;
-  left: 10px;
-  bottom: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 6px 8px;
-  background: rgba(8, 12, 9, 0.78);
-  border: 1px solid rgba(182, 255, 59, 0.22);
-  border-radius: 0;
 }
 .loc-anomaly-bar,
 .auto-preview-bar {

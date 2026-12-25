@@ -60,7 +60,7 @@
       <el-button type="primary" :disabled="!diff.length" @click="dialog = true">保存</el-button>
     </div>
 
-    <el-dialog v-model="dialog" title="确认参数改动" width="620px">
+    <el-dialog v-model="dialog" title="确认参数改动" width="min(620px, 92vw)">
       <el-alert
         v-if="hasRestartEffect"
         type="warning"
