@@ -16,8 +16,9 @@
         v-for="(b, i) in series"
         :key="i"
         class="bar"
+        :class="{ fail: !b.ok }"
         :style="{ height: b.h + '%', background: b.color }"
-        :title="b.ms + 'ms'"
+        :title="b.tip"
       />
       <span v-if="!series.length" class="none">暂无调用耗时</span>
     </div>
@@ -28,7 +29,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import HudFrame from '@/components/hud/HudFrame.vue'
 import { getVoiceProviders, type VoiceProviderItem } from '@/api/http'
-import { catMeta } from '@/api/trace'
+import { catMeta, type TraceEntry } from '@/api/trace'
 import { useRobotStore } from '@/stores/robot'
 import { useTraceStore } from '@/stores/trace'
 
@@ -37,6 +38,7 @@ const robot = useRobotStore()
 const now = ref(Date.now())
 const asrName = ref('—')
 const llmName = ref('—')
+const ttsName = ref('—')
 const rulesOn = ref(false)
 const thinking = ref(false)
 let timer = 0
@@ -55,6 +57,7 @@ async function load() {
     const data = await getVoiceProviders(false)
     asrName.value = pick(data.asr?.items, data.asr?.selected || '')
     llmName.value = pick(data.llm?.items, data.llm?.selected || '')
+    ttsName.value = pick(data.tts?.items, data.tts?.selected || '')
     rulesOn.value = !!data.nluRulesEnabled
     thinking.value = !!data.llmThinkingEnabled
   } catch {
@@ -64,6 +67,13 @@ async function load() {
 
 function metricOf(kind: 'asr' | 'llm' | 'rules' | 'tts') {
   return trace.lastMetric(kind)
+}
+
+function metricMs(entry: TraceEntry | null): number | null {
+  if (!entry) return null
+  if (typeof entry.data?.metric?.ms === 'number') return entry.data.metric.ms
+  if (typeof entry.durMs === 'number') return entry.durMs
+  return null
 }
 
 function live(entryTs?: number) {
@@ -79,34 +89,39 @@ const cards = computed(() => {
   const llmRunning = [...trace.entries].reverse().find((e) => e.cat === 'NLU' && e.status === 'running')
   const asrModel = asr?.data?.metric?.model
   const llmModel = llm?.data?.metric?.model
+  const asrMs = metricMs(asr)
+  const llmMs = metricMs(llm)
+  const rulesMs = metricMs(rules)
+  const ttsMs = metricMs(tts)
+  const ttsEngine = tts?.data?.metric?.engine
   return [
     {
       key: 'ASR',
       name: asrModel ? short(String(asrModel)) : asrName.value,
       where: 'CLOUD',
       live: live(asr?.ts),
-      detail: asr?.durMs != null ? `${asr.durMs}ms · ${asr.status === 'fail' ? '失败' : '成功'}` : '—'
+      detail: asrMs != null ? `${asrMs}ms · ${asr?.status === 'fail' ? '失败' : asr?.status === 'warn' ? '空' : '成功'}` : '—'
     },
     {
       key: 'LLM',
       name: llmModel ? short(String(llmModel)) : llmName.value,
       where: 'CLOUD',
       live: live(llm?.ts) || live(llmRunning?.ts),
-      detail: `${thinking.value ? '思考开' : '思考关'} · ${llm?.durMs != null ? llm.durMs + 'ms' : '—'}`
+      detail: `${thinking.value ? '思考开' : '思考关'} · ${llmMs != null ? llmMs + 'ms' : '—'}`
     },
     {
       key: 'RULES',
       name: rulesOn.value ? '规则快路径 开' : '规则快路径 关',
       where: 'LOCAL',
       live: live(rules?.ts),
-      detail: rules?.durMs != null ? `${rules.durMs}ms` : '—'
+      detail: rulesMs != null ? `${rulesMs}ms` : '—'
     },
     {
       key: 'TTS',
-      name: tts?.data?.metric?.engine || '—',
-      where: whereLabel(tts?.data?.metric?.where, tts?.data?.metric?.engine),
+      name: ttsEngine || ttsName.value,
+      where: whereLabel(tts?.data?.metric?.where, ttsEngine),
       live: live(tts?.ts),
-      detail: '—'
+      detail: ttsMs != null ? `${ttsMs}ms${ttsEngine === 'cloud-cache' ? ' · 缓存' : ''}` : '—'
     },
     {
       key: 'JARVIS',
@@ -126,13 +141,23 @@ function whereLabel(where?: string, engine?: string) {
   return '—'
 }
 
+function kindLabel(kind: string, cat: string) {
+  if (kind === 'asr') return 'ASR'
+  if (kind === 'llm') return 'LLM'
+  if (kind === 'rules') return 'RULES'
+  if (kind === 'tts') return 'TTS'
+  return cat
+}
+
 const series = computed(() => {
   const list = trace.metricSeries
   const max = Math.max(1, ...list.map((b) => b.ms))
   return list.map((b) => ({
-    h: Math.max(8, Math.round((b.ms / max) * 100)),
-    color: catMeta(b.cat).color,
-    ms: b.ms
+    h: Math.max(10, Math.round((b.ms / max) * 100)),
+    color: b.ok ? catMeta(b.cat).color : 'var(--hud-danger, #ff4d4f)',
+    ok: b.ok,
+    ms: b.ms,
+    tip: `${kindLabel(b.kind, b.cat)} · ${b.ms}ms${b.ok ? '' : '（失败）'}`
   }))
 })
 
@@ -142,6 +167,9 @@ function onProviders() {
 
 onMounted(() => {
   void load()
+  if (!trace.metrics.length && !trace.entries.length) {
+    void trace.loadHistory()
+  }
   timer = window.setInterval(() => {
     now.value = Date.now()
   }, 1000)

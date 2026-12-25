@@ -332,6 +332,9 @@ export const useSessionStore = defineStore('session', {
       if (msg.type === 'hmi_settings') {
         useHmiStore().onEvent(msg.payload || {})
       }
+      if (msg.type === 'providers_changed') {
+        window.dispatchEvent(new Event('forkai-providers-changed'))
+      }
       if (msg.type === 'map_changed') {
         const robot = useRobotStore()
         robot.bumpMapList()

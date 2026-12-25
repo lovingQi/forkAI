@@ -615,6 +615,10 @@ function onResize() {
   isMobile.value = window.innerWidth < 768
 }
 
+function onProvidersChanged() {
+  void loadProviders(false)
+}
+
 onMounted(() => {
   void loadProviders(false)
   void refreshCache()
@@ -627,6 +631,7 @@ onMounted(() => {
       .catch(() => {})
   }
   if (getPairToken()) void ensureMic(insecureHttp)
+  window.addEventListener('forkai-providers-changed', onProvidersChanged)
   window.addEventListener('resize', onResize)
   window.addEventListener('keydown', onSpaceDown)
   window.addEventListener('keyup', onSpaceUp)
@@ -636,6 +641,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   loadAbort?.abort()
   stopCachePoll()
+  window.removeEventListener('forkai-providers-changed', onProvidersChanged)
   window.removeEventListener('resize', onResize)
   window.removeEventListener('keydown', onSpaceDown)
   window.removeEventListener('keyup', onSpaceUp)

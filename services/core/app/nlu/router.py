@@ -238,15 +238,17 @@ async def parse_intent(
     map_context: dict | None = None,
 ) -> list:
     cfg = cfg if cfg is not None else (getattr(llm, "_cfg", None) if llm is not None else {})
+    t_rule = time.perf_counter()
     via, intents = rule_route(text, cfg)
     rule_candidate = intents[0]["name"] if intents else None
     if via == "rule":
+        rule_ms = int((time.perf_counter() - t_rule) * 1000)
         _fill_meta(
             meta,
             via="rule",
             ruleMatched=rule_candidate,
             model=None,
-            ms=None,
+            ms=rule_ms,
             error=None,
             rawContent=None,
             rawExtracted=None,
@@ -256,7 +258,7 @@ async def parse_intent(
         return intents
 
     if llm is None:
-        _fill_meta(meta, via="llm_fail", model=None, ms=None, error="no_llm")
+        _fill_meta(meta, via="llm_fail", model=None, ms=0, error="no_llm")
         _log("llm_fail", text, [LLM_FAIL])
         return _fail(text)
 

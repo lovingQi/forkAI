@@ -84,7 +84,7 @@ def test_offline() -> None:
     eb = EventBus()
     tr3 = Tracer(eb, 80)
     eb.add_listener(tr3.on_bus_event)
-    eb.broadcast("tts", {"text": "好的，前进", "ttsEngine": "piper"})
+    eb.broadcast("tts", {"text": "好的，前进", "ttsEngine": "piper", "ttsMs": 42})
     eb.broadcast("watchdog_stop", {})
     eb.broadcast("site_changed", {"holderClientId": "c1"})
     eb.broadcast("site_changed", {"holderClientId": None, "reason": "estop"})
@@ -95,7 +95,27 @@ def test_offline() -> None:
     eb.broadcast("flow_charge_full", {"battery": 80})
     eb.broadcast("trace", {"cat": "OBS"})
     cats = [(e["cat"], e["msg"], (e.get("data") or {}).get("metric", {}).get("where")) for e in tr3.history(80)]
+    tts_metrics = [e for e in tr3.metrics(48) if (e.get("data") or {}).get("metric", {}).get("kind") == "tts"]
     check("SAY 本地 piper", any(c == "SAY" and w == "local" and "前进" in m for c, m, w in cats))
+    check(
+        "TTS 耗时写入 durMs 与独立 metric 缓冲",
+        len(tts_metrics) == 1
+        and tts_metrics[0].get("durMs") == 42
+        and (tts_metrics[0].get("data") or {}).get("metric", {}).get("ms") == 42,
+        str(tts_metrics),
+    )
+
+    tr_keep = Tracer(_Bus(), 3)
+    tr_keep.emit("NLU", "规则快路径：前进", status="ok", dur_ms=1, data={"metric": {"kind": "rules", "where": "local", "ok": True, "ms": 1}})
+    for i in range(10):
+        tr_keep.emit("OBS", f"obs-{i}")
+    check(
+        "大量 OBS 顶出主缓冲后独立 metrics 缓冲仍保留调用耗时",
+        len(tr_keep.history(10)) == 3
+        and len(tr_keep.metrics(48)) == 1
+        and tr_keep.metrics(48)[0]["data"]["metric"]["ms"] == 1,
+        str(tr_keep.metrics(48)),
+    )
     check("看门狗 GUARD", any(c == "GUARD" and "看门狗" in m for c, m, w in cats))
     check("急停 GUARD", any("急停触发" in m for c, m, w in cats))
     check("唤醒 HEAR", any(c == "HEAR" and "唤醒窗口" in m for c, m, w in cats))
@@ -1112,8 +1132,15 @@ async def online() -> None:
         check("文本指令受理", said.status_code == 200, said.text[:120])
         snap = (await c.get(f"{BASE}/api/trace?limit=300", headers=h)).json()
         entries = snap.get("entries") or []
+        metrics = snap.get("metrics") or []
         check("历史含 HEAR", any(e.get("cat") == "HEAR" and "前进" in str(e.get("msg")) for e in entries))
         check("历史含 NLU", any(e.get("cat") == "NLU" for e in entries))
+        check(
+            "独立 metrics 含规则快路径与 TTS 耗时",
+            any((e.get("data") or {}).get("metric", {}).get("kind") == "rules" and isinstance((e.get("data") or {}).get("metric", {}).get("ms"), int) for e in metrics)
+            and any((e.get("data") or {}).get("metric", {}).get("kind") == "tts" and isinstance((e.get("data") or {}).get("metric", {}).get("ms"), int) for e in metrics),
+            str([e.get("data", {}).get("metric") for e in metrics[-6:]]),
+        )
 
         await c.post(f"{BASE}/api/flow-engine/cancel", headers=h)
         flow = {

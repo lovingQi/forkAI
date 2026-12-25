@@ -15,4 +15,8 @@ async def get_trace(request: Request, _client_id: str = Depends(auth)):
     except (TypeError, ValueError):
         limit = 300
     limit = max(1, min(limit, tracer.capacity))
-    return {"entries": tracer.history(limit) or [], "mission": tracer.current_mission()}
+    return {
+        "entries": tracer.history(limit) or [],
+        "metrics": tracer.metrics(48) or [],
+        "mission": tracer.current_mission(),
+    }

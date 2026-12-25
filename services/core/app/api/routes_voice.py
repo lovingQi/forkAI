@@ -98,6 +98,8 @@ def coalesce_drive_intents(intents: list) -> list:
 def _emit_nlu(tracer, trace_id, meta, intent_list, cfg) -> None:
     via = (meta or {}).get("via")
     ms = (meta or {}).get("ms")
+    if ms is None:
+        ms = (meta or {}).get("dur_ms")
     model = (meta or {}).get("model") or current_llm_model(cfg)
     preview = {
         "contentPreview": (meta or {}).get("contentPreview"),
@@ -170,6 +172,34 @@ def _emit(tracer, *args, **kwargs) -> None:
         tracer.emit(*args, **kwargs)
     except Exception:
         pass
+
+
+def _emit_tts(tracer, spoken: dict, *, trace_id=None) -> None:
+    engine = str((spoken or {}).get("engine") or "")
+    if engine in ("cloud", "cloud-cache"):
+        where = "cloud"
+    elif engine == "piper":
+        where = "local"
+    else:
+        where = "browser"
+    raw_ms = (spoken or {}).get("ms")
+    tts_ms = (
+        int(raw_ms)
+        if isinstance(raw_ms, (int, float)) and not isinstance(raw_ms, bool)
+        else None
+    )
+    metric = {"kind": "tts", "engine": engine, "where": where, "ok": True}
+    if tts_ms is not None:
+        metric["ms"] = tts_ms
+    _emit(
+        tracer,
+        "SAY",
+        str((spoken or {}).get("text") or ""),
+        status="ok",
+        dur_ms=tts_ms,
+        trace_id=trace_id,
+        data={"metric": metric},
+    )
 
 
 def _mission(tracer, name, *args, **kwargs) -> None:
@@ -378,6 +408,7 @@ async def run_utterance(
                 "target": "vehicle",
                 "audioBase64": spoken["audio_base64"],
                 "ttsEngine": spoken["engine"],
+                "ttsMs": spoken.get("ms"),
                 "clientId": client_id,
             },
         )
@@ -406,6 +437,7 @@ async def run_utterance(
                     "target": "device",
                     "audioBase64": spoken["audio_base64"],
                     "ttsEngine": spoken["engine"],
+                    "ttsMs": spoken.get("ms"),
                     "clientId": client_id,
                 },
             )
@@ -433,23 +465,29 @@ async def run_utterance(
     dlg_before = dlg_session.get("stage") if isinstance(dlg_session, dict) else None
     map_ctx: dict | None = None
     if force_rule:
+        t_rule = time.perf_counter()
         hit = parse_intent_rule(corrected)
+        rule_ms = int((time.perf_counter() - t_rule) * 1000)
         intent_list = [hit] if hit.get("name") != "UNKNOWN" else []
-        nlu_meta = {"via": "rule", "source": "rule", "ruleMatched": hit.get("name"), "dur_ms": 0}
+        nlu_meta = {"via": "rule", "source": "rule", "ruleMatched": hit.get("name"), "ms": rule_ms, "dur_ms": rule_ms}
     # 多轮追问/确认挂起期：追问续答与确认/取消/停止直达本地规则，不走云端 LLM
     # （避免关规则快路径时 LLM 对「95」「要」「不要」「p1点」返回空数组 [] 导致续答被吞，同时消除每轮等待延迟）
     elif dlg_session is not None and dlg_session.get("stage") == "collect":
+        t_rule = time.perf_counter()
         hit = parse_intent_rule(corrected)
+        rule_ms = int((time.perf_counter() - t_rule) * 1000)
         if hit.get("name") in ("STOP", "CANCEL", "FLOW_CANCEL", "CONFIRM"):
             intent_list = [hit]
         else:
             intent_list = [{"name": "UNKNOWN", "slots": {}, "raw_text": corrected}]
-        nlu_meta = {"via": "rule", "source": "rule", "ruleMatched": intent_list[0].get("name"), "dur_ms": 0}
+        nlu_meta = {"via": "rule", "source": "rule", "ruleMatched": intent_list[0].get("name"), "ms": rule_ms, "dur_ms": rule_ms}
     elif dlg_session is not None and dlg_session.get("stage") == "confirm":
+        t_rule = time.perf_counter()
         hit = parse_intent_rule(corrected)
+        rule_ms = int((time.perf_counter() - t_rule) * 1000)
         if hit.get("name") in ("STOP", "CANCEL", "FLOW_CANCEL", "CONFIRM"):
             intent_list = [hit]
-            nlu_meta = {"via": "rule", "source": "rule", "ruleMatched": hit.get("name"), "dur_ms": 0}
+            nlu_meta = {"via": "rule", "source": "rule", "ruleMatched": hit.get("name"), "ms": rule_ms, "dur_ms": rule_ms}
         else:
             map_ctx = await _build_map_context(request, cfg)
             intent_list = await parse_intent(
@@ -533,6 +571,7 @@ async def run_utterance(
                 "target": "device",
                 "audioBase64": spoken["audio_base64"],
                 "ttsEngine": spoken["engine"],
+                "ttsMs": spoken.get("ms"),
                 "clientId": client_id,
             },
         )
@@ -606,6 +645,7 @@ async def run_utterance(
                 "target": target,
                 "audioBase64": spoken["audio_base64"],
                 "ttsEngine": spoken["engine"],
+                "ttsMs": spoken.get("ms"),
                 "clientId": client_id,
             },
         )
@@ -715,6 +755,7 @@ async def run_utterance(
                 "target": target,
                 "audioBase64": spoken["audio_base64"],
                 "ttsEngine": spoken["engine"],
+                "ttsMs": spoken.get("ms"),
                 "clientId": client_id,
             },
         )
@@ -953,7 +994,7 @@ async def voice_providers_put(request: Request, client_id: str = Depends(auth)):
         llm_cfg["thinking_enabled"] = bool(body["llmThinkingEnabled"])
     llm_cfg.setdefault("thinking_enabled", False)
     save_runtime_models(cfg)
-    return {
+    payload = {
         "succeed": True,
         "asrModel": asr_model,
         "ttsModel": tts_model,
@@ -963,6 +1004,10 @@ async def voice_providers_put(request: Request, client_id: str = Depends(auth)):
         "nluMaxIntents": clamp_max_intents(nlu.get("max_intents", 5)),
         "llmThinkingEnabled": bool(llm_cfg.get("thinking_enabled", False)),
     }
+    bus = getattr(request.app.state, "bus", None)
+    if bus is not None:
+        bus.broadcast("providers_changed", payload)
+    return payload
 
 
 def _tts_cache_payload(request: Request) -> dict:
@@ -1071,6 +1116,7 @@ async def ws_audio(ws: WebSocket):
                 "target": "device",
                 "audioBase64": spoken["audio_base64"],
                 "ttsEngine": spoken["engine"],
+                "ttsMs": spoken.get("ms"),
                 "clientId": client_id,
             },
         )
@@ -1145,14 +1191,15 @@ async def ws_audio(ws: WebSocket):
                 continue
             if not cloud_asr_enabled(cfg):
                 print("[forkai-core] ASR fail reason=disabled_or_no_key", flush=True)
+                asr_ms = int((time.perf_counter() - t_asr) * 1000)
                 _emit(
                     tr,
                     "HEAR",
                     "识别失败：disabled_or_no_key",
                     status="fail",
                     trace_id=tid,
-                    dur_ms=int((time.perf_counter() - t_asr) * 1000),
-                    data={"metric": {"kind": "asr", "model": model, "where": "cloud", "ok": False}},
+                    dur_ms=asr_ms,
+                    data={"metric": {"kind": "asr", "model": model, "where": "cloud", "ok": False, "ms": asr_ms}},
                 )
                 if is_dictate:
                     await _ws_send_json(
@@ -1173,9 +1220,22 @@ async def ws_audio(ws: WebSocket):
                 text = await transcribe(cfg, wav)
             except ASRError as e:
                 reason = str(e)
+                asr_ms = int((time.perf_counter() - t_asr) * 1000)
                 if reason in ("empty_audio", "empty_transcription"):
-                    _emit(tr, "HEAR", "识别结果为空", status="warn", trace_id=tid,
-                          dur_ms=int((time.perf_counter() - t_asr) * 1000))
+                    metric_data = (
+                        {"metric": {"kind": "asr", "model": model, "where": "cloud", "ok": False, "ms": asr_ms}}
+                        if reason == "empty_transcription"
+                        else None
+                    )
+                    _emit(
+                        tr,
+                        "HEAR",
+                        "识别结果为空",
+                        status="warn",
+                        trace_id=tid,
+                        dur_ms=asr_ms,
+                        data=metric_data,
+                    )
                     await skip_empty_asr(reason)
                     continue
                 print(
@@ -1189,8 +1249,8 @@ async def ws_audio(ws: WebSocket):
                     f"识别失败：{reason}",
                     status="fail",
                     trace_id=tid,
-                    dur_ms=int((time.perf_counter() - t_asr) * 1000),
-                    data={"metric": {"kind": "asr", "model": model, "where": "cloud", "ok": False}},
+                    dur_ms=asr_ms,
+                    data={"metric": {"kind": "asr", "model": model, "where": "cloud", "ok": False, "ms": asr_ms}},
                 )
                 if is_dictate:
                     await _ws_send_json(
@@ -1218,7 +1278,7 @@ async def ws_audio(ws: WebSocket):
                         "asr": {
                             "source": "asr",
                             "model": model,
-                            "ms": int((time.perf_counter() - t_asr) * 1000),
+                            "ms": asr_ms,
                             "audioMs": stats["ms"],
                             "peak": stats["peak"],
                             "rawText": "",
@@ -1233,7 +1293,15 @@ async def ws_audio(ws: WebSocket):
             heard = (text or "").strip()
             asr_ms = int((time.perf_counter() - t_asr) * 1000)
             if not heard:
-                _emit(tr, "HEAR", "识别结果为空", status="warn", trace_id=tid, dur_ms=asr_ms)
+                _emit(
+                    tr,
+                    "HEAR",
+                    "识别结果为空",
+                    status="warn",
+                    trace_id=tid,
+                    dur_ms=asr_ms,
+                    data={"metric": {"kind": "asr", "model": model, "where": "cloud", "ok": False, "ms": asr_ms}},
+                )
             else:
                 _emit(
                     tr,
@@ -1578,6 +1646,7 @@ async def ws_wake(ws: WebSocket):
                     tr = _tracer_of(ws)
                     tid = tr.begin("utterance", f"唤醒：{hit}") if tr is not None else None
                     _emit(tr, "HEAR", f"离线唤醒词：{hit}", status="ok", trace_id=tid)
+                    _emit_tts(tr, spoken, trace_id=tid)
                     bus.broadcast(
                         "wake_armed",
                         {"clientId": client_id, "until": getattr(sessions, "_wake_armed_until", now_ms() + cfg["wakeArmMs"])},
@@ -1637,16 +1706,33 @@ async def ws_wake(ws: WebSocket):
                 )
                 wav = pcm16_to_wav(pcm, sr)
                 heard = ""
+                asr_called = False
+                asr_err = ""
                 if stats["bytes"] > 0 and cloud_asr_enabled(cfg):
+                    asr_called = True
                     try:
                         heard = (await transcribe(cfg, wav) or "").strip()
                     except ASRError as e:
-                        print(f"[forkai-core] wake ASR fail reason={e}", flush=True)
+                        asr_err = str(e)
+                        print(f"[forkai-core] wake ASR fail reason={asr_err}", flush=True)
                         heard = ""
 
                 if not heard:
                     asr_ms = int((time.perf_counter() - t_asr) * 1000)
-                    _emit(tr, "HEAR", "识别结果为空（唤醒聆听）", status="warn", dur_ms=asr_ms, trace_id=tid)
+                    is_fail = bool(asr_err and asr_err not in ("empty_audio", "empty_transcription"))
+                    _emit(
+                        tr,
+                        "HEAR",
+                        f"识别失败（唤醒聆听）：{asr_err}" if is_fail else "识别结果为空（唤醒聆听）",
+                        status="fail" if is_fail else "warn",
+                        dur_ms=asr_ms,
+                        trace_id=tid,
+                        data=(
+                            {"metric": {"kind": "asr", "model": model, "where": "cloud", "ok": False, "ms": asr_ms}}
+                            if asr_called
+                            else None
+                        ),
+                    )
                     empty_streak += 1
                     if empty_streak >= 2:
                         await _enter_standby("timeout")
@@ -1668,6 +1754,7 @@ async def ws_wake(ws: WebSocket):
                 empty_streak = 0
                 if is_wake_sleep_phrase(heard):
                     bye_spoken = await synthesize("好的，有需要随时叫我", "ok", cfg)
+                    _emit_tts(tr, bye_spoken, trace_id=tid)
                     state = "wait_tts"
                     next_after_tts = "standby"
                     wait_tts_deadline = time.monotonic() + 8.0

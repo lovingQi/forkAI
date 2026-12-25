@@ -68,7 +68,13 @@ export function catMeta(cat: string) {
   return CATS.find((c) => c.id === cat) || { id: cat, zh: cat, en: cat, color: '#7f8f84' }
 }
 
-export async function getTrace(limit = 300): Promise<{ entries: TraceEntry[]; mission: Mission | null }> {
+export async function getTrace(
+  limit = 300
+): Promise<{ entries: TraceEntry[]; metrics: TraceEntry[]; mission: Mission | null }> {
   const { data } = await http.get('/trace', { params: { limit } })
-  return { entries: data.entries || [], mission: data.mission || null }
+  return {
+    entries: data.entries || [],
+    metrics: data.metrics || [],
+    mission: data.mission || null
+  }
 }

@@ -202,6 +202,11 @@
       <circle cx="12" cy="12" r="8.5" />
       <path d="M12 7.5V12l3 2" />
     </template>
+    <template v-else-if="name === 'cpu'">
+      <rect x="6.5" y="6.5" width="11" height="11" rx="2" />
+      <rect x="10" y="10" width="4" height="4" rx="0.5" />
+      <path d="M9.5 3v3.5M14.5 3v3.5M9.5 17.5V21M14.5 17.5V21M3 9.5h3.5M3 14.5h3.5M17.5 9.5H21M17.5 14.5H21" />
+    </template>
   </svg>
 </template>
 
@@ -256,6 +261,7 @@ export type HmiIconName =
   | 'save'
   | 'stop'
   | 'clock'
+  | 'cpu'
 
 withDefaults(
   defineProps<{

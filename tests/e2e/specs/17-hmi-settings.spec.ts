@@ -11,6 +11,10 @@ test('用例17：车载屏设置', async ({ page, request }) => {
   await expect(page.getByTestId('hmi-home')).toBeVisible({ timeout: 20_000 })
   const token = await page.evaluate(() => sessionStorage.getItem('forkai_pair_token'))
   const headers = { Authorization: `Bearer ${token}` }
+  const origProviders = await request
+    .get('/api/voice/providers', { headers })
+    .then((r) => (r.ok() ? r.json() : null))
+    .catch(() => null)
   try {
     await page.getByRole('button', { name: '更多设置' }).click()
     await page.getByRole('button', { name: '网络设置' }).click()
@@ -30,6 +34,20 @@ test('用例17：车载屏设置', async ({ page, request }) => {
     await page.getByRole('button', { name: '深色' }).click()
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.hmiTheme)).toBe('dark')
     await page.getByRole('button', { name: '浅色' }).click()
+
+    await page.getByRole('button', { name: '语音模型' }).click()
+    await expect(page.getByTestId('hmi-models-panel')).toBeVisible()
+    await expect(page.getByTestId('hmi-models-asr').locator('.choice-card').first()).toBeVisible()
+    await expect(page.getByTestId('hmi-models-llm').locator('.choice-card').first()).toBeVisible()
+    await expect(page.getByTestId('hmi-models-tts').locator('.choice-card').first()).toBeVisible()
+    await page.getByTestId('hmi-rules-off').click()
+    await expect(page.getByTestId('hmi-rules-off')).toHaveClass(/\bon\b/)
+    await page.getByTestId('hmi-rules-on').click()
+    await expect(page.getByTestId('hmi-rules-on')).toHaveClass(/\bon\b/)
+    await page.getByTestId('hmi-thinking-on').click()
+    await expect(page.getByTestId('hmi-thinking-on')).toHaveClass(/\bon\b/)
+    await page.getByTestId('hmi-thinking-off').click()
+    await expect(page.getByTestId('hmi-thinking-off')).toHaveClass(/\bon\b/)
 
     await page.getByRole('button', { name: '密码与安全' }).click()
     await page.getByPlaceholder('新密码，4 到 12 位数字').fill('1234')
@@ -76,5 +94,19 @@ test('用例17：车载屏设置', async ({ page, request }) => {
   } finally {
     await request.post('/api/hmi/password', { headers, data: { old: '1234', new: '' } })
     await request.put('/api/hmi/settings', { headers, data: { theme: 'light', volume: 80, idleSeconds: 60 } })
+    if (origProviders) {
+      await request.put('/api/voice/providers', {
+        headers,
+        data: {
+          asrModel: origProviders.asr?.selected,
+          ttsModel: origProviders.tts?.selected,
+          ttsVoice: origProviders.ttsVoice?.selected,
+          llmModel: origProviders.llm?.selected,
+          nluRulesEnabled: origProviders.nluRulesEnabled,
+          nluMaxIntents: origProviders.nluMaxIntents,
+          llmThinkingEnabled: origProviders.llmThinkingEnabled
+        }
+      })
+    }
   }
 })

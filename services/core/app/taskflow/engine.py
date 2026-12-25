@@ -1508,6 +1508,7 @@ class FlowEngine:
                 "target": "both",
                 "audioBase64": audio,
                 "ttsEngine": spoken.get("engine"),
+                "ttsMs": spoken.get("ms"),
                 "clientId": None,
             },
         )

@@ -33,6 +33,7 @@ class Tracer:
             cap = 500
         self._capacity = max(1, cap)
         self._buf: deque = deque(maxlen=self._capacity)
+        self._metrics: deque = deque(maxlen=48)
         self._seq = 0
         self._mission = None
         self._link_lost = False
@@ -74,6 +75,14 @@ class Tracer:
             "data": data,
         }
         self._buf.append(entry)
+        if isinstance(data, dict):
+            metric = data.get("metric")
+            if (
+                isinstance(metric, dict)
+                and isinstance(metric.get("ms"), (int, float))
+                and not isinstance(metric.get("ms"), bool)
+            ):
+                self._metrics.append(entry)
         if self._bus is not None:
             self._bus.broadcast("trace", entry)
         return entry
@@ -195,6 +204,15 @@ class Tracer:
         return list(self._buf)[-n:]
 
     @_guard
+    def metrics(self, limit: int = 48) -> list:
+        try:
+            n = int(limit)
+        except (TypeError, ValueError):
+            n = 48
+        n = max(1, min(n, self._metrics.maxlen or 48))
+        return list(self._metrics)[-n:]
+
+    @_guard
     def snapshot_for(
         self,
         trace_ids,
@@ -266,18 +284,26 @@ class Tracer:
                 where = "local"
             else:
                 where = "browser"
+            raw_ms = payload.get("ttsMs")
+            tts_ms = (
+                int(raw_ms)
+                if isinstance(raw_ms, (int, float)) and not isinstance(raw_ms, bool)
+                else None
+            )
+            metric = {
+                "kind": "tts",
+                "engine": engine,
+                "where": where,
+                "ok": True,
+            }
+            if tts_ms is not None:
+                metric["ms"] = tts_ms
             self.emit(
                 "SAY",
                 str(payload.get("text") or ""),
                 status="ok",
-                data={
-                    "metric": {
-                        "kind": "tts",
-                        "engine": engine,
-                        "where": where,
-                        "ok": True,
-                    }
-                },
+                dur_ms=tts_ms,
+                data={"metric": metric},
             )
             return
         if type_ == "watchdog_stop":

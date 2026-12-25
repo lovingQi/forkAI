@@ -23,6 +23,7 @@
       <div class="pane-body">
         <InfoPanel v-if="section === 'info'" />
         <DisplayPanel v-else-if="section === 'display'" />
+        <ModelsPanel v-else-if="section === 'models'" />
         <TransportPanel v-else-if="section === 'transport'" />
         <UtterancePanel v-else-if="section === 'utterances'" />
         <SecurityPanel v-else-if="section === 'security'" />
@@ -47,6 +48,7 @@ import HmiPasswordPad from '@/hmi/components/HmiPasswordPad.vue'
 import HmiIcon, { type HmiIconName } from '@/hmi/components/HmiIcon.vue'
 import InfoPanel from '@/hmi/settings/InfoPanel.vue'
 import DisplayPanel from '@/hmi/settings/DisplayPanel.vue'
+import ModelsPanel from '@/hmi/settings/ModelsPanel.vue'
 import TransportPanel from '@/hmi/settings/TransportPanel.vue'
 import UtterancePanel from '@/hmi/settings/UtterancePanel.vue'
 import SecurityPanel from '@/hmi/settings/SecurityPanel.vue'
@@ -64,6 +66,7 @@ const locked = ref(false)
 const menu: Array<{ id: string; label: string; icon: HmiIconName; desc: string }> = [
   { id: 'info', label: '本机信息', icon: 'info', desc: '车辆编号、车型、网络地址与当前加载地图' },
   { id: 'display', label: '显示与声音', icon: 'sun', desc: '浅/深座舱主题、播报音量、语音唤醒词与待机时长' },
+  { id: 'models', label: '语音模型', icon: 'cpu', desc: '配置语音识别、大模型理解、语音合成音色与解析策略' },
   { id: 'transport', label: '搬运设置', icon: 'standby', desc: '指定首页一键回航与任务收尾默认待机点' },
   { id: 'utterances', label: '播报语', icon: 'chat', desc: '自定义任务流语音播报模板，保留原占位符' },
   { id: 'security', label: '密码与安全', icon: 'lock', desc: '设置或清除车载屏设置与任务编辑解锁密码' },
