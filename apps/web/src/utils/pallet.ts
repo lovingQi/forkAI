@@ -269,3 +269,140 @@ export function computePalletAlignment(
     headingDeg: fixAngleDeg(robotPose[2] - palletPose.th)
   }
 }
+
+export interface FpvCalibration {
+  source?: string
+  fx: number
+  fy: number
+  cx: number
+  cy: number
+  posX: number
+  posY: number
+  posZ: number
+  rotX: number
+  rotY: number
+  rotZ: number
+  calibWidth: number
+  calibHeight: number
+  forkSpacingMm?: number
+  forkYmm?: number
+}
+
+export interface FpvPixelPoint {
+  x: number
+  y: number
+}
+
+export interface FpvLineSegment {
+  p1: FpvPixelPoint
+  p2: FpvPixelPoint
+}
+
+export interface FpvDistanceTick {
+  distMm: number
+  label: string
+  p1: FpvPixelPoint
+  p2: FpvPixelPoint
+}
+
+export interface FpvForkGuides {
+  width: number
+  height: number
+  centerLine: FpvLineSegment
+  leftForkLine: FpvLineSegment
+  rightForkLine: FpvLineSegment
+  vanishingPoint: FpvPixelPoint | null
+  distanceTicks: FpvDistanceTick[]
+}
+
+/**
+ * 依据栈板相机标定内外参（camera-pallet.json / ROS /pallet_process_node）
+ * 将叉车货叉平面上的中轴线、左右插齿中心线与距离标尺反投影到相机图像像素坐标。
+ * 约定：R = Rz(rotZ) * Ry(rotY) * Rx(rotX)，p_cam = R * (p_fork - t)。
+ */
+export function buildFpvForkGuides(calib: FpvCalibration | null | undefined): FpvForkGuides | null {
+  if (!calib) return null
+  const { fx, fy, cx, cy, posX, posY, posZ, rotX, rotY, rotZ } = calib
+  const width = Number(calib.calibWidth)
+  const height = Number(calib.calibHeight)
+  const nums = [fx, fy, cx, cy, posX, posY, posZ, rotX, rotY, rotZ, width, height]
+  if (!nums.every((v) => Number.isFinite(v)) || fx <= 0 || fy <= 0 || width <= 0 || height <= 0) {
+    return null
+  }
+
+  const ax = (rotX * Math.PI) / 180
+  const ay = (rotY * Math.PI) / 180
+  const az = (rotZ * Math.PI) / 180
+  const cxR = Math.cos(ax)
+  const sxR = Math.sin(ax)
+  const cyR = Math.cos(ay)
+  const syR = Math.sin(ay)
+  const czR = Math.cos(az)
+  const szR = Math.sin(az)
+
+  // R = Rz * Ry * Rx
+  const r00 = czR * cyR
+  const r01 = czR * syR * sxR - szR * cxR
+  const r02 = czR * syR * cxR + szR * sxR
+  const r10 = szR * cyR
+  const r11 = szR * syR * sxR + czR * cxR
+  const r12 = szR * syR * cxR - czR * sxR
+  const r20 = -syR
+  const r21 = cyR * sxR
+  const r22 = cyR * cxR
+
+  const projectPoint = (xf: number, yf: number, zf: number): FpvPixelPoint | null => {
+    const dx = xf - posX
+    const dy = yf - posY
+    const dz = zf - posZ
+    const xCam = r00 * dx + r01 * dy + r02 * dz
+    const yCam = r10 * dx + r11 * dy + r12 * dz
+    const zCam = r20 * dx + r21 * dy + r22 * dz
+    if (zCam <= 50) return null
+    return {
+      x: (fx * xCam) / zCam + cx,
+      y: (fy * yCam) / zCam + cy
+    }
+  }
+
+  const spacing = Number.isFinite(calib.forkSpacingMm) && (calib.forkSpacingMm as number) > 50
+    ? (calib.forkSpacingMm as number)
+    : 560
+  const halfFork = spacing / 2
+  const forkY = Number.isFinite(calib.forkYmm) ? (calib.forkYmm as number) : 0
+  const zNear = Math.max(120, posZ + 200)
+
+  const c1 = projectPoint(0, forkY, zNear)
+  const c2 = projectPoint(0, forkY, 4000)
+  const l1 = projectPoint(-halfFork, forkY, zNear)
+  const l2 = projectPoint(-halfFork, forkY, 3500)
+  const r1 = projectPoint(halfFork, forkY, zNear)
+  const r2 = projectPoint(halfFork, forkY, 3500)
+  if (!c1 || !c2 || !l1 || !l2 || !r1 || !r2) return null
+
+  const vanishingPoint = r22 > 0.01 ? { x: (fx * r02) / r22 + cx, y: (fy * r12) / r22 + cy } : null
+
+  const distanceTicks: FpvDistanceTick[] = []
+  for (const distMm of [1000, 1500, 2000, 3000]) {
+    const p1 = projectPoint(-halfFork, forkY, distMm)
+    const p2 = projectPoint(halfFork, forkY, distMm)
+    if (p1 && p2) {
+      distanceTicks.push({
+        distMm,
+        label: `${(distMm / 1000).toFixed(1)}m`,
+        p1,
+        p2
+      })
+    }
+  }
+
+  return {
+    width,
+    height,
+    centerLine: { p1: c1, p2: c2 },
+    leftForkLine: { p1: l1, p2: l2 },
+    rightForkLine: { p1: r1, p2: r2 },
+    vanishingPoint,
+    distanceTicks
+  }
+}

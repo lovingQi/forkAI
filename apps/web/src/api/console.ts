@@ -420,13 +420,31 @@ export async function restartUrobotService(confirm: boolean) {
   }
 }
 
+export type PalletCameraCalibration = {
+  source: string
+  fx: number
+  fy: number
+  cx: number
+  cy: number
+  posX: number
+  posY: number
+  posZ: number
+  rotX: number
+  rotY: number
+  rotZ: number
+  calibWidth: number
+  calibHeight: number
+  forkSpacingMm: number
+  forkYmm: number
+}
+
 export type PalletCameraStatus = {
   succeed?: boolean
   enabled: boolean
   backend: 'ros' | 'mock' | string
   available: boolean
   streaming: boolean
-  mode: 'rgb' | 'depth'
+  mode: 'rgb' | 'depth' | 'detect'
   topic: string
   enableService: string
   subscribers: number
@@ -437,6 +455,7 @@ export type PalletCameraStatus = {
   fps: number
   previewEnabled: boolean
   palletTaskActive: boolean
+  calibration?: PalletCameraCalibration | null
   error: string
 }
 

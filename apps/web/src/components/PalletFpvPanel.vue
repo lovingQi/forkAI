@@ -32,7 +32,28 @@
           >
             深度
           </button>
+          <button
+            type="button"
+            class="seg-btn"
+            :class="{ on: viewMode === 'detect' }"
+            data-testid="fpv-mode-detect"
+            title="pallet_process_node 带红框的 YOLO 检测调试图（任务中实时刷新，任务后保留末帧）"
+            @click="switchMode('detect')"
+          >
+            检测
+          </button>
         </div>
+        <button
+          type="button"
+          class="fpv-btn"
+          :class="{ on: showGuides && !!fpvGuides }"
+          data-testid="fpv-toggle-guides"
+          :disabled="!fpvGuides"
+          :title="guidesButtonTitle"
+          @click="showGuides = !showGuides"
+        >
+          引导线
+        </button>
         <button
           type="button"
           class="fpv-btn"
@@ -64,19 +85,72 @@
       </div>
     </header>
 
-    <div class="fpv-stage">
-      <img
-        v-if="frameUrl"
-        :src="frameUrl"
-        alt="栈板相机实时画面"
-        class="fpv-img"
-        data-testid="fpv-frame-img"
-      />
+    <div class="fpv-stage" :style="{ aspectRatio: mediaAspect }">
+      <div v-if="frameUrl" class="fpv-media" :style="{ aspectRatio: mediaAspect }">
+        <img
+          :src="frameUrl"
+          alt="栈板相机实时画面"
+          class="fpv-img"
+          data-testid="fpv-frame-img"
+        />
+        <!-- 按相机标定内外参 3D 投影的双插齿轨迹、中轴线、灭点与距离标尺 -->
+        <svg
+          v-if="showGuides && fpvGuides"
+          class="fpv-reticle"
+          :viewBox="`0 0 ${fpvGuides.width} ${fpvGuides.height}`"
+          preserveAspectRatio="none"
+          data-testid="fpv-calibrated-guides"
+          aria-hidden="true"
+        >
+          <line
+            :x1="fpvGuides.centerLine.p1.x"
+            :y1="fpvGuides.centerLine.p1.y"
+            :x2="fpvGuides.centerLine.p2.x"
+            :y2="fpvGuides.centerLine.p2.y"
+            class="ret-axis"
+          />
+          <line
+            :x1="fpvGuides.leftForkLine.p1.x"
+            :y1="fpvGuides.leftForkLine.p1.y"
+            :x2="fpvGuides.leftForkLine.p2.x"
+            :y2="fpvGuides.leftForkLine.p2.y"
+            class="ret-guide"
+          />
+          <line
+            :x1="fpvGuides.rightForkLine.p1.x"
+            :y1="fpvGuides.rightForkLine.p1.y"
+            :x2="fpvGuides.rightForkLine.p2.x"
+            :y2="fpvGuides.rightForkLine.p2.y"
+            class="ret-guide"
+          />
+          <g v-for="tk in fpvGuides.distanceTicks" :key="tk.distMm">
+            <line :x1="tk.p1.x" :y1="tk.p1.y" :x2="tk.p2.x" :y2="tk.p2.y" class="ret-tick" />
+            <text :x="tk.p2.x + 6" :y="tk.p2.y + 4" class="ret-tick-label">{{ tk.label }}</text>
+          </g>
+          <g v-if="fpvGuides.vanishingPoint" class="ret-vp">
+            <line
+              :x1="fpvGuides.vanishingPoint.x - 16"
+              :y1="fpvGuides.vanishingPoint.y"
+              :x2="fpvGuides.vanishingPoint.x + 16"
+              :y2="fpvGuides.vanishingPoint.y"
+              class="ret-vp-cross"
+            />
+            <line
+              :x1="fpvGuides.vanishingPoint.x"
+              :y1="fpvGuides.vanishingPoint.y - 16"
+              :x2="fpvGuides.vanishingPoint.x"
+              :y2="fpvGuides.vanishingPoint.y + 16"
+              class="ret-vp-cross"
+            />
+            <circle :cx="fpvGuides.vanishingPoint.x" :cy="fpvGuides.vanishingPoint.y" r="6" class="ret-center" />
+          </g>
+        </svg>
+      </div>
       <div v-else class="fpv-empty" data-testid="fpv-empty-state">
         <p class="empty-main">{{ emptyHeadline }}</p>
         <p class="empty-sub">{{ emptyDetail }}</p>
         <button
-          v-if="!livePalletTaskActive && !status.previewEnabled && !enableBlockReason"
+          v-if="viewMode !== 'detect' && !livePalletTaskActive && !status.previewEnabled && !enableBlockReason"
           type="button"
           class="fpv-btn primary"
           :disabled="toggling"
@@ -86,20 +160,12 @@
         </button>
       </div>
 
-      <!-- 中心准星与水平/垂直参考线 -->
-      <svg class="fpv-reticle" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-        <line x1="50" y1="8" x2="50" y2="92" class="ret-axis" />
-        <line x1="12" y1="50" x2="88" y2="50" class="ret-axis" />
-        <line x1="34" y1="98" x2="43" y2="56" class="ret-guide" />
-        <line x1="66" y1="98" x2="57" y2="56" class="ret-guide" />
-        <circle cx="50" cy="50" r="2.2" class="ret-center" />
-      </svg>
-
       <!-- 左上角流信息 -->
       <div class="fpv-hud-tl">
-        <span>{{ viewMode === 'depth' ? 'DEPTH' : 'RGB' }}</span>
+        <span>{{ viewMode === 'detect' ? 'YOLO检测' : viewMode === 'depth' ? 'DEPTH' : 'RGB' }}</span>
+        <span v-if="viewMode === 'detect' && detectFrameTag" class="hud-tag">{{ detectFrameTag }}</span>
         <span v-if="frameMeta.width">{{ frameMeta.width }}×{{ frameMeta.height }}</span>
-        <span v-if="frameMeta.fps">{{ frameMeta.fps.toFixed(1) }} FPS</span>
+        <span v-if="frameMeta.fps > 0">{{ frameMeta.fps.toFixed(1) }} FPS</span>
       </div>
 
       <!-- 右上角识别阶段 -->
@@ -144,7 +210,7 @@ import { consoleErrorMessage, getPalletCameraStatus, setPalletCameraEnable, type
 import { useConsoleStore } from '@/stores/console'
 import { useRobotStore } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
-import { computePalletAlignment, formatPalletStage } from '@/utils/pallet'
+import { buildFpvForkGuides, computePalletAlignment, formatPalletStage } from '@/utils/pallet'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -153,7 +219,8 @@ const session = useSessionStore()
 const consoleStore = useConsoleStore()
 
 const expanded = ref(false)
-const viewMode = ref<'rgb' | 'depth'>('rgb')
+const showGuides = ref(true)
+const viewMode = ref<'rgb' | 'depth' | 'detect'>('rgb')
 const toggling = ref(false)
 const frameUrl = ref('')
 const wsConnected = ref(false)
@@ -163,6 +230,8 @@ const frameMeta = reactive({
   height: 0,
   fps: 0,
   tsMs: 0,
+  fileName: '',
+  fileMtimeMs: 0,
   mock: false,
   mime: 'image/jpeg'
 })
@@ -183,6 +252,7 @@ const status = reactive<PalletCameraStatus>({
   fps: 0,
   previewEnabled: false,
   palletTaskActive: false,
+  calibration: null,
   error: ''
 })
 
@@ -204,6 +274,28 @@ const alignment = computed(() => {
 })
 
 const hasLiveFrame = computed(() => Boolean(frameUrl.value) && nowTick.value - lastFrameLocalMs < 3500)
+const fpvGuides = computed(() => buildFpvForkGuides(status.calibration))
+const mediaAspect = computed(() => {
+  if (frameMeta.width > 0 && frameMeta.height > 0) {
+    return `${frameMeta.width} / ${frameMeta.height}`
+  }
+  if (fpvGuides.value) {
+    return `${fpvGuides.value.width} / ${fpvGuides.value.height}`
+  }
+  return '4 / 3'
+})
+const guidesButtonTitle = computed(() => {
+  if (!fpvGuides.value) return '未读取到相机标定内外参，无法投影 3D 插齿引导线'
+  const c = status.calibration
+  const srcMap: Record<string, string> = {
+    ros_topic: 'ROS 实时标定话题',
+    ros_param: 'ROS 参数服务器',
+    file: 'camera-pallet.json',
+    mock: '开发机模拟标定'
+  }
+  const src = srcMap[c?.source || ''] || c?.source || '标定外参'
+  return `${showGuides.value ? '隐藏' : '显示'}标定 3D 插齿引导线（来源：${src}，叉距 ${Math.round(c?.forkSpacingMm || 560)} mm）`
+})
 const livePalletTaskActive = computed(() => {
   if (robot.connected) {
     return (
@@ -228,6 +320,9 @@ const enableBlockReason = computed(() => {
 const emptyHeadline = computed(() => {
   if (status.error) return '相机采集暂不可用'
   if (!wsConnected.value) return '正在连接第一视角画面通道...'
+  if (viewMode.value === 'detect') {
+    return livePalletTaskActive.value ? '等待 YOLO 检测调试帧...' : '暂无检测结果图'
+  }
   if (livePalletTaskActive.value) return '等待栈板相机首帧图像...'
   if (status.previewEnabled) return '已开启预览，等待相机出图...'
   return '栈板相机待机中（任务运行时自动出图）'
@@ -235,10 +330,25 @@ const emptyHeadline = computed(() => {
 
 const emptyDetail = computed(() => {
   if (status.error) return status.error
+  if (viewMode.value === 'detect') {
+    return '监听 pallet_process_node 输出的 *_rknn.jpg；执行栈板识别时自动实时刷新，结束后保留末帧便于复盘漏检/误检'
+  }
   if (status.backend === 'mock') {
     return '当前为开发机模拟模式：执行「栈板识别」或点击「临时开启预览」即可查看模拟第一视角'
   }
   return `监听 ${status.topic}；空闲态可点击「临时开启预览」查看实时画面`
+})
+
+const detectFrameTag = computed(() => {
+  const fn = frameMeta.fileName || ''
+  const m = fn.match(/^(\d{2}:\d{2}:\d{2})/)
+  if (m) return m[1]
+  if (frameMeta.fileMtimeMs > 0) {
+    const d = new Date(frameMeta.fileMtimeMs)
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+  }
+  return ''
 })
 
 function signed(v: number, digits: number): string {
@@ -259,7 +369,7 @@ function applyStatusPayload(raw: any) {
   if (typeof raw.backend === 'string') status.backend = raw.backend
   if (typeof raw.available === 'boolean') status.available = raw.available
   if (typeof raw.streaming === 'boolean') status.streaming = raw.streaming
-  if (raw.mode === 'rgb' || raw.mode === 'depth') {
+  if (raw.mode === 'rgb' || raw.mode === 'depth' || raw.mode === 'detect') {
     status.mode = raw.mode
     viewMode.value = raw.mode
   }
@@ -267,6 +377,7 @@ function applyStatusPayload(raw: any) {
   if (typeof raw.enableService === 'string') status.enableService = raw.enableService
   if (typeof raw.previewEnabled === 'boolean') status.previewEnabled = raw.previewEnabled
   if (typeof raw.palletTaskActive === 'boolean') status.palletTaskActive = raw.palletTaskActive
+  if ('calibration' in raw) status.calibration = raw.calibration ?? null
   if (typeof raw.error === 'string') status.error = raw.error
 }
 
@@ -278,6 +389,7 @@ function handleBinaryFrame(buf: ArrayBuffer) {
   try {
     const headStr = new TextDecoder().decode(new Uint8Array(buf, 4, headLen))
     const meta = JSON.parse(headStr)
+    if (typeof meta.mode === 'string' && meta.mode !== viewMode.value) return
     const imgBytes = new Uint8Array(buf, 4 + headLen)
     const mime = typeof meta.mime === 'string' && meta.mime ? meta.mime : 'image/jpeg'
     const blob = new Blob([imgBytes], { type: mime })
@@ -288,6 +400,8 @@ function handleBinaryFrame(buf: ArrayBuffer) {
     frameMeta.height = Number(meta.height) || 0
     frameMeta.fps = Number(meta.fps) || 0
     frameMeta.tsMs = Number(meta.tsMs) || Date.now()
+    frameMeta.fileName = typeof meta.fileName === 'string' ? meta.fileName : ''
+    frameMeta.fileMtimeMs = Number(meta.fileMtimeMs) || 0
     frameMeta.mock = Boolean(meta.mock)
     frameMeta.mime = mime
     lastFrameLocalMs = Date.now()
@@ -344,9 +458,13 @@ function connectWs() {
   }
 }
 
-function switchMode(mode: 'rgb' | 'depth') {
+function switchMode(mode: 'rgb' | 'depth' | 'detect') {
   if (viewMode.value === mode) return
   viewMode.value = mode
+  revokeFrame()
+  frameMeta.fileName = ''
+  frameMeta.fileMtimeMs = 0
+  frameMeta.fps = 0
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ type: 'mode', mode }))
   }
@@ -537,9 +655,21 @@ onBeforeUnmount(() => {
 .fpv-stage {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 9;
+  flex: 0 1 auto;
+  min-height: 0;
+  aspect-ratio: 4 / 3;
   background: #040706;
   overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.fpv-media {
+  position: relative;
+  width: auto;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -547,7 +677,7 @@ onBeforeUnmount(() => {
 .fpv-img {
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: fill;
   display: block;
 }
 .fpv-empty {
@@ -579,19 +709,35 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 .ret-axis {
-  stroke: rgba(34, 211, 238, 0.28);
-  stroke-width: 0.4;
-  stroke-dasharray: 2 2;
+  stroke: rgba(34, 211, 238, 0.78);
+  stroke-width: 1.8;
 }
 .ret-guide {
-  stroke: rgba(250, 204, 21, 0.35);
-  stroke-width: 0.5;
-  stroke-dasharray: 3 2;
+  stroke: rgba(250, 204, 21, 0.88);
+  stroke-width: 2.1;
+}
+.ret-tick {
+  stroke: rgba(74, 222, 128, 0.72);
+  stroke-width: 1.3;
+  stroke-dasharray: 5 3;
+}
+.ret-tick-label {
+  fill: #4ade80;
+  font-size: 13px;
+  font-family: Consolas, monospace;
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: rgba(4, 8, 6, 0.88);
+  stroke-width: 3px;
+}
+.ret-vp-cross {
+  stroke: rgba(34, 211, 238, 0.75);
+  stroke-width: 1.3;
 }
 .ret-center {
   fill: none;
-  stroke: rgba(34, 211, 238, 0.72);
-  stroke-width: 0.6;
+  stroke: rgba(34, 211, 238, 0.92);
+  stroke-width: 1.8;
 }
 .fpv-hud-tl,
 .fpv-hud-tr {

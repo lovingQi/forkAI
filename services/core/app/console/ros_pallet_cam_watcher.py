@@ -134,7 +134,9 @@ def main() -> int:
     parser.add_argument("--depth-topic", default="/vzense_camera_node/depth/image_raw")
     parser.add_argument("--info-topic", default="/vzense_camera_node/rgb/camera_info")
     parser.add_argument("--enable-service", default="/vzense_camera_node/enable")
-    parser.add_argument("--mode", default="rgb", choices=["rgb", "depth"])
+    parser.add_argument("--calib-topic", default="/pallet_calibration_topic")
+    parser.add_argument("--calib-param-ns", default="/pallet_process_node")
+    parser.add_argument("--mode", default="rgb", choices=["rgb", "depth", "detect"])
     parser.add_argument("--fps", type=float, default=8.0)
     parser.add_argument("--max-width", type=int, default=640)
     parser.add_argument("--quality", type=int, default=75)
@@ -173,12 +175,83 @@ def main() -> int:
         "last_emit": 0.0,
         "fps_window": [],
         "intrinsics": None,
+        "calibration": None,
         "sub": None,
     }
+
+    def _emit_calib(calib: dict):
+        with lock:
+            intr = state["intrinsics"]
+            if intr is not None:
+                if intr.get("w", 0) > 0 and intr.get("h", 0) > 0:
+                    calib = dict(calib)
+                    calib.setdefault("calibWidth", int(intr["w"]))
+                    calib.setdefault("calibHeight", int(intr["h"]))
+            state["calibration"] = calib
+        _emit_json({"event": "calibration", "calibration": calib})
+
+    def _read_calib_from_params():
+        ns = str(args.calib_param_ns or "/pallet_process_node").rstrip("/")
+        candidates = [ns]
+        if ns != "/pallet_camera_node":
+            candidates.append("/pallet_camera_node")
+        keys = ("fx", "fy", "cx", "cy", "pos_x", "pos_y", "pos_z", "rot_x", "rot_y", "rot_z")
+        for base in candidates:
+            try:
+                vals = {}
+                ok = True
+                for k in keys:
+                    p = f"{base}/{k}"
+                    if not rospy.has_param(p):
+                        ok = False
+                        break
+                    vals[k] = float(rospy.get_param(p))
+                if ok and vals["fx"] > 0 and vals["fy"] > 0:
+                    return {
+                        "source": "ros_param",
+                        "fx": vals["fx"],
+                        "fy": vals["fy"],
+                        "cx": vals["cx"],
+                        "cy": vals["cy"],
+                        "posX": vals["pos_x"],
+                        "posY": vals["pos_y"],
+                        "posZ": vals["pos_z"],
+                        "rotX": vals["rot_x"],
+                        "rotY": vals["rot_y"],
+                        "rotZ": vals["rot_z"],
+                    }
+            except Exception:
+                continue
+        return None
+
+    def on_calib(msg):
+        try:
+            fx = float(getattr(msg, "fx", 0.0))
+            fy = float(getattr(msg, "fy", 0.0))
+            if fx <= 0 or fy <= 0:
+                return
+            _emit_calib(
+                {
+                    "source": "ros_topic",
+                    "fx": fx,
+                    "fy": fy,
+                    "cx": float(getattr(msg, "cx", 0.0)),
+                    "cy": float(getattr(msg, "cy", 0.0)),
+                    "posX": float(getattr(msg, "pos_x", 0.0)),
+                    "posY": float(getattr(msg, "pos_y", 0.0)),
+                    "posZ": float(getattr(msg, "pos_z", 0.0)),
+                    "rotX": float(getattr(msg, "rot_x", 0.0)),
+                    "rotY": float(getattr(msg, "rot_y", 0.0)),
+                    "rotZ": float(getattr(msg, "rot_z", 0.0)),
+                }
+            )
+        except Exception:
+            pass
 
     def on_info(msg):
         k = list(getattr(msg, "K", ()) or ())
         if len(k) >= 9 and k[0] > 0 and k[4] > 0:
+            reemit = None
             with lock:
                 state["intrinsics"] = {
                     "fx": float(k[0]),
@@ -188,6 +261,19 @@ def main() -> int:
                     "w": int(msg.width),
                     "h": int(msg.height),
                 }
+                if state["calibration"] is not None and int(msg.width) > 0 and int(msg.height) > 0:
+                    if (
+                        state["calibration"].get("calibWidth") != int(msg.width)
+                        or state["calibration"].get("calibHeight") != int(msg.height)
+                    ):
+                        state["calibration"] = dict(
+                            state["calibration"],
+                            calibWidth=int(msg.width),
+                            calibHeight=int(msg.height),
+                        )
+                        reemit = state["calibration"]
+            if reemit is not None:
+                _emit_json({"event": "calibration", "calibration": reemit})
 
     def on_image(msg, mode_name: str):
         if _STOP.is_set():
@@ -245,7 +331,6 @@ def main() -> int:
             _STOP.set()
 
     def subscribe_mode(mode_name: str):
-        topic = args.depth_topic if mode_name == "depth" else args.rgb_topic
         with lock:
             old_sub = state["sub"]
             state["sub"] = None
@@ -257,6 +342,10 @@ def main() -> int:
                 old_sub.unregister()
             except Exception:
                 pass
+        if mode_name == "detect":
+            _emit_json({"event": "subscribed", "mode": "detect", "topic": ""})
+            return
+        topic = args.depth_topic if mode_name == "depth" else args.rgb_topic
         sub = rospy.Subscriber(
             topic,
             Image,
@@ -294,6 +383,17 @@ def main() -> int:
             )
 
     sub_info = rospy.Subscriber(args.info_topic, CameraInfo, on_info, queue_size=1)
+    sub_calib = None
+    init_calib = _read_calib_from_params()
+    if init_calib is not None:
+        _emit_calib(init_calib)
+    try:
+        from pallet_detect.msg import PalletCalibration
+
+        if args.calib_topic:
+            sub_calib = rospy.Subscriber(args.calib_topic, PalletCalibration, on_calib, queue_size=1)
+    except Exception:
+        sub_calib = None
     subscribe_mode(args.mode)
     _emit_json(
         {
@@ -326,7 +426,7 @@ def main() -> int:
                 break
             if cmd == "mode":
                 m = str(cmd_obj.get("mode") or "rgb").lower()
-                if m in ("rgb", "depth"):
+                if m in ("rgb", "depth", "detect"):
                     subscribe_mode(m)
             elif cmd == "enable":
                 en = bool(cmd_obj.get("enable"))
@@ -343,7 +443,7 @@ def main() -> int:
         with lock:
             sub = state["sub"]
             state["sub"] = None
-        for s in (sub, sub_info):
+        for s in (sub, sub_info, sub_calib):
             if s is not None:
                 try:
                     s.unregister()

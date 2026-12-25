@@ -34,6 +34,189 @@ _IDLE_STOP_GRACE_S = 3.0
 _ORPHAN_PREVIEW_TTL_S = 60.0
 _FRAME_STALE_MS = 2500
 _PALLET_ACTIVE_MODES = frozenset({"ModeAutoGetPallet", "ModeFollowBack"})
+_DEFAULT_CALIB_FILE = "/usr/local/urobot/jarvis/share/pallet_detect/param/camera-pallet.json"
+_DEFAULT_DETECT_DIR = "/usr/local/urobot/logs/pallet_camera_logs/detect"
+_VALID_MODES = frozenset({"rgb", "depth", "detect"})
+
+
+def _norm_mode(mode: str | None) -> str:
+    m = str(mode or "rgb").strip().lower()
+    return m if m in _VALID_MODES else "rgb"
+
+
+def _parse_jpeg_size(data: bytes) -> tuple[int, int]:
+    """轻量解析 JPEG SOF 帧尺寸（无需 Pillow/cv2），解析失败回退 (640, 480)。"""
+    n = len(data)
+    if n < 4 or data[0] != 0xFF or data[1] != 0xD8:
+        return 640, 480
+    i = 2
+    while i + 4 <= n:
+        while i < n and data[i] == 0xFF:
+            i += 1
+        if i >= n:
+            break
+        marker = data[i]
+        i += 1
+        if marker in (0xD8, 0xD9) or (0xD0 <= marker <= 0xD7):
+            continue
+        if i + 2 > n:
+            break
+        seg_len = (data[i] << 8) | data[i + 1]
+        if seg_len < 2 or i + seg_len > n:
+            break
+        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            if i + 7 <= n:
+                h = (data[i + 3] << 8) | data[i + 4]
+                w = (data[i + 5] << 8) | data[i + 6]
+                if w > 0 and h > 0:
+                    return w, h
+            break
+        i += seg_len
+    return 640, 480
+
+
+def read_latest_detect_jpeg(
+    detect_dir: Path,
+    last_dir_mtime_ns: int = -1,
+    last_file_key: tuple[str, int, int] | None = None,
+) -> tuple[int, tuple[str, int, int] | None, bytes | None, int]:
+    """从 pallet_process_node 的 detect 目录读取最新一帧完整 *_rknn.jpg。
+
+    利用目录 mtime 做快速短路（空闲期零目录遍历开销），并校验 JPEG 头尾 (FFD8..FFD9)
+    防止读到 cv::imwrite 尚未写完的半帧（若最新帧未写完则回退到上一帧完整图）。
+    返回 (dir_mtime_ns, file_key=(name, mtime_ns, size), jpeg_bytes_or_None, file_mtime_ms)。
+    """
+    try:
+        dir_st = detect_dir.stat()
+    except OSError:
+        return -1, None, None, 0
+    dir_mtime_ns = dir_st.st_mtime_ns
+    if last_dir_mtime_ns == dir_mtime_ns and last_file_key is not None:
+        return dir_mtime_ns, last_file_key, None, int(last_file_key[1] // 1_000_000)
+
+    candidates: list[tuple[int, int, str, Path]] = []
+    try:
+        with os.scandir(detect_dir) as it:
+            for entry in it:
+                name = entry.name
+                if not name.endswith("_rknn.jpg"):
+                    continue
+                try:
+                    st = entry.stat()
+                except OSError:
+                    continue
+                if st.st_size < 1024:
+                    continue
+                candidates.append((st.st_mtime_ns, st.st_size, name, Path(entry.path)))
+    except OSError:
+        return dir_mtime_ns, last_file_key, None, 0
+
+    if not candidates:
+        return dir_mtime_ns, None, None, 0
+
+    candidates.sort(key=lambda item: (item[0], item[2]), reverse=True)
+    for mtime_ns, size, name, path in candidates[:3]:
+        fkey = (name, mtime_ns, size)
+        if fkey == last_file_key:
+            return dir_mtime_ns, fkey, None, int(mtime_ns // 1_000_000)
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        if len(raw) >= 1024 and raw[:2] == b"\xff\xd8" and raw[-2:] == b"\xff\xd9":
+            return dir_mtime_ns, fkey, raw, int(mtime_ns // 1_000_000)
+    return dir_mtime_ns, last_file_key, None, 0
+
+_CALIB_KEY_MAP = {
+    "fx": "fx",
+    "fy": "fy",
+    "cx": "cx",
+    "cy": "cy",
+    "pos_x": "posX",
+    "pos_y": "posY",
+    "pos_z": "posZ",
+    "rot_x": "rotX",
+    "rot_y": "rotY",
+    "rot_z": "rotZ",
+}
+
+
+def normalize_calibration(raw: dict[str, Any] | None, *, default_source: str = "file") -> dict[str, Any] | None:
+    """校验并规范化栈板相机内外参（fx/fy > 0 且所有数值有限）。"""
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, Any] = {}
+    for snake_k, camel_k in _CALIB_KEY_MAP.items():
+        v = raw.get(camel_k)
+        if v is None:
+            v = raw.get(snake_k)
+        try:
+            fv = float(v)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(fv):
+            return None
+        out[camel_k] = fv
+    if out["fx"] <= 0.0 or out["fy"] <= 0.0:
+        return None
+    cw = raw.get("calibWidth") or raw.get("calib_width") or 640
+    ch = raw.get("calibHeight") or raw.get("calib_height") or 480
+    try:
+        cw_i, ch_i = int(cw), int(ch)
+    except (TypeError, ValueError):
+        cw_i, ch_i = 640, 480
+    out["calibWidth"] = cw_i if cw_i > 0 else 640
+    out["calibHeight"] = ch_i if ch_i > 0 else 480
+    out["source"] = str(raw.get("source") or default_source)
+    return out
+
+
+def load_calibration_from_json(path: Path) -> dict[str, Any] | None:
+    """从车端 camera-pallet.json（groups[].parameters[] 结构或扁平 dict）读取内外参。"""
+    try:
+        if not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    flat: dict[str, Any] = {}
+    groups = data.get("groups")
+    if isinstance(groups, list):
+        for g in groups:
+            if not isinstance(g, dict):
+                continue
+            params = g.get("parameters")
+            if not isinstance(params, list):
+                continue
+            for p in params:
+                if not isinstance(p, dict):
+                    continue
+                name = p.get("name")
+                if name in _CALIB_KEY_MAP and "value" in p:
+                    flat[name] = p["value"]
+    else:
+        flat = data
+    return normalize_calibration(flat, default_source="file")
+
+
+def _mock_calibration() -> dict[str, Any]:
+    return {
+        "source": "mock",
+        "fx": 444.36,
+        "fy": 449.51,
+        "cx": 333.11,
+        "cy": 243.22,
+        "posX": -46.6,
+        "posY": -433.3,
+        "posZ": -536.0,
+        "rotX": 0.275,
+        "rotY": 1.195,
+        "rotZ": 0.033,
+        "calibWidth": 640,
+        "calibHeight": 480,
+    }
 
 
 def encode_binary_frame(meta: dict[str, Any], payload: bytes) -> bytes:
@@ -71,8 +254,8 @@ def _draw_border(img: np.ndarray, x0: int, y0: int, x1: int, y1: int, color: tup
     _draw_rect(img, x1 - t + 1, y0, x1, y1, color)
 
 
-def render_mock_camera_png(mode: str, pallet_detect: dict[str, Any] | None, *, width: int = 480, height: int = 270) -> bytes:
-    """在无 ROS 的开发机/Mock 环境下生成模拟栈板相机第一视角 PNG 画面。"""
+def render_mock_camera_png(mode: str, pallet_detect: dict[str, Any] | None, *, width: int = 480, height: int = 360) -> bytes:
+    """在无 ROS 的开发机/Mock 环境下生成模拟栈板相机第一视角 PNG 画面（4:3，与 Vzense 640×480 一致）。"""
     img = np.zeros((height, width, 3), dtype=np.uint8)
     is_depth = mode == "depth"
 
@@ -164,6 +347,11 @@ def render_mock_camera_png(mode: str, pallet_detect: dict[str, Any] | None, *, w
     _draw_rect(img, px_center - 8, mid_y - 1, px_center + 8, mid_y + 1, (34, 211, 238))
     _draw_rect(img, px_center - 1, mid_y - 8, px_center + 1, mid_y + 8, (34, 211, 238))
 
+    # 检测图模式：叠加模拟 YOLO 红色检测框（对齐 pallet_process_node *_rknn.jpg）
+    if mode == "detect":
+        _draw_border(img, x0 - 6, y0 - 6, x1 + 6, y1 + 6, (239, 68, 68), t=3)
+        _draw_rect(img, x0 - 6, max(0, y0 - 18), min(width - 1, x0 + 96), max(0, y0 - 6), (239, 68, 68))
+
     return _encode_png_rgb(img)
 
 
@@ -198,6 +386,12 @@ class PalletCameraService:
         self._depth_topic = str(cam_cfg.get("depth_topic") or "/vzense_camera_node/depth/image_raw")
         self._info_topic = str(cam_cfg.get("info_topic") or "/vzense_camera_node/rgb/camera_info")
         self._enable_service = str(cam_cfg.get("enable_service") or "/vzense_camera_node/enable")
+        self._calib_topic = str(cam_cfg.get("calib_topic") or "/pallet_calibration_topic")
+        self._calib_param_ns = str(cam_cfg.get("calib_param_ns") or "/pallet_process_node")
+        self._calib_file = Path(str(cam_cfg.get("calib_file") or _DEFAULT_CALIB_FILE))
+        self._detect_dir = Path(str(cam_cfg.get("detect_dir") or _DEFAULT_DETECT_DIR))
+        self._fork_spacing_mm = max(100.0, min(1500.0, float(cam_cfg.get("fork_spacing_mm") or 560.0)))
+        self._fork_y_mm = float(cam_cfg.get("fork_y_mm") or 0.0)
         self._fps = max(1.0, min(15.0, float(cam_cfg.get("fps") or 8.0)))
         self._max_width = max(160, min(1280, int(cam_cfg.get("max_width") or 640)))
         self._quality = max(35, min(95, int(cam_cfg.get("jpeg_quality") or 75)))
@@ -209,6 +403,7 @@ class PalletCameraService:
         self._mode: str = "rgb"
         self._proc: asyncio.subprocess.Process | None = None
         self._runner_task: asyncio.Task | None = None
+        self._detect_task: asyncio.Task | None = None
         self._idle_stop_task: asyncio.Task | None = None
         self._enable_futures: dict[str, asyncio.Future] = {}
 
@@ -216,8 +411,43 @@ class PalletCameraService:
         self._mock_preview_enabled = False
         self._last_frame_ts = 0
         self._last_meta: dict[str, Any] = {}
+        self._last_detect_packet: bytes | None = None
         self._last_error = ""
         self._ros_unavailable_reason = ""
+        self._ros_calib: dict[str, Any] | None = None
+        self._file_calib_cache: tuple[str, int, dict[str, Any] | None] | None = None
+
+    def _get_file_calibration(self) -> dict[str, Any] | None:
+        path = self._calib_file
+        try:
+            st = path.stat()
+            mtime_ns = st.st_mtime_ns
+        except OSError:
+            self._file_calib_cache = None
+            return None
+        key = str(path)
+        if self._file_calib_cache and self._file_calib_cache[0] == key and self._file_calib_cache[1] == mtime_ns:
+            return self._file_calib_cache[2]
+        loaded = load_calibration_from_json(path)
+        self._file_calib_cache = (key, mtime_ns, loaded)
+        return loaded
+
+    def _resolve_calibration(self, backend: str) -> dict[str, Any] | None:
+        if backend == "ros":
+            base = self._ros_calib or self._get_file_calibration()
+        else:
+            base = self._get_file_calibration() or _mock_calibration()
+        if base is None:
+            return None
+        out = dict(base)
+        orig_w = int(self._last_meta.get("origWidth") or 0)
+        orig_h = int(self._last_meta.get("origHeight") or 0)
+        if orig_w > 0 and orig_h > 0 and "calibWidth" not in base:
+            out["calibWidth"] = orig_w
+            out["calibHeight"] = orig_h
+        out["forkSpacingMm"] = self._fork_spacing_mm
+        out["forkYmm"] = self._fork_y_mm
+        return out
 
     def _use_ros(self) -> bool:
         if not self._enabled_cfg:
@@ -229,7 +459,12 @@ class PalletCameraService:
         return _ROS_SETUP.is_file() and _SYS_PYTHON.is_file() and _WATCHER_SCRIPT.is_file()
 
     def _current_topic(self) -> str:
+        if self._mode == "detect":
+            return str(self._detect_dir)
         return self._depth_topic if self._mode == "depth" else self._rgb_topic
+
+    def _use_detect_dir(self) -> bool:
+        return self._detect_dir.is_dir()
 
     def _flow_has_pallet_running(self) -> bool:
         fe = self._flow_engine
@@ -302,6 +537,7 @@ class PalletCameraService:
             "fps": float(self._last_meta.get("fps") or 0.0),
             "previewEnabled": self._preview_enabled_by_us if backend == "ros" else self._mock_preview_enabled,
             "palletTaskActive": pallet_active,
+            "calibration": self._resolve_calibration(backend),
             "error": self._last_error or self._ros_unavailable_reason,
         }
 
@@ -317,8 +553,9 @@ class PalletCameraService:
             s.push(msg)
 
     async def subscribe(self, mode: str = "rgb") -> _CamSub:
-        m = "depth" if str(mode or "").lower() == "depth" else "rgb"
+        m = _norm_mode(mode)
         sub = _CamSub(mode=m)
+        replay_detect: bytes | None = None
         async with self._lock:
             if self._idle_stop_task is not None and not self._idle_stop_task.done():
                 self._idle_stop_task.cancel()
@@ -336,7 +573,12 @@ class PalletCameraService:
                     self._runner_task = asyncio.create_task(self._mock_loop())
             else:
                 await self._send_watcher_cmd({"cmd": "mode", "mode": m})
+            self._sync_detect_task_locked()
+            if m == "detect" and self._last_detect_packet is not None:
+                replay_detect = self._last_detect_packet
         sub.push({"type": "status", **(await self.status())})
+        if replay_detect is not None:
+            sub.push(replay_detect)
         return sub
 
     async def unsubscribe(self, sub: _CamSub) -> None:
@@ -348,13 +590,31 @@ class PalletCameraService:
                 self._idle_stop_task = asyncio.create_task(self._delayed_stop())
 
     async def set_mode(self, mode: str) -> dict[str, Any]:
-        m = "depth" if str(mode or "").lower() == "depth" else "rgb"
+        m = _norm_mode(mode)
+        replay_detect: bytes | None = None
         async with self._lock:
             self._mode = m
             await self._send_watcher_cmd({"cmd": "mode", "mode": m})
+            self._sync_detect_task_locked()
+            if m == "detect" and self._last_detect_packet is not None:
+                replay_detect = self._last_detect_packet
         st = await self.status()
         await self._broadcast_status()
+        if replay_detect is not None:
+            for s in list(self._subs):
+                s.push(replay_detect)
         return st
+
+    def _sync_detect_task_locked(self) -> None:
+        """在 detect 模式且存在本地 detect 目录时启动轻量目录监听，切回 rgb/depth 时立即停掉。"""
+        want = bool(self._subs) and self._mode == "detect" and (self._use_ros() or self._use_detect_dir())
+        if want:
+            if self._detect_task is None or self._detect_task.done():
+                self._detect_task = asyncio.create_task(self._detect_loop())
+        else:
+            if self._detect_task is not None and not self._detect_task.done():
+                self._detect_task.cancel()
+            self._detect_task = None
 
     async def _send_ros_enable_locked(self, enable: bool) -> dict[str, Any]:
         """在已持有 self._enable_lock 的前提下，等待 watcher ready、二次实时核验后下发 enable。"""
@@ -491,9 +751,18 @@ class PalletCameraService:
         async with self._lock:
             task = self._runner_task
             self._runner_task = None
+            detect_task = self._detect_task
+            self._detect_task = None
+            self._last_detect_packet = None
             await self._send_watcher_cmd({"cmd": "stop"})
             proc = self._proc
             self._proc = None
+        if detect_task is not None and not detect_task.done():
+            detect_task.cancel()
+            try:
+                await detect_task
+            except (asyncio.CancelledError, Exception):
+                pass
         if proc is not None and proc.returncode is None:
             try:
                 proc.terminate()
@@ -557,6 +826,10 @@ class PalletCameraService:
             self._info_topic,
             "--enable-service",
             self._enable_service,
+            "--calib-topic",
+            self._calib_topic,
+            "--calib-param-ns",
+            self._calib_param_ns,
             "--mode",
             self._mode,
             "--fps",
@@ -623,6 +896,11 @@ class PalletCameraService:
                     elif ev == "ready":
                         self._ready_event.set()
                         self._broadcast_status_nowait()
+                    elif ev == "calibration":
+                        norm = normalize_calibration(obj.get("calibration"), default_source="ros_param")
+                        if norm is not None:
+                            self._ros_calib = norm
+                            self._broadcast_status_nowait()
                     elif ev == "subscribed":
                         self._broadcast_status_nowait()
                 elif line.startswith(b"F "):
@@ -675,6 +953,54 @@ class PalletCameraService:
                         pass
             if self._proc is proc:
                 self._proc = None
+            self._ros_calib = None
+
+    async def _detect_loop(self) -> None:
+        """监听 pallet_process_node 保存的 *_rknn.jpg 检测结果图（实时推流 + 任务后末帧保留）。"""
+        last_dir_mtime_ns = -1
+        last_file_key: tuple[str, int, int] | None = None
+        fps_win: deque[float] = deque(maxlen=16)
+        try:
+            while self._subs and self._mode == "detect":
+                dir_mtime, fkey, raw, file_mtime_ms = await asyncio.to_thread(
+                    read_latest_detect_jpeg,
+                    self._detect_dir,
+                    last_dir_mtime_ns,
+                    last_file_key,
+                )
+                last_dir_mtime_ns = dir_mtime
+                if raw is not None and fkey is not None:
+                    last_file_key = fkey
+                    w, h = _parse_jpeg_size(raw)
+                    now_mono = time.monotonic()
+                    fps_win.append(now_mono)
+                    while len(fps_win) > 1 and now_mono - fps_win[0] > 2.5:
+                        fps_win.popleft()
+                    fps = round((len(fps_win) - 1) / max(0.25, fps_win[-1] - fps_win[0]), 1) if len(fps_win) >= 2 else 0.0
+                    now_ms = int(time.time() * 1000)
+                    meta = {
+                        "mime": "image/jpeg",
+                        "mode": "detect",
+                        "width": w,
+                        "height": h,
+                        "origWidth": w,
+                        "origHeight": h,
+                        "encoding": "jpeg",
+                        "fileName": fkey[0],
+                        "fileMtimeMs": file_mtime_ms,
+                        "fps": fps,
+                        "tsMs": now_ms,
+                        "mock": False,
+                    }
+                    self._last_frame_ts = now_ms
+                    self._last_meta = meta
+                    packet = encode_binary_frame(meta, raw)
+                    self._last_detect_packet = packet
+                    for s in list(self._subs):
+                        s.push(packet)
+                await asyncio.sleep(0.12)
+        except asyncio.CancelledError:
+            pass
 
     async def _mock_loop(self) -> None:
         """开发机/Mock 模式：当栈板任务运行中或用户开启模拟预览时，以 5 FPS 推送模拟第一视角 PNG 帧。"""
@@ -687,15 +1013,18 @@ class PalletCameraService:
                 if last_active is not None and pallet_active != last_active:
                     self._broadcast_status_nowait()
                 last_active = pallet_active
-                if pallet_active or self._mock_preview_enabled:
-                    mode = self._mode
+                mode = self._mode
+                if mode == "detect" and self._use_detect_dir():
+                    await asyncio.sleep(interval)
+                    continue
+                if pallet_active or self._mock_preview_enabled or (mode == "detect" and pd is not None):
                     png = await asyncio.to_thread(render_mock_camera_png, mode, pd)
                     now_ms = int(time.time() * 1000)
                     meta = {
                         "mime": "image/png",
                         "mode": mode,
                         "width": 480,
-                        "height": 270,
+                        "height": 360,
                         "origWidth": 640,
                         "origHeight": 480,
                         "encoding": "16UC1" if mode == "depth" else "rgb8",
@@ -703,6 +1032,9 @@ class PalletCameraService:
                         "tsMs": now_ms,
                         "mock": True,
                     }
+                    if mode == "detect":
+                        meta["fileName"] = "mock_rknn.jpg"
+                        meta["fileMtimeMs"] = now_ms
                     self._last_frame_ts = now_ms
                     self._last_meta = meta
                     packet = encode_binary_frame(meta, png)

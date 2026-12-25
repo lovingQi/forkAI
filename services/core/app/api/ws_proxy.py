@@ -491,7 +491,7 @@ async def ws_pallet_camera(ws: WebSocket):
                 continue
             if not isinstance(data, dict):
                 continue
-            if data.get("type") == "mode" and data.get("mode") in ("rgb", "depth"):
+            if data.get("type") == "mode" and data.get("mode") in ("rgb", "depth", "detect"):
                 await svc.set_mode(str(data["mode"]))
             elif data.get("type") == "ping":
                 await ws.send_text('{"type":"pong"}')

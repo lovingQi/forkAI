@@ -8,8 +8,10 @@
 4. render_mock_camera_png 输出合法 PNG（rgb 与 depth）
 """
 import asyncio
+import json
 import struct
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -165,11 +167,106 @@ async def test_flow_engine_and_orphan_ttl() -> None:
     print("[PALLET-CAM-UNIT] PASS  3. FlowEngine 节点类型兜底拦截与孤儿预览回收调度", flush=True)
 
 
+async def test_calibration_loading() -> None:
+    class _StubJarvis:
+        async def get_state(self, max_age_s: float = 0.0):
+            return {"mode": "ModeIdle"}
+
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "camera-pallet.json"
+        p.write_text(
+            json.dumps(
+                {
+                    "groups": [
+                        {
+                            "id": "extrinsics",
+                            "parameters": [
+                                {"name": "pos_x", "value": -46.597},
+                                {"name": "pos_y", "value": -433.297},
+                                {"name": "pos_z", "value": -535.969},
+                                {"name": "rot_x", "value": 0.275},
+                                {"name": "rot_y", "value": 1.195},
+                                {"name": "rot_z", "value": 0.033},
+                            ],
+                        },
+                        {
+                            "id": "intrinsics",
+                            "parameters": [
+                                {"name": "fx", "value": 444.36},
+                                {"name": "fy", "value": 449.51},
+                                {"name": "cx", "value": 333.11},
+                                {"name": "cy", "value": 243.22},
+                            ],
+                        },
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        calib = pc.load_calibration_from_json(p)
+        assert calib is not None and calib["source"] == "file"
+        assert abs(calib["posX"] - (-46.597)) < 1e-4 and abs(calib["rotY"] - 1.195) < 1e-4
+
+        # ROS 模式下优先用 ROS 实时标定覆盖文件；无文件无 ROS 标定时返回 None（不伪造）
+        svc = pc.PalletCameraService({"pallet_camera": {"calib_file": str(p), "fork_spacing_mm": 580}}, _StubJarvis())
+        svc._use_ros = lambda: True
+        st1 = await svc.status()
+        assert st1["calibration"]["source"] == "file" and st1["calibration"]["forkSpacingMm"] == 580.0
+        svc._ros_calib = pc.normalize_calibration(
+            {"fx": 450, "fy": 450, "cx": 320, "cy": 240, "posX": -40, "posY": -430, "posZ": -530, "rotX": 0.1, "rotY": 1.0, "rotZ": 0.0, "source": "ros_topic"}
+        )
+        st2 = await svc.status()
+        assert st2["calibration"]["source"] == "ros_topic" and abs(st2["calibration"]["posX"] - (-40.0)) < 1e-4
+
+        svc_missing = pc.PalletCameraService({"pallet_camera": {"calib_file": str(Path(td) / "missing.json")}}, _StubJarvis())
+        svc_missing._use_ros = lambda: True
+        st3 = await svc_missing.status()
+        assert st3["calibration"] is None
+
+        # Mock 模式下无文件也提供模拟标定供前端验证
+        svc_mock = pc.PalletCameraService({"pallet_camera": {"calib_file": str(Path(td) / "missing.json")}}, _StubJarvis())
+        svc_mock._use_ros = lambda: False
+        st4 = await svc_mock.status()
+        assert st4["calibration"] is not None and st4["calibration"]["source"] == "mock"
+    print("[PALLET-CAM-UNIT] PASS  4. camera-pallet.json 解析、ROS 标定优先覆盖与缺失降级 None", flush=True)
+
+
+def test_detect_dir_and_jpeg_parse() -> None:
+    # 构造最小合法 JPEG（SOF0 640x480 + 填充至 >1024B + FFD9）
+    sof0 = b"\xff\xc0\x00\x11\x08" + struct.pack(">HH", 480, 640) + b"\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01"
+    good_jpg = b"\xff\xd8" + sof0 + (b"\x00" * 1100) + b"\xff\xd9"
+    half_jpg = b"\xff\xd8" + sof0 + (b"\x00" * 1100)  # 缺少 FFD9，模拟 cv::imwrite 写入中
+
+    assert pc._parse_jpeg_size(good_jpg) == (640, 480)
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        f1 = d / "09:13:31.000_rknn.jpg"
+        f2 = d / "09:13:32.000_rknn.jpg"
+        f1.write_bytes(good_jpg)
+        f2.write_bytes(half_jpg)
+        # f2 虽更新但未写完，必须自动回退读取完整的 f1
+        dm, fkey, raw, ms = pc.read_latest_detect_jpeg(d)
+        assert dm > 0 and fkey is not None and fkey[0] == f1.name and raw == good_jpg and ms > 0
+        # 目录 mtime 未变时短路返回 None（零重复推帧）
+        dm2, fkey2, raw2, _ = pc.read_latest_detect_jpeg(d, dm, fkey)
+        assert dm2 == dm and fkey2 == fkey and raw2 is None
+        # f2 补齐 FFD9 后立即切换为 f2
+        f2.write_bytes(good_jpg + b"\x00" * 0)
+        dm3, fkey3, raw3, _ = pc.read_latest_detect_jpeg(d, -1, fkey)
+        assert fkey3 is not None and fkey3[0] == f2.name and raw3 == good_jpg
+
+    png_det = pc.render_mock_camera_png("detect", {"raw_local": {"x": -1800, "y": 20, "th": 1.0}, "pallet_width": 1000})
+    assert png_det.startswith(b"\x89PNG\r\n\x1a\n") and len(png_det) > 200
+    print("[PALLET-CAM-UNIT] PASS  5. detect 目录最新完整 *_rknn.jpg 监听、半帧防撕裂与模拟检测图", flush=True)
+
+
 def main() -> int:
     test_decoders()
     asyncio.run(test_fail_closed_and_ownership())
     asyncio.run(test_flow_engine_and_orphan_ttl())
-    print("[PALLET-CAM-UNIT] ===== 3/3 PASS =====", flush=True)
+    asyncio.run(test_calibration_loading())
+    test_detect_dir_and_jpeg_parse()
+    print("[PALLET-CAM-UNIT] ===== 5/5 PASS =====", flush=True)
     return 0
 
 

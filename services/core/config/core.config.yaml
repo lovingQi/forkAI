@@ -257,6 +257,12 @@ pallet_camera:
   depth_topic: /vzense_camera_node/depth/image_raw
   info_topic: /vzense_camera_node/rgb/camera_info
   enable_service: /vzense_camera_node/enable
+  calib_topic: /pallet_calibration_topic
+  calib_param_ns: /pallet_process_node
+  calib_file: /usr/local/urobot/jarvis/share/pallet_detect/param/camera-pallet.json
+  detect_dir: /usr/local/urobot/logs/pallet_camera_logs/detect
+  fork_spacing_mm: 560
+  fork_y_mm: 0
   fps: 8
   max_width: 640
   jpeg_quality: 75

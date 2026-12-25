@@ -12,6 +12,7 @@ const mod = await import(`data:text/javascript;base64,${Buffer.from(transpiled).
 
 const {
   DEFAULT_PALLET_DEPTH_MM,
+  buildFpvForkGuides,
   buildPalletGeometry,
   computePalletAlignment,
   formatPalletStage,
@@ -94,4 +95,43 @@ const {
   console.log('[PALLET-UNIT] PASS  4. 协议解析、等价比较与阶段格式化')
 }
 
-console.log('[PALLET-UNIT] ===== 4/4 PASS =====')
+// 5. 方案 B：按真实车端标定内外参反投影 3D 双插齿引导线与距离标尺
+{
+  const guides = buildFpvForkGuides({
+    source: 'file',
+    fx: 444.358978,
+    fy: 449.509644,
+    cx: 333.112517,
+    cy: 243.224294,
+    posX: -46.597,
+    posY: -433.297,
+    posZ: -535.969,
+    rotX: 0.275,
+    rotY: 1.195,
+    rotZ: 0.033,
+    calibWidth: 640,
+    calibHeight: 480,
+    forkSpacingMm: 560,
+    forkYmm: 0
+  })
+  assert.ok(guides)
+  assert.equal(guides.width, 640)
+  assert.equal(guides.height, 480)
+  assert.equal(guides.distanceTicks.length, 4)
+  assert.equal(guides.distanceTicks[0].label, '1.0m')
+  // 近端左插齿 < 中轴 < 右插齿，且远端收敛于灭点附近
+  assert.ok(guides.leftForkLine.p1.x < guides.centerLine.p1.x && guides.centerLine.p1.x < guides.rightForkLine.p1.x)
+  assert.ok(guides.leftForkLine.p2.x < guides.centerLine.p2.x && guides.centerLine.p2.x < guides.rightForkLine.p2.x)
+  assert.ok(
+    Math.abs(guides.rightForkLine.p2.x - guides.leftForkLine.p2.x) <
+      Math.abs(guides.rightForkLine.p1.x - guides.leftForkLine.p1.x)
+  )
+  assert.ok(guides.vanishingPoint && guides.vanishingPoint.x > 330 && guides.vanishingPoint.x < 355)
+  assert.ok(guides.vanishingPoint && guides.vanishingPoint.y > 235 && guides.vanishingPoint.y < 255)
+  // 无效或缺失标定返回 null（不乱画误导性参考线）
+  assert.equal(buildFpvForkGuides(null), null)
+  assert.equal(buildFpvForkGuides({ fx: 0, fy: 450, cx: 320, cy: 240, posX: 0, posY: 0, posZ: 0, rotX: 0, rotY: 0, rotZ: 0, calibWidth: 640, calibHeight: 480 }), null)
+  console.log('[PALLET-UNIT] PASS  5. 相机标定 3D 双插齿引导线、灭点与距离标尺投影')
+}
+
+console.log('[PALLET-UNIT] ===== 5/5 PASS =====')
