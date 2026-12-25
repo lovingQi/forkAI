@@ -167,6 +167,14 @@ CORPUS: list[tuple[str, str, dict | None]] = [
     ("前经", "MOVE_FWD", None),                # 前经→前进
     ("作战", "TURN_LEFT", None),               # 作战→左转
     ("识别站板", "TASK_GET_PALLET", None),     # 站板→栈板
+    # ---- P+数字同音纠偏、FLOW_START 首尾剥词与故障追问 ----
+    ("执行任务P1到批6。", "FLOW_START", {"name": "P1到P6"}),
+    ("执行流程演示流程", "FLOW_START", {"name": "演示"}),
+    ("前往批四", "GOTO_GOAL", {"goal": "P4"}),
+    ("去皮12点", "GOTO_GOAL", {"goal": "P12"}),
+    ("去P六", "GOTO_GOAL", {"goal": "P6"}),
+    ("怎么不走了", "QUERY_ALARM_EXPLAIN", None),
+    ("啥原因", "QUERY_ALARM_EXPLAIN", None),
     # ---- 未识别（应为 UNKNOWN）----
     ("今天天气怎么样", "UNKNOWN", None),
     ("你好", "UNKNOWN", None),
@@ -221,6 +229,7 @@ def run() -> int:
         ("从p1到p2，然后去p3点", "need_llm", False),
         ("前往p1点取货，取完货之后送到p2点，再回到p0点", "need_llm", False),
         ("执行取货演示流程", "rule", False),
+        ("执行任务", "need_llm", False),
         ("开始回充流程", "rule", False),
         ("前进，", "rule", False),
         ("顺时针转90度", "rule", False),

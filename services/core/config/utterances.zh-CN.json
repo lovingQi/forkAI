@@ -59,6 +59,7 @@
   "fail_unknown": "失败：未识别指令",
   "fail_asr": "失败：识别失败",
   "fail_nlu": "没听清，请再说一次",
+  "fail_ununderstood": "没听懂，请换个说法",
   "fail_goto": "失败：站点无效",
   "fail_point_not_found": "未找到点位",
   "fail_point_not_found_named": "未找到点位{point}",

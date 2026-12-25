@@ -15,7 +15,8 @@ import re
 import time
 
 from ..jarvis.fork_limits import resolve_fork_extend_limits, resolve_fork_lift_limits
-from ..jarvis.station_names import resolve_station_name
+from ..jarvis.station_names import resolve_goal_point_name, resolve_station_name
+from ..taskflow.matcher import match_flow_name
 from .llm import LLMClient
 from .prompts import INTENT_NAMES
 from .rules import norm, parse_intent_rule
@@ -149,6 +150,7 @@ def rule_route(text: str, cfg: dict | None = None) -> tuple[str, list]:
         return "need_llm", [first]
     if (
         first["name"] == "UNKNOWN"
+        or not _slots_sane(first["name"], first.get("slots") or {})
         or has_negation(text)
         or bool(_COMPOUND_CLAUSE_RE.search(text or ""))
         or _greedy_slot_polluted(first)
@@ -156,6 +158,42 @@ def rule_route(text: str, cfg: dict | None = None) -> tuple[str, list]:
     ):
         return "need_llm", [first]
     return "rule", [first]
+
+
+def _rule_needs_context_fallback(
+    first: dict,
+    cfg: dict | None,
+    map_context: dict | None,
+) -> str | None:
+    """规则命中 GOTO_GOAL/FLOW_START 但上下文查无目标时，返回回退原因以交由 LLM 结合上下文纠偏。"""
+    if not isinstance(map_context, dict):
+        return None
+    iname = first.get("name")
+    slots = first.get("slots") or {}
+    if iname == "GOTO_GOAL":
+        pts = map_context.get("points") or []
+        if not pts:
+            return None
+        goal = str(slots.get("goal") or "").strip()
+        standby = str(
+            map_context.get("standby_point") or ((cfg or {}).get("nlu") or {}).get("standby_point") or ""
+        ).strip()
+        aliases = map_context.get("point_aliases") if isinstance(map_context.get("point_aliases"), dict) else None
+        if resolve_goal_point_name(goal, pts, standby, aliases=aliases) is None:
+            return "point_not_found"
+    elif iname == "FLOW_START":
+        flows = [str(f).strip() for f in (map_context.get("flows") or []) if str(f or "").strip()]
+        if not flows:
+            return None
+        fname = str(slots.get("name") or "").strip()
+        if not fname:
+            return "flow_not_found"
+        if any(f.lower() == fname.lower() for f in flows):
+            return None
+        best, cands = match_flow_name(fname, [{"id": f, "name": f} for f in flows])
+        if best is None or (len(cands) >= 2 and cands[0]["score"] - cands[1]["score"] < 0.15):
+            return "flow_not_found"
+    return None
 
 
 def sanitize_slots(
@@ -241,21 +279,32 @@ async def parse_intent(
     t_rule = time.perf_counter()
     via, intents = rule_route(text, cfg)
     rule_candidate = intents[0]["name"] if intents else None
+    rule_fallback_reason: str | None = None
+    rule_fallback_intents: list | None = None
     if via == "rule":
-        rule_ms = int((time.perf_counter() - t_rule) * 1000)
-        _fill_meta(
-            meta,
-            via="rule",
-            ruleMatched=rule_candidate,
-            model=None,
-            ms=rule_ms,
-            error=None,
-            rawContent=None,
-            rawExtracted=None,
-            droppedIntents=[],
+        fb_reason = (
+            _rule_needs_context_fallback(intents[0], cfg, map_context)
+            if len(intents) == 1
+            else None
         )
-        _log("rule", text, [i["name"] for i in intents])
-        return intents
+        if fb_reason and llm is not None and getattr(llm, "enabled", True):
+            rule_fallback_reason = fb_reason
+            rule_fallback_intents = intents
+        else:
+            rule_ms = int((time.perf_counter() - t_rule) * 1000)
+            _fill_meta(
+                meta,
+                via="rule",
+                ruleMatched=rule_candidate,
+                model=None,
+                ms=rule_ms,
+                error=None,
+                rawContent=None,
+                rawExtracted=None,
+                droppedIntents=[],
+            )
+            _log("rule", text, [i["name"] for i in intents])
+            return intents
 
     if llm is None:
         _fill_meta(meta, via="llm_fail", model=None, ms=0, error="no_llm")
@@ -285,6 +334,22 @@ async def parse_intent(
     elapsed = int((time.perf_counter() - t0) * 1000)
     info = info or {}
     if extracted is None:
+        if rule_fallback_intents is not None:
+            _fill_meta(
+                meta,
+                via="rule",
+                ruleMatched=rule_candidate,
+                ruleFallbackReason=rule_fallback_reason,
+                ruleFallbackMiss=True,
+                model=info.get("model"),
+                ms=info.get("ms", elapsed),
+                error=info.get("error") or "失败",
+                rawContent=info.get("rawContent"),
+                rawExtracted=None,
+                droppedIntents=[],
+            )
+            _log("rule", text, [i["name"] for i in rule_fallback_intents])
+            return rule_fallback_intents
         _fill_meta(
             meta,
             via="llm_fail",
@@ -328,6 +393,7 @@ async def parse_intent(
 
     common = {
         "ruleCandidate": rule_candidate,
+        "ruleFallbackReason": rule_fallback_reason,
         "model": info.get("model"),
         "ms": info.get("ms", elapsed),
         "finish": info.get("finish"),
@@ -339,6 +405,17 @@ async def parse_intent(
         "droppedIntents": dropped,
     }
     if not valid:
+        if rule_fallback_intents is not None:
+            _fill_meta(
+                meta,
+                via="rule",
+                ruleMatched=rule_candidate,
+                ruleFallbackMiss=True,
+                error=None,
+                **common,
+            )
+            _log("rule", text, [i["name"] for i in rule_fallback_intents])
+            return rule_fallback_intents
         _fill_meta(meta, via="llm_empty", error=None, **common)
         _log("llm_empty", text, [])
         return []

@@ -53,10 +53,37 @@ ASR_CORRECTIONS = {
 }
 
 
+_CN_DIGITS = {
+    "零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+    "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+}
+_P_HOMOPHONE_RE = re.compile(r"(?<![A-Za-z0-9])[批皮劈匹屁]\s*([0-9]+|[一二三四五六七八九十零两]+)")
+_P_CN_NUM_RE = re.compile(r"(?<![A-Za-z])([Pp])\s*([一二三四五六七八九十零两]+)")
+
+
+def _cn_num_to_digits(token: str) -> str:
+    """将简单中文数字（如 一、四、十、十二、二十三）转为阿拉伯数字串；已是数字则原样返回。"""
+    if token.isdigit():
+        return token
+    if "十" in token:
+        parts = token.split("十", 1)
+        tens = _CN_DIGITS.get(parts[0], 1) if parts[0] else 1
+        ones = _CN_DIGITS.get(parts[1], 0) if parts[1] else 0
+        if (parts[0] and parts[0] not in _CN_DIGITS) or (parts[1] and parts[1] not in _CN_DIGITS):
+            return token
+        return str(tens * 10 + ones)
+    if all(ch in _CN_DIGITS for ch in token):
+        return "".join(str(_CN_DIGITS[ch]) for ch in token)
+    return token
+
+
 def correct_asr(text: str) -> str:
     # 长词优先替换，避免短词先命中破坏长词（如"或差"先于"身体或差"）
     for wrong in sorted(ASR_CORRECTIONS, key=len, reverse=True):
         text = text.replace(wrong, ASR_CORRECTIONS[wrong])
+    # 站点编号同音纠偏：星辰等 ASR 常把「P6/P4」听成「批6/皮4」或「P六」
+    text = _P_HOMOPHONE_RE.sub(lambda m: f"P{_cn_num_to_digits(m.group(1))}", text)
+    text = _P_CN_NUM_RE.sub(lambda m: f"{m.group(1)}{_cn_num_to_digits(m.group(2))}", text)
     return text
 
 
@@ -176,8 +203,10 @@ def _slot_reset(m: re.Match) -> dict:
 
 
 def _slot_flow_name(m: re.Match) -> dict:
-    """FLOW_START：流程名剥尾部"任务流|任务|流程"语气词（group2=名称）。"""
-    name = re.sub(r"(任务流|任务|流程)$", "", m.group(2) or "")
+    """FLOW_START：流程名剥首尾「任务流|任务|流程」引导词（group2=名称）。"""
+    name = m.group(2) or ""
+    name = re.sub(r"^(?:任务流|任务|流程)+", "", name)
+    name = re.sub(r"(?:任务流|任务|流程)+$", "", name)
     return {"name": name}
 
 
@@ -372,7 +401,7 @@ RULES = [
     # QUERY_ALARM_EXPLAIN 必须在 QUERY_ALARM 之前："怎么了/为什么停"归解释类；
     # QUERY_ALARM 只保留 告警/报警 的状态播报
     {"name": "QUERY_ALARM_EXPLAIN",
-     "patterns": [r"为什么停", r"怎么回事", r"怎么了", r"报警原因", r"什么故障", r"为啥停"]},
+     "patterns": [r"为什么停", r"怎么回事", r"怎么了", r"报警原因", r"什么故障", r"为啥停", r"怎么不走了", r"啥原因", r"什么原因"]},
     {"name": "QUERY_ALARM", "patterns": [r"告警", r"报警"]},
 ]
 

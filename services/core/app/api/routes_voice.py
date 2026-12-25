@@ -28,7 +28,7 @@ from ..asr.pcm_wav import pcm16_stats, pcm16_to_wav
 from ..config import now_ms, save_runtime_models
 from ..hmi.point_profiles import resolve_active_map_entry
 from ..nlu.llm import LLM_CATALOG, LLM_CATALOG_IDS, current_llm_model
-from ..nlu.router import LLM_FAIL, clamp_max_intents, parse_intent
+from ..nlu.router import LLM_FAIL, clamp_max_intents, has_negation, parse_intent
 from ..trace_labels import SENT_INTENTS, fmt_intents, intent_step
 from ..nlu.rules import correct_asr, match_wake_word, parse_intent_rule, wake_word_pattern
 from ..speak import render, resolve_target
@@ -520,12 +520,52 @@ async def run_utterance(
 
     if not intent_list:
         unknown = {"name": "UNKNOWN", "slots": {}, "raw_text": corrected}
-        out_empty = {
-            "succeed": True,
-            "intent": _wire_intent(unknown),
-            "utterance": "",
-            "intents": [],
-        }
+        # PTT 主动按键说话且非否定句时给出轻提示，避免操作员误以为系统卡死或 LLM 失败；
+        # 否定句（如「不要前进」）与 cabin 通道保持静默，防背景人声误报。
+        if channel == "ptt" and not has_negation(corrected):
+            utterance = render("fail_ununderstood")
+            spoken = await synthesize(utterance, "fail", cfg)
+            bus.broadcast(
+                "intent",
+                {
+                    "clientId": client_id,
+                    "channel": channel,
+                    "intent": _wire_intent(unknown),
+                    "ok": False,
+                    "errorCode": "ununderstood",
+                    "utterance": utterance,
+                },
+            )
+            bus.broadcast(
+                "tts",
+                {
+                    "text": spoken["text"],
+                    "style": "fail",
+                    "target": "device",
+                    "audioBase64": spoken["audio_base64"],
+                    "ttsEngine": spoken["engine"],
+                    "clientId": client_id,
+                },
+            )
+            out_empty = {
+                "succeed": False,
+                "intent": _wire_intent(unknown),
+                "errorCode": "ununderstood",
+                "utterance": utterance,
+                "intents": [],
+                "target": "device",
+            }
+            if spoken["audio_base64"] is not None:
+                out_empty["audioBase64"] = spoken["audio_base64"]
+            if spoken["engine"]:
+                out_empty["ttsEngine"] = spoken["engine"]
+        else:
+            out_empty = {
+                "succeed": True,
+                "intent": _wire_intent(unknown),
+                "utterance": "",
+                "intents": [],
+            }
         _record_utterance_audit(
             request,
             trace_id=trace_id,

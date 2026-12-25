@@ -93,7 +93,7 @@ def system_prompt(max_intents: int, map_context: dict | None = None) -> str:
 - QUERY_FORK_HEIGHT 查叉高 / QUERY_FORK_EXTEND 查叉尺伸出距离 / QUERY_MOTOR 查电机 / QUERY_ALARM 查告警
 - QUERY_SPEED 查当前速度 / QUERY_TASK 查当前任务
 - QUERY_MAP_POINTS 查当前地图有哪些点位 / QUERY_LOCALIZATION 查定位分数与状态
-- QUERY_ALARM_EXPLAIN 解释当前告警该怎么处理
+- QUERY_ALARM_EXPLAIN 解释当前告警/停车原因/为什么停（含停车或异常后追问「为什么」「但是为什么」「啥原因」「怎么不走了」）
 - QUERY_STATUS 查车况（电量/模式/当前任务/告警的综合状态）
 - TASK_HEAD 原地旋转/调头，slots: {{"angle": 角度数字}}（左/逆时针为正，右/顺时针为负；掉头=180）
 - TASK_FOLLOW_BACK 点到点跟车（仅当明确说「从A到B / 从A去B / 盲叉 / 盲叉取货」时使用），slots: {{"start_name": "起点", "target_name": "终点", "get_pallet": true或false}}
@@ -169,7 +169,10 @@ def system_prompt(max_intents: int, map_context: dict | None = None) -> str:
 输出：{{"intents": [{{"intent": "TASK_CHARGE", "slots": {{}}}}, {{"intent": "IDLE", "slots": {{}}}}]}}
 
 输入：今天天气怎么样
-输出：{{"intents": []}}"""
+输出：{{"intents": []}}
+
+输入：但是为什么
+输出：{{"intents": [{{"intent": "QUERY_ALARM_EXPLAIN", "slots": {{}}}}]}}"""
 
 
 SYSTEM_PROMPT = system_prompt(5)

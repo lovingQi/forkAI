@@ -121,6 +121,39 @@ async def _test_router_dropped_capture() -> None:
         f"dropped={dropped}",
     )
 
+    # 1b. 规则命中 GOTO_GOAL / FLOW_START 但上下文查无目标时自动回退 LLM 纠偏；LLM 无结果时保留原规则报错
+    rescue_llm = _FakeLLM(
+        [{"intent": "GOTO_GOAL", "slots": {"goal": "p4"}}],
+        '{"intents":[{"intent":"GOTO_GOAL","slots":{"goal":"p4"}}]}',
+    )
+    meta_fb: dict = {}
+    rescued = await parse_intent(
+        "前往四号库为",
+        rescue_llm,
+        {"nlu": {"rules_enabled": True, "max_intents": 5}},
+        meta=meta_fb,
+        map_context={"points": ["p1", "p4"], "point_aliases": {"p4": ["四号库位"]}},
+    )
+    empty_llm = _FakeLLM([], '{"intents":[]}')
+    meta_miss: dict = {}
+    fallback_keep = await parse_intent(
+        "前往火星点",
+        empty_llm,
+        {"nlu": {"rules_enabled": True, "max_intents": 5}},
+        meta=meta_miss,
+        map_context={"points": ["p1", "p4"]},
+    )
+    check(
+        "1b.规则查无点位自动回退LLM纠偏+LLM为空时保留原规则报错",
+        rescued == [{"name": "GOTO_GOAL", "slots": {"goal": "p4"}, "raw_text": "前往四号库为"}]
+        and meta_fb.get("via") == "llm"
+        and meta_fb.get("ruleFallbackReason") == "point_not_found"
+        and len(fallback_keep) == 1
+        and fallback_keep[0]["name"] == "GOTO_GOAL"
+        and meta_miss.get("ruleFallbackMiss") is True,
+        f"rescued={rescued} fb={meta_fb} keep={fallback_keep}",
+    )
+
 
 def main() -> int:
     asyncio.run(_test_router_dropped_capture())
@@ -170,7 +203,11 @@ def main() -> int:
         # 2. 发送复合指令（进入 awaiting）→ 下一轮说「取消」，验证关联 userDecision="cancelled" 与 replyToText
         r1 = client.post("/api/voice/text", headers=headers, json={"text": "去p1然后去p4"})
         r2 = client.post("/api/voice/text", headers=headers, json={"text": "取消"})
-        check("2.复合指令挂起确认后取消执行成功", r1.status_code == 200 and r2.status_code == 200, f"r1={r1.text} r2={r2.text}")
+        check(
+            "2.复合指令挂起确认后取消执行成功",
+            r1.status_code == 200 and r2.status_code == 200,
+            f"u1={r1.json().get('utterance')!r} u2={r2.json().get('utterance')!r}",
+        )
 
         # 3. 查询 /api/voice/audit 与 onlyProblems=true
         qa = client.get("/api/voice/audit", headers=headers)
@@ -202,6 +239,23 @@ def main() -> int:
             and len(exp_lines) == 2
             and "用户取消" in report
             and "去p1然后去p4" in report,
+        )
+
+        # 5. PTT 非否定 llm_empty 给出「没听懂，请换个说法」轻提示；否定句与 cabin 保持静默
+        app.state.llm = _FakeLLM([], '{"intents":[]}')
+        r_ptt_empty = client.post("/api/voice/text", headers=headers, json={"text": "你跑一下", "channel": "ptt"}).json()
+        r_ptt_neg = client.post("/api/voice/text", headers=headers, json={"text": "不要前进", "channel": "ptt"}).json()
+        r_cabin_empty = client.post("/api/voice/text", headers=headers, json={"text": "你跑一下", "channel": "cabin"}).json()
+        check(
+            "5.PTT非否定空意图轻提示+否定句与cabin静默",
+            r_ptt_empty.get("succeed") is False
+            and r_ptt_empty.get("errorCode") == "ununderstood"
+            and "没听懂" in (r_ptt_empty.get("utterance") or "")
+            and r_ptt_neg.get("succeed") is True
+            and r_ptt_neg.get("utterance") == ""
+            and r_cabin_empty.get("succeed") is True
+            and r_cabin_empty.get("utterance") == "",
+            f"ptt={r_ptt_empty.get('utterance')!r} neg={r_ptt_neg.get('utterance')!r} cabin={r_cabin_empty.get('utterance')!r}",
         )
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
