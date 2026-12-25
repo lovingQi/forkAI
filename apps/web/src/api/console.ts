@@ -366,6 +366,36 @@ export async function getParamFileTree() {
   return data as ParamFileTreeResponse
 }
 
+export type ParamFileSearchHit = {
+  path: string
+  fileName: string
+  fileLabel: string
+  scope: 'ros' | 'business'
+  keyPath: string
+  leafKey: string
+  valuePreview: string
+  line: number
+  matchIn: 'key' | 'value' | 'text'
+  whitelist: boolean
+  highRisk: boolean
+  activeRef: boolean
+  legacy: boolean
+}
+
+export type ParamFileSearchResponse = {
+  succeed: boolean
+  available: boolean
+  query: string
+  items: ParamFileSearchHit[]
+  total: number
+  truncated: boolean
+}
+
+export async function searchParamFiles(q: string, limit = 80) {
+  const { data } = await http.get('/console/params/files/search', { params: { q, limit } })
+  return data as ParamFileSearchResponse
+}
+
 export async function getParamFileContent(path: string) {
   const { data } = await http.get('/console/params/files/content', { params: { path } })
   return data as { succeed: boolean; file: ParamFileDetail }

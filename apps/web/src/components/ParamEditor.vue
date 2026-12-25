@@ -4,7 +4,8 @@
       v-for="(meta, key) in visibleItems"
       :key="key"
       class="row"
-      :class="{ changed: isChanged(String(key), meta) }"
+      :class="{ changed: isChanged(String(key), meta), located: isLocated(String(key)) }"
+      :data-param-key="`${section}:${String(key)}`"
       @focusin="emit('focus', String(key))"
       @click="emit('focus', String(key))"
     >
@@ -83,7 +84,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, watch, ref } from 'vue'
+import { computed, nextTick, reactive, watch, ref } from 'vue'
 import type { ParamItem } from '@/api/console'
 
 const props = defineProps<{
@@ -92,6 +93,7 @@ const props = defineProps<{
   editing: boolean
   filter?: string
   onlyChanged?: boolean
+  highlightKey?: string
 }>()
 const emit = defineEmits<{
   submit: [changes: Record<string, any>]
@@ -138,6 +140,19 @@ function same(a: any, b: any) {
 function isChanged(key: string, meta: ParamItem) {
   return !!meta.editable && !same(draft[key], meta.default)
 }
+function isLocated(key: string) {
+  return !!props.highlightKey && key === props.highlightKey
+}
+watch(
+  () => [props.section, props.highlightKey] as const,
+  async ([, key]) => {
+    if (!key) return
+    await nextTick()
+    const el = document.querySelector(`[data-param-key="${CSS.escape(`${props.section}:${key}`)}"]`)
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  },
+  { immediate: true }
+)
 function resetOne(key: string, meta: ParamItem) {
   draft[key] = meta.default
 }
@@ -215,6 +230,11 @@ function confirm() {
 .row.changed {
   border-color: rgba(182, 255, 59, 0.4);
   background: rgba(182, 255, 59, 0.05);
+}
+.row.located {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.14);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
 }
 .label {
   display: flex;

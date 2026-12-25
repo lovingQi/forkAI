@@ -722,6 +722,257 @@ class ParamsService:
             "counts": counts,
         }
 
+    @staticmethod
+    def _format_value_preview(val: Any) -> str:
+        if isinstance(val, str):
+            text = val
+        else:
+            try:
+                text = json.dumps(val, ensure_ascii=False)
+            except (TypeError, ValueError):
+                text = str(val)
+        return text if len(text) <= 120 else text[:117] + "..."
+
+    @staticmethod
+    def _find_key_line(lines: list[str], key_path: str, leaf_key: str, q_lower: str) -> int:
+        segs = [re.sub(r"\[\d+\]$", "", s) for s in key_path.split(".") if s]
+        start_idx = 0
+        for parent in segs[:-1]:
+            needle = f'"{parent}"'
+            for i in range(start_idx, len(lines)):
+                if needle in lines[i]:
+                    start_idx = i
+                    break
+        if leaf_key:
+            leaf_needle = f'"{leaf_key}"'
+            for i in range(start_idx, len(lines)):
+                if leaf_needle in lines[i]:
+                    return i + 1
+            for i, line in enumerate(lines):
+                if leaf_needle in line:
+                    return i + 1
+        if q_lower:
+            for i, line in enumerate(lines):
+                if q_lower in line.lower():
+                    return i + 1
+        return 1
+
+    def search_files(self, query: str, limit: int = 80) -> dict:
+        """跨磁盘配置文件按参数 key/路径/文本只读检索（复用目录树安全边界）。"""
+        q = str(query or "").strip()
+        try:
+            max_items = max(1, min(int(limit or 80), 200))
+        except (TypeError, ValueError):
+            max_items = 80
+        if not self._root_available():
+            return {
+                "available": False,
+                "query": q,
+                "items": [],
+                "total": 0,
+                "truncated": False,
+            }
+        if not q:
+            return {
+                "available": True,
+                "query": "",
+                "items": [],
+                "total": 0,
+                "truncated": False,
+            }
+
+        q_lower = q.lower()
+        tokens = [t for t in re.split(r"[.\[\]\s/]+", q_lower) if t]
+        active_refs = self._collect_active_refs()
+        root_real = self._params_root.resolve(strict=True)
+        scored_hits: list[tuple[tuple, dict[str, Any]]] = []
+
+        for dirpath, dirnames, filenames in os.walk(root_real):
+            rel_dir = Path(dirpath).relative_to(root_real).as_posix()
+            dirnames[:] = sorted(
+                d
+                for d in dirnames
+                if not d.startswith(".") and not (rel_dir == "." and d in BLOCKED_TOP_DIRS)
+            )
+            for fname in sorted(filenames):
+                if _is_backup_filename(fname):
+                    continue
+                fpath = Path(dirpath) / fname
+                try:
+                    st = fpath.stat()
+                except OSError:
+                    continue
+                if st.st_size > MAX_FILE_BYTES:
+                    continue
+                rel = fname if rel_dir == "." else f"{rel_dir}/{fname}"
+                norm, _, err = self._safe_resolve(rel)
+                if err or not norm:
+                    continue
+                try:
+                    raw_text = fpath.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
+
+                raw_lower = raw_text.lower()
+                if q_lower not in raw_lower and not (tokens and all(tok in raw_lower for tok in tokens)):
+                    continue
+
+                wmeta = WHITELIST_FILES.get(norm)
+                is_ros = norm.startswith("jarvis/")
+                is_active = norm in active_refs
+                is_legacy = (
+                    is_ros
+                    and len(norm.split("/")) >= 2
+                    and norm.split("/")[1] in LEGACY_JARVIS_SUBDIRS
+                    and not is_active
+                )
+                file_label = (wmeta or {}).get("label") or fname
+                whitelist = wmeta is not None
+                high_risk = bool((wmeta or {}).get("highRisk")) or (wmeta is None)
+                lines = raw_text.splitlines()
+                file_hits = 0
+
+                is_json = fpath.suffix.lower() == ".json"
+                parsed = None
+                if is_json:
+                    try:
+                        parsed = json.loads(raw_text)
+                    except json.JSONDecodeError:
+                        parsed = None
+
+                if parsed is not None:
+                    leaves: list[tuple[str, str, Any]] = []
+
+                    def walk_json(obj: Any, prefix: str, leaf: str) -> None:
+                        if len(leaves) >= 4000:
+                            return
+                        if isinstance(obj, dict):
+                            if not obj:
+                                if prefix:
+                                    leaves.append((prefix, leaf, {}))
+                                return
+                            for k, v in obj.items():
+                                k_str = str(k)
+                                nxt = f"{prefix}.{k_str}" if prefix else k_str
+                                walk_json(v, nxt, k_str)
+                        elif isinstance(obj, list):
+                            if any(isinstance(el, (dict, list)) for el in obj):
+                                for idx, el in enumerate(obj):
+                                    nxt = f"{prefix}[{idx}]" if prefix else f"[{idx}]"
+                                    walk_json(el, nxt, leaf)
+                            else:
+                                leaves.append((prefix or "(root)", leaf, obj))
+                        else:
+                            leaves.append((prefix or "(root)", leaf, obj))
+
+                    walk_json(parsed, "", "")
+
+                    for key_path, leaf_key, val in leaves:
+                        kp_lower = key_path.lower()
+                        lf_lower = leaf_key.lower()
+                        val_preview = self._format_value_preview(val)
+                        rank = None
+                        match_in = "key"
+
+                        if lf_lower == q_lower:
+                            rank = 0
+                        elif kp_lower == q_lower:
+                            rank = 1
+                        elif lf_lower.startswith(q_lower):
+                            rank = 2
+                        elif q_lower in kp_lower:
+                            rank = 3
+                        elif len(tokens) > 1 and all(tok in kp_lower for tok in tokens):
+                            rank = 4
+                        elif q_lower in val_preview.lower():
+                            rank = 5
+                            match_in = "value"
+
+                        if rank is None:
+                            continue
+
+                        line_no = self._find_key_line(lines, key_path, leaf_key, q_lower)
+                        sort_key = (
+                            rank,
+                            0 if is_active else 1,
+                            0 if whitelist else 1,
+                            1 if is_legacy else 0,
+                            norm,
+                            key_path,
+                        )
+                        scored_hits.append(
+                            (
+                                sort_key,
+                                {
+                                    "path": norm,
+                                    "fileName": fname,
+                                    "fileLabel": file_label,
+                                    "scope": "ros" if is_ros else "business",
+                                    "keyPath": key_path,
+                                    "leafKey": leaf_key,
+                                    "valuePreview": val_preview,
+                                    "line": line_no,
+                                    "matchIn": match_in,
+                                    "whitelist": whitelist,
+                                    "highRisk": high_risk,
+                                    "activeRef": is_active,
+                                    "legacy": is_legacy,
+                                },
+                            )
+                        )
+                        file_hits += 1
+                        if file_hits >= 25:
+                            break
+                else:
+                    for idx, line in enumerate(lines, start=1):
+                        ll = line.lower()
+                        if q_lower in ll or (len(tokens) > 1 and all(tok in ll for tok in tokens)):
+                            snippet = line.strip()
+                            if len(snippet) > 120:
+                                snippet = snippet[:117] + "..."
+                            sort_key = (
+                                6,
+                                0 if is_active else 1,
+                                0 if whitelist else 1,
+                                1 if is_legacy else 0,
+                                norm,
+                                str(idx),
+                            )
+                            scored_hits.append(
+                                (
+                                    sort_key,
+                                    {
+                                        "path": norm,
+                                        "fileName": fname,
+                                        "fileLabel": file_label,
+                                        "scope": "ros" if is_ros else "business",
+                                        "keyPath": "",
+                                        "leafKey": "",
+                                        "valuePreview": snippet,
+                                        "line": idx,
+                                        "matchIn": "text",
+                                        "whitelist": whitelist,
+                                        "highRisk": high_risk,
+                                        "activeRef": is_active,
+                                        "legacy": is_legacy,
+                                    },
+                                )
+                            )
+                            file_hits += 1
+                            if file_hits >= 10:
+                                break
+
+        scored_hits.sort(key=lambda pair: pair[0])
+        total = len(scored_hits)
+        items = [item for _, item in scored_hits[:max_items]]
+        return {
+            "available": True,
+            "query": q,
+            "items": items,
+            "total": total,
+            "truncated": total > max_items,
+        }
+
     def read_file(self, rel_path: str) -> dict:
         norm, target, err = self._safe_resolve(rel_path)
         if err or not norm or not target:

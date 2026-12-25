@@ -172,6 +172,31 @@ async def run():
         assert svc.read_file("map/map.json")["error"] == "blocked_path"
         assert svc.read_file("612/libfake.so")["error"] == "blocked_path"
 
+        # 3B. 跨磁盘配置文件参数名/点路径/值检索与屏蔽目录隔离
+        sr_key = svc.search_files("fine_resolution_m")
+        assert sr_key["available"] is True and sr_key["total"] >= 1
+        assert sr_key["items"][0]["path"] == "jarvis/locator/locator3d.json"
+        assert sr_key["items"][0]["keyPath"] == "ndt.fine_resolution_m"
+        assert sr_key["items"][0]["matchIn"] == "key"
+        assert sr_key["items"][0]["line"] >= 1
+
+        sr_dotted = svc.search_files("get_pallet.extra_dis")
+        assert any(
+            h["path"] == "service/flttask.json" and h["keyPath"] == "get_pallet.extra_dis"
+            for h in sr_dotted["items"]
+        )
+
+        sr_val = svc.search_files("livox-mid360s")
+        assert any(
+            h["path"] == "jarvis/locator/locator3d.json" and h["matchIn"] == "value"
+            for h in sr_val["items"]
+        )
+
+        # 屏蔽目录 map/ 与备份文件不应出现在检索结果中
+        sr_blocked = svc.search_files("demo")
+        assert all(not h["path"].startswith("map/") for h in sr_blocked["items"])
+        assert svc.search_files("")["items"] == []
+
         # 4. patch_file 正常修改 + 校验 + SHA256 冲突 + 备份恢复
         detail = svc.read_file("service/flttask.json")
         assert detail["ok"] is True

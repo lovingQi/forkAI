@@ -9,14 +9,118 @@
         </span>
       </div>
       <div class="top-actions">
-        <el-input
-          v-if="activeTab !== 'advanced'"
-          v-model="searchText"
-          size="small"
-          clearable
-          placeholder="搜索中文名 / 参数 key..."
-          class="search-input"
-        />
+        <div ref="searchBoxRef" class="global-search-box" data-testid="global-param-search">
+          <el-input
+            v-model="searchText"
+            size="small"
+            clearable
+            placeholder="全局搜索中文名 / 参数 key / 文件..."
+            class="search-input"
+            @focus="onSearchFocus"
+            @keydown.esc="searchOpen = false"
+          />
+
+          <div
+            v-if="searchOpen && normalizedSearch"
+            class="search-dropdown"
+            data-testid="global-search-dropdown"
+          >
+            <div class="sd-header">
+              <span>全局参数检索：<code>{{ searchText.trim() }}</code></span>
+              <span class="sd-summary">
+                卡片 {{ globalQuickHits.length }} · 运行段 {{ globalRuntimeHits.length }} · 配置文件
+                {{ globalFileLoading ? '检索中...' : `${globalFileTotal}${globalFileTruncated ? '+' : ''}` }}
+              </span>
+            </div>
+
+            <div class="sd-body">
+              <!-- 1. 快捷卡片参数命中 -->
+              <div v-if="globalQuickHits.length" class="sd-group">
+                <div class="sd-group-title">快捷卡片参数（{{ globalQuickHits.length }}）</div>
+                <button
+                  v-for="hit in globalQuickHits.slice(0, 15)"
+                  :key="`${hit.cardId}:${hit.field.id}`"
+                  type="button"
+                  class="sd-item"
+                  @click="selectQuickHit(hit)"
+                >
+                  <div class="sd-item-top">
+                    <span class="sd-name">{{ hit.field.name_zh || hit.field.key }}</span>
+                    <code class="sd-key">{{ hit.field.key }}</code>
+                    <span class="sd-val">{{ formatMetric(hit.field.default, hit.field.unit) }}</span>
+                  </div>
+                  <div class="sd-item-sub">
+                    <span class="sd-badge card">{{ hit.cardTitle }}</span>
+                    <span>{{ hit.groupTitle }}</span>
+                    <span v-if="hit.field.desc_zh" class="sd-desc">{{ hit.field.desc_zh }}</span>
+                  </div>
+                </button>
+              </div>
+
+              <!-- 2. 全部 48 个运行段参数命中 -->
+              <div v-if="globalRuntimeHits.length" class="sd-group">
+                <div class="sd-group-title">运行段参数（{{ globalRuntimeHits.length }}）</div>
+                <button
+                  v-for="hit in globalRuntimeHits.slice(0, 20)"
+                  :key="`${hit.section}:${hit.key}`"
+                  type="button"
+                  class="sd-item"
+                  @click="selectRuntimeHit(hit)"
+                >
+                  <div class="sd-item-top">
+                    <span class="sd-name">{{ hit.nameZh || hit.key }}</span>
+                    <code class="sd-key">{{ hit.section }}.{{ hit.key }}</code>
+                    <span class="sd-val">{{ formatMetric(hit.value, hit.unit) }}</span>
+                  </div>
+                  <div class="sd-item-sub">
+                    <span class="sd-badge rt">{{ hit.sectionTitle }}</span>
+                    <span class="sd-badge" :class="hit.editable ? 'edit' : 'ro'">
+                      {{ hit.editable ? '可编辑' : '只读' }}
+                    </span>
+                    <span v-if="hit.desc" class="sd-desc">{{ hit.desc }}</span>
+                  </div>
+                </button>
+              </div>
+
+              <!-- 3. 磁盘配置文件参数命中 -->
+              <div v-if="globalFileLoading || globalFileHits.length" class="sd-group">
+                <div class="sd-group-title">
+                  磁盘配置文件参数（{{ globalFileLoading ? '检索中...' : `${globalFileTotal}${globalFileTruncated ? '+' : ''}` }}）
+                </div>
+                <div v-if="globalFileLoading" class="sd-empty">正在扫描车端配置文件...</div>
+                <button
+                  v-for="(hit, idx) in globalFileHits.slice(0, 30)"
+                  :key="`${hit.path}:${hit.keyPath}:${hit.line}:${idx}`"
+                  type="button"
+                  class="sd-item"
+                  @click="selectFileHit(hit)"
+                >
+                  <div class="sd-item-top">
+                    <code class="sd-key file-key">{{ hit.keyPath || `第 ${hit.line} 行` }}</code>
+                    <span class="sd-val">{{ hit.valuePreview }}</span>
+                  </div>
+                  <div class="sd-item-sub">
+                    <span class="sd-badge" :class="hit.scope === 'ros' ? 'ros' : 'biz'">
+                      {{ hit.scope === 'ros' ? 'ROS' : '业务' }}
+                    </span>
+                    <span class="sd-badge" :class="hit.whitelist ? 'edit' : 'ro'">
+                      {{ hit.whitelist ? '白名单' : '只读' }}
+                    </span>
+                    <span v-if="hit.legacy" class="sd-badge legacy">旧布局</span>
+                    <code class="sd-path">{{ hit.path }}:{{ hit.line }}</code>
+                  </div>
+                </button>
+              </div>
+
+              <div
+                v-if="!globalFileLoading && !globalQuickHits.length && !globalRuntimeHits.length && !globalFileHits.length"
+                class="sd-empty"
+              >
+                未在快捷卡片、运行段或磁盘配置文件中找到与「{{ searchText.trim() }}」匹配的参数
+              </div>
+            </div>
+          </div>
+        </div>
         <el-button
           :type="editing ? 'primary' : 'default'"
           :disabled="!session.iAmHolder"
@@ -72,13 +176,21 @@
             :key="card.id"
             type="button"
             class="quick-card"
-            :class="{ active: selectedCardId === card.id }"
+            :class="{
+              active: selectedCardId === card.id,
+              dimmed: !!normalizedSearch && cardMatchCounts[card.id] === 0
+            }"
             :data-card-id="card.id"
             @click="selectCard(card)"
           >
             <div class="card-top">
               <span class="card-title">{{ card.title }}</span>
-              <code class="card-id">{{ card.id }}</code>
+              <span class="card-top-right">
+                <span v-if="normalizedSearch && cardMatchCounts[card.id] > 0" class="card-match-pill">
+                  命中 {{ cardMatchCounts[card.id] }} 项
+                </span>
+                <code class="card-id">{{ card.id }}</code>
+              </span>
             </div>
             <p class="card-sub">{{ card.subtitle }}</p>
             <div class="card-metrics">
@@ -98,11 +210,21 @@
             :saving="savingQuick"
             :filter="searchText"
             :only-changed="onlyChanged"
+            :highlight-key="locatedQuickFieldId"
             @draft="onQuickDraft"
             @submit="saveQuick"
             @focus="(f) => (focus = f)"
             @open-file="jumpToFile"
           />
+          <div
+            v-if="normalizedSearch && cardMatchCounts[activeCard.id] === 0"
+            class="cross-hint"
+          >
+            当前卡片无匹配参数；
+            <button type="button" class="link-btn" @click="searchOpen = true">
+              查看全部运行段与磁盘配置文件中的搜索结果 ↗
+            </button>
+          </div>
         </div>
       </div>
 
@@ -121,7 +243,7 @@
       <div class="left-col">
         <el-collapse v-model="openGroups" class="list">
           <el-collapse-item
-            v-for="card in quickCards"
+            v-for="card in visibleGroupCards"
             :key="card.id"
             :name="card.id"
             :title="`${card.title} (${card.id}) — ${card.subtitle}`"
@@ -141,7 +263,7 @@
           </el-collapse-item>
 
           <el-collapse-item
-            v-for="name in extraEditableSections"
+            v-for="name in visibleExtraEditableSections"
             :key="name"
             :name="`rt:${name}`"
             :title="`${sectionMeta[name]?.title || name} (${name})`"
@@ -159,6 +281,15 @@
             />
           </el-collapse-item>
         </el-collapse>
+        <div
+          v-if="normalizedSearch && !visibleGroupCards.length && !visibleExtraEditableSections.length"
+          class="cross-hint"
+        >
+          常用运维分组中无匹配参数；
+          <button type="button" class="link-btn" @click="searchOpen = true">
+            查看 48 个运行段与磁盘配置文件中的搜索结果 ↗
+          </button>
+        </div>
       </div>
 
       <VehicleParamView
@@ -239,7 +370,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import ParamEditor from '@/components/ParamEditor.vue'
@@ -257,11 +388,14 @@ import {
   resetSetup,
   restartUrobotService,
   restoreParamBackup,
+  searchParamFiles,
   type ParamBackupItem,
+  type ParamFileSearchHit,
   type ParamSection,
   type ParamSectionMeta,
   type PendingRestartState,
   type QuickCard,
+  type QuickField,
   type RosLaserPreview
 } from '@/api/console'
 import { useConsoleStore } from '@/stores/console'
@@ -289,6 +423,16 @@ const pendingRestart = ref<PendingRestartState>({ pending: false, targets: [], u
 
 const editing = ref(false)
 const searchText = ref('')
+const searchOpen = ref(false)
+const searchBoxRef = ref<HTMLElement | null>(null)
+const locatedQuickFieldId = ref('')
+const globalFileHits = ref<ParamFileSearchHit[]>([])
+const globalFileTotal = ref(0)
+const globalFileTruncated = ref(false)
+const globalFileLoading = ref(false)
+let globalSearchTimer: number | null = null
+let globalSearchSeq = 0
+
 const onlyChanged = ref(false)
 const selectedCardId = ref('avoid')
 const openGroups = ref<string[]>(['avoid'])
@@ -321,6 +465,240 @@ const extraEditableSections = computed(() => {
   return Object.keys(sections.value).filter((name) => sections.value[name].editable && !covered.has(name))
 })
 
+const normalizedSearch = computed(() => searchText.value.trim().toLowerCase())
+
+type GlobalQuickHit = {
+  cardId: string
+  cardTitle: string
+  groupTitle: string
+  field: QuickField
+  rank: number
+}
+
+type GlobalRuntimeHit = {
+  section: string
+  sectionTitle: string
+  key: string
+  nameZh: string
+  desc: string
+  unit: string
+  value: any
+  editable: boolean
+  rank: number
+}
+
+function scoreTextMatch(key: string, nameZh: string, extra: string, kw: string): number | null {
+  const k = key.toLowerCase()
+  const n = nameZh.toLowerCase()
+  const leaf = k.split('.').pop() || k
+  if (leaf === kw || k === kw || n === kw) return 0
+  if (leaf.startsWith(kw) || k.startsWith(kw) || n.startsWith(kw)) return 1
+  if (k.includes(kw) || n.includes(kw)) return 2
+  if (extra.toLowerCase().includes(kw)) return 3
+  return null
+}
+
+const globalQuickHits = computed<GlobalQuickHit[]>(() => {
+  const kw = normalizedSearch.value
+  if (!kw) return []
+  const out: GlobalQuickHit[] = []
+  for (const card of quickCards.value) {
+    for (const grp of card.groups || []) {
+      for (const field of grp.fields || []) {
+        const extra = `${field.desc_zh || ''} ${field.path || ''} ${grp.title} ${grp.file || ''} ${grp.section || ''} ${card.title} ${card.id}`
+        const rank = scoreTextMatch(field.key, field.name_zh || '', extra, kw)
+        if (rank !== null) {
+          out.push({
+            cardId: card.id,
+            cardTitle: card.title,
+            groupTitle: grp.title,
+            field,
+            rank
+          })
+        }
+      }
+    }
+  }
+  out.sort((a, b) => a.rank - b.rank || a.field.key.localeCompare(b.field.key))
+  return out
+})
+
+const globalRuntimeHits = computed<GlobalRuntimeHit[]>(() => {
+  const kw = normalizedSearch.value
+  if (!kw) return []
+  const out: GlobalRuntimeHit[] = []
+  for (const [sec, secObj] of Object.entries(sections.value || {})) {
+    const secTitle = sectionMeta.value?.[sec]?.title || sec
+    for (const [key, meta] of Object.entries(secObj?.items || {})) {
+      const fullKey = `${sec}.${key}`
+      const extra = `${meta?.desc_zh || ''} ${meta?.desc || ''} ${sec} ${secTitle}`
+      const rank = scoreTextMatch(fullKey, meta?.name_zh || '', extra, kw)
+      const directKeyRank = scoreTextMatch(key, meta?.name_zh || '', '', kw)
+      const best = directKeyRank !== null ? directKeyRank : rank
+      if (best !== null) {
+        out.push({
+          section: sec,
+          sectionTitle: secTitle,
+          key,
+          nameZh: meta?.name_zh || '',
+          desc: meta?.desc_zh || meta?.desc || '',
+          unit: meta?.unit || '',
+          value: meta?.default,
+          editable: !!meta?.editable,
+          rank: best
+        })
+      }
+    }
+  }
+  out.sort((a, b) => a.rank - b.rank || (b.editable ? 1 : 0) - (a.editable ? 1 : 0) || a.key.localeCompare(b.key))
+  return out
+})
+
+const cardMatchCounts = computed<Record<string, number>>(() => {
+  const kw = normalizedSearch.value
+  const counts: Record<string, number> = {}
+  for (const card of quickCards.value) {
+    if (!kw) {
+      counts[card.id] = 0
+      continue
+    }
+    let n = 0
+    for (const grp of card.groups || []) {
+      for (const f of grp.fields || []) {
+        const hay = `${f.name_zh} ${f.key} ${f.desc_zh || ''} ${grp.title} ${grp.file || ''} ${grp.section || ''}`.toLowerCase()
+        if (hay.includes(kw)) n += 1
+      }
+    }
+    counts[card.id] = n
+  }
+  return counts
+})
+
+const visibleGroupCards = computed(() => {
+  const kw = normalizedSearch.value
+  if (!kw) return quickCards.value
+  return quickCards.value.filter((c) => (cardMatchCounts.value[c.id] || 0) > 0)
+})
+
+const visibleExtraEditableSections = computed(() => {
+  const kw = normalizedSearch.value
+  if (!kw) return extraEditableSections.value
+  return extraEditableSections.value.filter((sec) => {
+    const items = sections.value?.[sec]?.items || {}
+    return Object.entries(items).some(([k, meta]) => {
+      const hay = `${k} ${meta?.name_zh || ''} ${meta?.desc_zh || ''} ${meta?.desc || ''}`.toLowerCase()
+      return hay.includes(kw)
+    })
+  })
+})
+
+function onSearchFocus() {
+  if (normalizedSearch.value) searchOpen.value = true
+}
+
+function onDocMouseDown(e: MouseEvent) {
+  const box = searchBoxRef.value
+  if (box && e.target instanceof Node && !box.contains(e.target)) {
+    searchOpen.value = false
+  }
+}
+
+watch(normalizedSearch, (kw) => {
+  if (globalSearchTimer !== null) {
+    window.clearTimeout(globalSearchTimer)
+    globalSearchTimer = null
+  }
+  if (!kw) {
+    globalSearchSeq += 1
+    searchOpen.value = false
+    globalFileLoading.value = false
+    globalFileHits.value = []
+    globalFileTotal.value = 0
+    globalFileTruncated.value = false
+    return
+  }
+
+  searchOpen.value = true
+
+  // 快捷卡片页：若当前卡片 0 命中但其他卡片有命中，自动切到第一张命中卡片
+  if (activeTab.value === 'quick' && (cardMatchCounts.value[selectedCardId.value] || 0) === 0) {
+    const firstCard = quickCards.value.find((c) => (cardMatchCounts.value[c.id] || 0) > 0)
+    if (firstCard) {
+      selectedCardId.value = firstCard.id
+      focus.value = firstCard.previewFocus || null
+    }
+  }
+  // 运维分组页：自动展开全部命中分组
+  if (activeTab.value === 'groups') {
+    const nextOpen: string[] = [
+      ...visibleGroupCards.value.map((c) => c.id),
+      ...visibleExtraEditableSections.value.map((s) => `rt:${s}`)
+    ]
+    if (nextOpen.length) openGroups.value = nextOpen
+  }
+
+  if (!paramsRootAvailable.value) {
+    globalFileLoading.value = false
+    globalFileHits.value = []
+    globalFileTotal.value = 0
+    globalFileTruncated.value = false
+    return
+  }
+
+  const seq = ++globalSearchSeq
+  globalFileLoading.value = true
+  globalSearchTimer = window.setTimeout(async () => {
+    try {
+      const res = await searchParamFiles(searchText.value.trim(), 50)
+      if (seq !== globalSearchSeq) return
+      globalFileHits.value = res.items || []
+      globalFileTotal.value = res.total || 0
+      globalFileTruncated.value = !!res.truncated
+    } catch {
+      if (seq !== globalSearchSeq) return
+      globalFileHits.value = []
+      globalFileTotal.value = 0
+      globalFileTruncated.value = false
+    } finally {
+      if (seq === globalSearchSeq) globalFileLoading.value = false
+    }
+  }, 220)
+})
+
+async function selectQuickHit(hit: GlobalQuickHit) {
+  searchOpen.value = false
+  activeTab.value = 'quick'
+  selectedCardId.value = hit.cardId
+  searchText.value = ''
+  if (hit.field.source === 'runtime' && hit.field.section) {
+    focus.value = { section: hit.field.section, key: hit.field.key }
+  } else if (hit.field.file === 'jarvis/sensors/lasers.json' || hit.field.file === 'jarvis/sensors/lidars.json') {
+    focus.value = { section: 'laser', key: hit.field.key }
+  }
+  locatedQuickFieldId.value = ''
+  await nextTick()
+  locatedQuickFieldId.value = hit.field.id
+}
+
+async function selectRuntimeHit(hit: GlobalRuntimeHit) {
+  searchOpen.value = false
+  activeTab.value = 'advanced'
+  await nextTick()
+  explorerRef.value?.openRuntimeSection(hit.section, hit.key)
+}
+
+async function selectFileHit(hit: ParamFileSearchHit) {
+  searchOpen.value = false
+  jumpFilePath.value = ''
+  activeTab.value = 'advanced'
+  await nextTick()
+  void explorerRef.value?.openFile(hit.path, {
+    keyPath: hit.keyPath || undefined,
+    line: hit.line || undefined,
+    query: hit.leafKey || searchText.value.trim() || undefined
+  })
+}
+
 function toggleEdit() {
   editing.value = !editing.value
   if (!editing.value) {
@@ -331,6 +709,7 @@ function toggleEdit() {
 
 function selectCard(card: QuickCard) {
   selectedCardId.value = card.id
+  locatedQuickFieldId.value = ''
   focus.value = card.previewFocus || null
 }
 
@@ -362,10 +741,11 @@ function onQuickDraft(payload: { runtime: Record<string, Record<string, any>>; f
   fileDrafts.value = payload.files
 }
 
-function jumpToFile(path: string) {
+async function jumpToFile(path: string) {
   jumpFilePath.value = path
   activeTab.value = 'advanced'
-  explorerRef.value?.openFile(path)
+  await nextTick()
+  void explorerRef.value?.openFile(path)
 }
 
 async function load() {
@@ -541,10 +921,16 @@ watch(logOpen, (v) => {
 })
 
 onMounted(() => {
+  document.addEventListener('mousedown', onDocMouseDown)
   load().catch((e) => ElMessage.error(consoleErrorMessage(e)))
 })
 
 onBeforeUnmount(() => {
+  document.removeEventListener('mousedown', onDocMouseDown)
+  if (globalSearchTimer !== null) {
+    window.clearTimeout(globalSearchTimer)
+    globalSearchTimer = null
+  }
   clearPoll()
 })
 </script>
@@ -599,8 +985,200 @@ onBeforeUnmount(() => {
   align-items: center;
   flex-wrap: wrap;
 }
+.global-search-box {
+  position: relative;
+}
 .search-input {
-  width: 210px;
+  width: 260px;
+}
+.search-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: min(560px, 88vw);
+  max-height: 520px;
+  display: flex;
+  flex-direction: column;
+  background: #0b110d;
+  border: 1px solid rgba(182, 255, 59, 0.36);
+  border-radius: 8px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+  z-index: 40;
+  overflow: hidden;
+}
+.sd-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: rgba(182, 255, 59, 0.08);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+  color: #e2e8f0;
+}
+.sd-summary {
+  font-size: 11px;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+.sd-body {
+  overflow: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sd-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sd-group-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #7dd3fc;
+  padding: 2px 6px;
+}
+.sd-item {
+  width: 100%;
+  text-align: left;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 6px;
+  padding: 7px 9px;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sd-item:hover {
+  background: rgba(182, 255, 59, 0.1);
+  border-color: rgba(182, 255, 59, 0.35);
+}
+.sd-item-top {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.sd-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f8fafc;
+  white-space: nowrap;
+}
+.sd-key {
+  font-size: 11px;
+  color: #93c5fd;
+  background: rgba(255, 255, 255, 0.06);
+  padding: 1px 5px;
+  border-radius: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sd-key.file-key {
+  max-width: 68%;
+}
+.sd-val {
+  margin-left: auto;
+  font-size: 12px;
+  color: #b6ff3b;
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sd-item-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #94a3b8;
+  min-width: 0;
+}
+.sd-desc,
+.sd-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sd-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+.sd-badge.card {
+  background: rgba(182, 255, 59, 0.16);
+  color: #b6ff3b;
+}
+.sd-badge.rt {
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+}
+.sd-badge.ros {
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+}
+.sd-badge.biz {
+  background: rgba(168, 85, 247, 0.18);
+  color: #c084fc;
+}
+.sd-badge.edit {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+}
+.sd-badge.ro {
+  background: rgba(148, 163, 184, 0.16);
+  color: #94a3b8;
+}
+.sd-badge.legacy {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+}
+.sd-empty {
+  padding: 14px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: #8b9a90;
+}
+.card-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.card-match-pill {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  background: rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+  font-weight: 600;
+}
+.quick-card.dimmed {
+  opacity: 0.45;
+}
+.cross-hint {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.24);
+  font-size: 12px;
+  color: #cbd5e1;
+}
+.link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: #38bdf8;
+  cursor: pointer;
+  font-size: 12px;
+  text-decoration: underline;
 }
 .restart-banner {
   display: flex;

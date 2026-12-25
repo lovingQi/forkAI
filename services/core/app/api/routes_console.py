@@ -169,6 +169,16 @@ async def console_param_files_tree(request: Request, _client_id: str = Depends(a
     return {"succeed": True, **request.app.state.params_svc.list_file_tree()}
 
 
+@router.get("/api/console/params/files/search")
+async def console_param_files_search(
+    request: Request,
+    q: str = "",
+    limit: int = 80,
+    _client_id: str = Depends(auth),
+):
+    return {"succeed": True, **request.app.state.params_svc.search_files(q, limit=limit)}
+
+
 @router.get("/api/console/params/files/content")
 async def console_param_file_content(request: Request, path: str = "", _client_id: str = Depends(auth)):
     return _service_result(request.app.state.params_svc.read_file(path))

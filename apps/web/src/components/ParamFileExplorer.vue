@@ -2,24 +2,34 @@
   <div class="explorer">
     <aside class="tree-pane">
       <div class="tree-head">
-        <el-input v-model="keyword" size="small" clearable placeholder="搜索文件名、路径或运行段..." />
+        <el-input
+          v-model="keyword"
+          size="small"
+          clearable
+          placeholder="搜索参数名、key、文件名或运行段..."
+          data-testid="explorer-search-input"
+        />
         <el-segmented v-model="treeMode" size="small" :options="treeOptions" />
       </div>
 
       <div v-if="treeMode === 'runtime'" class="runtime-list">
         <div
-          v-for="sec in filteredRuntimeSections"
-          :key="sec"
+          v-for="item in filteredRuntimeSections"
+          :key="item.sec"
           class="tree-item"
-          :class="{ active: selectedRuntime === sec }"
-          @click="selectRuntime(sec)"
+          :class="{ active: selectedRuntime === item.sec }"
+          @click="selectRuntime(item.sec)"
         >
-          <span class="item-name">{{ sectionMeta?.[sec]?.title || sec }}</span>
+          <div class="item-top">
+            <span class="item-name">{{ sectionMeta?.[item.sec]?.title || item.sec }}</span>
+            <span v-if="item.matchedCount > 0" class="badge match">命中 {{ item.matchedCount }} 项</span>
+          </div>
           <span class="item-sub">
-            <code>{{ sec }}</code>
-            <span>{{ Object.keys(sections[sec]?.items || {}).length }} 项</span>
+            <code>{{ item.sec }}</code>
+            <span>{{ Object.keys(sections[item.sec]?.items || {}).length }} 项</span>
           </span>
         </div>
+        <div v-if="!filteredRuntimeSections.length" class="tree-empty">无匹配运行段或参数</div>
       </div>
 
       <div v-else class="file-tree-wrap">
@@ -27,6 +37,49 @@
           车端参数目录不可用（{{ treeRoot }}）。开发机可设置环境变量 <code>FORKAI_JARVIS_PARAMS_DIR</code> 指向本地样本目录。
         </div>
         <template v-else>
+          <!-- 跨文件参数内容检索结果 -->
+          <div v-if="trimmedKeyword" class="param-hits-box" data-testid="explorer-param-hits">
+            <div class="hits-head">
+              <span>文件内参数命中</span>
+              <span v-if="searchingFiles" class="muted">检索中...</span>
+              <span v-else class="hits-count">{{ fileSearchTotal }}{{ fileSearchTruncated ? '+' : '' }} 条</span>
+            </div>
+            <div v-if="!searchingFiles && !fileSearchHits.length" class="hits-empty">无匹配参数内容</div>
+            <div v-else class="hits-list">
+              <div
+                v-for="(hit, idx) in fileSearchHits"
+                :key="`${hit.path}:${hit.keyPath}:${hit.line}:${idx}`"
+                class="hit-item"
+                :class="{
+                  active:
+                    selectedFilePath === hit.path &&
+                    locateTarget?.line === hit.line &&
+                    (locateTarget?.keyPath || '') === (hit.keyPath || '')
+                }"
+                @click="openFileHit(hit)"
+              >
+                <div class="hit-main">
+                  <code class="hit-key" :title="hit.keyPath || hit.valuePreview">
+                    {{ hit.keyPath || `第 ${hit.line} 行` }}
+                  </code>
+                  <span class="hit-val" :title="hit.valuePreview">{{ hit.valuePreview }}</span>
+                </div>
+                <div class="hit-meta">
+                  <span class="hit-path" :title="hit.path">{{ hit.path }}</span>
+                  <span class="badges">
+                    <span class="badge" :class="hit.scope === 'ros' ? 'active-ref' : 'scope-biz'">
+                      {{ hit.scope === 'ros' ? 'ROS' : '业务' }}
+                    </span>
+                    <span v-if="hit.whitelist" class="badge white">白名单</span>
+                    <span v-else class="badge ro">只读</span>
+                    <span v-if="hit.legacy" class="badge legacy">旧布局</span>
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="trimmedKeyword" class="tree-section-label">文件名 / 路径匹配</div>
           <div v-for="node in currentFlatNodes" :key="node.path" class="tree-row" :style="{ paddingLeft: `${node.depth * 14 + 8}px` }">
             <div v-if="node.type === 'dir'" class="dir-label">
               <span>📁 {{ node.name }}</span>
@@ -48,7 +101,7 @@
               </span>
             </div>
           </div>
-          <div v-if="!currentFlatNodes.length" class="tree-empty">无匹配配置文件</div>
+          <div v-if="!currentFlatNodes.length" class="tree-empty">无匹配配置文件名</div>
         </template>
       </div>
     </aside>
@@ -66,22 +119,40 @@
                 · {{ sections[selectedRuntime].editable ? '可编辑段' : '只读段（如需调整请编辑对应磁盘 JSON）' }}
               </p>
             </div>
+            <div class="head-actions">
+              <el-input
+                v-model="runtimeDetailFilter"
+                size="small"
+                clearable
+                placeholder="筛选本段参数..."
+                style="width: 180px"
+              />
+            </div>
+          </div>
+          <div v-if="activeRuntimeFilter" class="locate-bar">
+            <span>
+              当前参数筛选：<code>{{ activeRuntimeFilter }}</code>
+              <template v-if="locatedRuntimeKey">（已定位 <code>{{ locatedRuntimeKey }}</code>）</template>
+            </span>
+            <el-button size="small" link type="primary" @click="clearRuntimeFilter">显示本段全部参数</el-button>
           </div>
           <ParamEditor
             :section="selectedRuntime"
             :items="sections[selectedRuntime].items"
             :editing="editing && canWrite && sections[selectedRuntime].editable"
+            :filter="activeRuntimeFilter"
+            :highlight-key="locatedRuntimeKey"
             @submit="(c) => emit('saveRuntime', selectedRuntime, c)"
           />
         </div>
-        <div v-else class="placeholder">从左侧选择一个 jarvis-g 运行段查看全部原始参数</div>
+        <div v-else class="placeholder">从左侧选择一个 jarvis-g 运行段，或在搜索框输入参数名直接检索</div>
       </template>
 
       <!-- 车端参数文件查看/JSON 编辑视图 -->
       <template v-else>
         <div v-if="loadingFile" class="placeholder">正在读取配置文件...</div>
         <div v-else-if="!fileDetail" class="placeholder">
-          从左侧目录树选择 <code>jarvis/</code> 或 <code>params/</code> 下的配置文件进行查看或 JSON 编辑
+          从左侧目录树选择 <code>jarvis/</code> 或 <code>params/</code> 下的配置文件，或直接搜索参数名定位
         </div>
         <div v-else class="file-detail">
           <div class="detail-head">
@@ -110,6 +181,21 @@
             </div>
           </div>
 
+          <div v-if="locateTarget" class="locate-bar" data-testid="file-locate-bar">
+            <span>
+              已定位参数：
+              <code v-if="locateTarget.keyPath">{{ locateTarget.keyPath }}</code>
+              <code v-else-if="locateTarget.query">{{ locateTarget.query }}</code>
+              <span v-if="locateTarget.line" class="muted">（第 {{ locateTarget.line }} 行）</span>
+            </span>
+            <div class="locate-actions">
+              <el-button v-if="viewKind === 'json'" size="small" link type="primary" @click="scrollToLocatedLine">
+                重新定位行
+              </el-button>
+              <el-button size="small" link @click="locateTarget = null">清除定位</el-button>
+            </div>
+          </div>
+
           <div v-if="!fileDetail.whitelist && fileDetail.advancedWritable" class="unlock-bar">
             <span>该文件不在核心白名单内，默认只读保护。</span>
             <el-switch
@@ -130,14 +216,32 @@
           />
 
           <!-- 结构化键值预览 -->
-          <div v-if="viewKind === 'structured'" class="structured-box">
-            <template v-if="fileDetail.isJson && fileDetail.parsed !== null">
-              <div v-for="entry in flatJsonEntries" :key="entry.path" class="kv-row">
-                <code class="kv-key">{{ entry.path }}</code>
-                <span class="kv-val" :class="entry.type">{{ entry.display }}</span>
-              </div>
-            </template>
-            <pre v-else class="raw-pre">{{ fileDetail.content }}</pre>
+          <div v-if="viewKind === 'structured'" class="structured-wrap">
+            <div v-if="fileDetail.isJson && fileDetail.parsed !== null" class="struct-toolbar">
+              <el-input
+                v-model="structFilter"
+                size="small"
+                clearable
+                placeholder="筛选当前文件内的参数 key 或值..."
+              />
+              <span class="muted">共 {{ filteredFlatJsonEntries.length }} / {{ flatJsonEntries.length }} 项</span>
+            </div>
+            <div class="structured-box">
+              <template v-if="fileDetail.isJson && fileDetail.parsed !== null">
+                <div
+                  v-for="entry in filteredFlatJsonEntries"
+                  :key="entry.path"
+                  class="kv-row"
+                  :class="{ located: locateTarget?.keyPath === entry.path }"
+                  :data-kv-path="entry.path"
+                >
+                  <code class="kv-key">{{ entry.path }}</code>
+                  <span class="kv-val" :class="entry.type">{{ entry.display }}</span>
+                </div>
+                <div v-if="!filteredFlatJsonEntries.length" class="tree-empty">无匹配键值</div>
+              </template>
+              <pre v-else class="raw-pre">{{ fileDetail.content }}</pre>
+            </div>
           </div>
 
           <!-- JSON 源码编辑器 -->
@@ -160,6 +264,7 @@
               </el-button>
             </div>
             <textarea
+              ref="editorTextareaRef"
               v-model="editorText"
               class="json-textarea"
               :readonly="!fileEditable"
@@ -204,7 +309,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import ParamEditor from '@/components/ParamEditor.vue'
 import {
@@ -212,12 +317,20 @@ import {
   getParamFileContent,
   getParamFileTree,
   saveParamFile,
+  searchParamFiles,
   type ParamFileDetail,
   type ParamFileNode,
+  type ParamFileSearchHit,
   type ParamSection,
   type ParamSectionMeta,
   type PendingRestartState
 } from '@/api/console'
+
+export type FileLocateTarget = {
+  keyPath?: string
+  line?: number
+  query?: string
+}
 
 const props = defineProps<{
   sections: Record<string, ParamSection>
@@ -251,12 +364,26 @@ const rosTree = ref<ParamFileNode[]>([])
 const businessTree = ref<ParamFileNode[]>([])
 const selectedFilePath = ref('')
 const selectedRuntime = ref('')
+const runtimeDetailFilter = ref('')
+const locatedRuntimeKey = ref('')
 const fileDetail = ref<ParamFileDetail | null>(null)
 const loadingFile = ref(false)
 const editorText = ref('')
+const editorTextareaRef = ref<HTMLTextAreaElement | null>(null)
 const unlockAdvanced = ref(false)
 const confirmDialog = ref(false)
 const savingFile = ref(false)
+const locateTarget = ref<FileLocateTarget | null>(null)
+const structFilter = ref('')
+
+const searchingFiles = ref(false)
+const fileSearchHits = ref<ParamFileSearchHit[]>([])
+const fileSearchTotal = ref(0)
+const fileSearchTruncated = ref(false)
+let fileSearchTimer: number | null = null
+let fileSearchSeq = 0
+
+const trimmedKeyword = computed(() => keyword.value.trim())
 
 type FlatNode = ParamFileNode & { depth: number }
 
@@ -280,21 +407,93 @@ function flattenNodes(nodes: ParamFileNode[], depth = 0, kw = ''): FlatNode[] {
 }
 
 const currentFlatNodes = computed(() => {
-  const kw = keyword.value.trim().toLowerCase()
+  const kw = trimmedKeyword.value.toLowerCase()
   const src = treeMode.value === 'ros' ? rosTree.value : businessTree.value
   return flattenNodes(src, 0, kw)
 })
 
+function countSectionParamMatches(sec: string, kw: string): number {
+  if (!kw) return 0
+  const items = props.sections?.[sec]?.items || {}
+  let n = 0
+  for (const [k, meta] of Object.entries(items)) {
+    const hay = `${k} ${meta?.name_zh || ''} ${meta?.desc_zh || ''} ${meta?.desc || ''}`.toLowerCase()
+    if (hay.includes(kw)) n += 1
+  }
+  return n
+}
+
 const filteredRuntimeSections = computed(() => {
-  const kw = keyword.value.trim().toLowerCase()
-  return Object.keys(props.sections || {})
+  const kw = trimmedKeyword.value.toLowerCase()
+  const list = Object.keys(props.sections || {})
     .sort()
-    .filter((sec) => {
-      if (!kw) return true
+    .map((sec) => {
       const title = props.sectionMeta?.[sec]?.title || ''
-      return `${sec} ${title}`.toLowerCase().includes(kw)
+      const nameMatched = !kw || `${sec} ${title}`.toLowerCase().includes(kw)
+      const matchedCount = kw ? countSectionParamMatches(sec, kw) : 0
+      return { sec, nameMatched, matchedCount }
     })
+    .filter((item) => !kw || item.nameMatched || item.matchedCount > 0)
+  if (kw) {
+    list.sort((a, b) => {
+      if (a.matchedCount !== b.matchedCount) return b.matchedCount - a.matchedCount
+      return a.sec.localeCompare(b.sec)
+    })
+  }
+  return list
 })
+
+const activeRuntimeFilter = computed(() => {
+  if (runtimeDetailFilter.value.trim()) return runtimeDetailFilter.value.trim()
+  const kw = trimmedKeyword.value.toLowerCase()
+  if (kw && selectedRuntime.value && countSectionParamMatches(selectedRuntime.value, kw) > 0) {
+    return trimmedKeyword.value
+  }
+  return ''
+})
+
+function clearRuntimeFilter() {
+  runtimeDetailFilter.value = ''
+  locatedRuntimeKey.value = ''
+  if (treeMode.value === 'runtime') keyword.value = ''
+}
+
+watch(
+  [trimmedKeyword, treeMode, treeAvailable],
+  ([kw, mode, avail]) => {
+    if (fileSearchTimer !== null) {
+      window.clearTimeout(fileSearchTimer)
+      fileSearchTimer = null
+    }
+    if (!kw || !avail || mode === 'runtime') {
+      fileSearchSeq += 1
+      searchingFiles.value = false
+      fileSearchHits.value = []
+      fileSearchTotal.value = 0
+      fileSearchTruncated.value = false
+      return
+    }
+    const seq = ++fileSearchSeq
+    searchingFiles.value = true
+    fileSearchTimer = window.setTimeout(async () => {
+      try {
+        const res = await searchParamFiles(kw, 80)
+        if (seq !== fileSearchSeq) return
+        fileSearchHits.value = res.items || []
+        fileSearchTotal.value = res.total || 0
+        fileSearchTruncated.value = !!res.truncated
+      } catch {
+        if (seq !== fileSearchSeq) return
+        fileSearchHits.value = []
+        fileSearchTotal.value = 0
+        fileSearchTruncated.value = false
+      } finally {
+        if (seq === fileSearchSeq) searchingFiles.value = false
+      }
+    }, 220)
+  },
+  { immediate: true }
+)
 
 const fileEditable = computed(() => {
   if (!fileDetail.value || !props.canWrite || !props.editing) return false
@@ -323,30 +522,49 @@ const flatJsonEntries = computed(() => {
   const parsed = fileDetail.value?.parsed
   if (parsed === null || parsed === undefined) return out
   const walk = (obj: any, prefix: string) => {
-    if (out.length >= 600) return
+    if (out.length >= 2000) return
     if (obj === null || typeof obj !== 'object') {
       out.push({ path: prefix || '(root)', display: JSON.stringify(obj), type: typeof obj })
       return
     }
     if (Array.isArray(obj)) {
-      out.push({ path: prefix || '(root)', display: JSON.stringify(obj), type: 'array' })
+      if (obj.some((el) => el !== null && typeof el === 'object')) {
+        obj.forEach((el, idx) => {
+          walk(el, prefix ? `${prefix}[${idx}]` : `[${idx}]`)
+        })
+      } else {
+        out.push({ path: prefix || '(root)', display: JSON.stringify(obj), type: 'array' })
+      }
       return
     }
-    for (const [k, v] of Object.entries(obj)) {
+    const entries = Object.entries(obj)
+    if (!entries.length && prefix) {
+      out.push({ path: prefix, display: '{}', type: 'object' })
+      return
+    }
+    for (const [k, v] of entries) {
       const next = prefix ? `${prefix}.${k}` : k
-      if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+      if (v !== null && typeof v === 'object') {
         walk(v, next)
       } else {
         out.push({
           path: next,
           display: typeof v === 'string' ? v : JSON.stringify(v),
-          type: Array.isArray(v) ? 'array' : typeof v
+          type: typeof v
         })
       }
     }
   }
   walk(parsed, '')
   return out
+})
+
+const filteredFlatJsonEntries = computed(() => {
+  const kw = structFilter.value.trim().toLowerCase()
+  if (!kw) return flatJsonEntries.value
+  return flatJsonEntries.value.filter(
+    (entry) => entry.path.toLowerCase().includes(kw) || entry.display.toLowerCase().includes(kw)
+  )
 })
 
 const diffLines = computed(() => {
@@ -386,11 +604,58 @@ async function loadTree() {
   }
 }
 
-async function openFile(path: string) {
+async function scrollToLocatedLine() {
+  const target = locateTarget.value
+  if (!target) return
+  await nextTick()
+  if (viewKind.value === 'structured') {
+    if (target.keyPath) {
+      const el = document.querySelector(`[data-kv-path="${CSS.escape(target.keyPath)}"]`)
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+    return
+  }
+  const ta = editorTextareaRef.value
+  if (!ta) return
+  const text = editorText.value || ''
+  const lines = text.split('\n')
+  let lineIdx = Math.max(0, Math.min((target.line || 1) - 1, Math.max(0, lines.length - 1)))
+  const leaf = target.keyPath ? target.keyPath.split('.').pop()?.replace(/\[\d+\]$/, '') || '' : target.query || ''
+  if (!target.line && leaf) {
+    const found = lines.findIndex((l) => l.toLowerCase().includes(leaf.toLowerCase()))
+    if (found >= 0) lineIdx = found
+  }
+  let offset = 0
+  for (let i = 0; i < lineIdx; i += 1) {
+    offset += lines[i].length + 1
+  }
+  const lineText = lines[lineIdx] || ''
+  let selStart = offset
+  let selEnd = offset + lineText.length
+  if (leaf) {
+    const idxInLine = lineText.toLowerCase().indexOf(leaf.toLowerCase())
+    if (idxInLine >= 0) {
+      selStart = offset + idxInLine
+      selEnd = selStart + leaf.length
+    }
+  }
+  const lineHeight = 18
+  ta.focus({ preventScroll: true })
+  ta.setSelectionRange(selStart, selEnd)
+  ta.scrollTop = Math.max(0, lineIdx * lineHeight - ta.clientHeight / 2 + lineHeight)
+}
+
+async function openFile(path: string, locate?: FileLocateTarget | null) {
   if (!path) return
   if (path.startsWith('jarvis/')) treeMode.value = 'ros'
   else treeMode.value = 'business'
   selectedFilePath.value = path
+  locateTarget.value = locate || null
+  structFilter.value = ''
+  if (fileDetail.value?.path === path && !loadingFile.value) {
+    if (locate) void scrollToLocatedLine()
+    return
+  }
   unlockAdvanced.value = false
   loadingFile.value = true
   try {
@@ -403,14 +668,38 @@ async function openFile(path: string) {
   } finally {
     loadingFile.value = false
   }
+  if (locate) {
+    void scrollToLocatedLine()
+  }
+}
+
+function openFileHit(hit: ParamFileSearchHit) {
+  void openFile(hit.path, {
+    keyPath: hit.keyPath || undefined,
+    line: hit.line || undefined,
+    query: hit.leafKey || trimmedKeyword.value || undefined
+  })
+}
+
+function openRuntimeSection(sec: string, paramKey?: string) {
+  if (!sec || !props.sections?.[sec]) return
+  treeMode.value = 'runtime'
+  selectedRuntime.value = sec
+  locatedRuntimeKey.value = paramKey || ''
+  runtimeDetailFilter.value = paramKey || ''
 }
 
 function selectRuntime(sec: string) {
   selectedRuntime.value = sec
+  locatedRuntimeKey.value = ''
 }
 
 function reloadCurrent() {
-  if (selectedFilePath.value) void openFile(selectedFilePath.value)
+  if (!selectedFilePath.value) return
+  const path = selectedFilePath.value
+  const prevLocate = locateTarget.value
+  fileDetail.value = null
+  void openFile(path, prevLocate)
 }
 
 function formatJson() {
@@ -469,6 +758,12 @@ async function doSaveFile() {
   }
 }
 
+watch(viewKind, () => {
+  if (locateTarget.value) {
+    void scrollToLocatedLine()
+  }
+})
+
 watch(
   () => props.initialFilePath,
   (p) => {
@@ -481,7 +776,14 @@ onMounted(() => {
   void loadTree()
 })
 
-defineExpose({ openFile, loadTree })
+onBeforeUnmount(() => {
+  if (fileSearchTimer !== null) {
+    window.clearTimeout(fileSearchTimer)
+    fileSearchTimer = null
+  }
+})
+
+defineExpose({ openFile, openRuntimeSection, loadTree })
 </script>
 
 <style scoped>
@@ -550,6 +852,147 @@ defineExpose({ openFile, loadTree })
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
+}
+.item-top {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.badge.match {
+  background: rgba(56, 189, 248, 0.2);
+  color: #38bdf8;
+  flex-shrink: 0;
+}
+.badge.scope-biz {
+  background: rgba(168, 85, 247, 0.18);
+  color: #c084fc;
+}
+.param-hits-box {
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  background: rgba(56, 189, 248, 0.05);
+  border-radius: 6px;
+  padding: 6px;
+  margin-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.hits-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: #7dd3fc;
+  padding: 0 2px;
+}
+.hits-count {
+  font-size: 11px;
+  color: #b6ff3b;
+}
+.hits-empty {
+  font-size: 11px;
+  color: #8b9a90;
+  padding: 4px 2px;
+}
+.hits-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow: auto;
+}
+.hit-item {
+  padding: 5px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.hit-item:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+.hit-item.active {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.45);
+}
+.hit-main {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+}
+.hit-key {
+  font-size: 11px;
+  color: #93c5fd;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hit-val {
+  font-size: 11px;
+  color: #facc15;
+  flex-shrink: 0;
+  max-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hit-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: #94a3b8;
+}
+.hit-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tree-section-label {
+  font-size: 11px;
+  color: #8b9a90;
+  padding: 2px 4px 4px;
+}
+.locate-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  font-size: 12px;
+  color: #e0f2fe;
+}
+.locate-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.structured-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.struct-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.kv-row.located {
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 4px;
 }
 .file-item:hover,
 .tree-item:hover {

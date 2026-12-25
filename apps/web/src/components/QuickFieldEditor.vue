@@ -19,7 +19,8 @@
           v-for="field in group.fields"
           :key="field.id"
           class="row"
-          :class="{ changed: isChanged(field) }"
+          :class="{ changed: isChanged(field), located: isLocated(field) }"
+          :data-field-id="field.id"
           @focusin="onFocus(field)"
           @click="onFocus(field)"
         >
@@ -116,7 +117,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import type { QuickField, QuickGroup } from '@/api/console'
 
 export type QuickSubmitPayload = {
@@ -130,6 +131,7 @@ const props = defineProps<{
   saving?: boolean
   filter?: string
   onlyChanged?: boolean
+  highlightKey?: string
 }>()
 
 const emit = defineEmits<{
@@ -176,6 +178,22 @@ function setVal(id: string, val: any) {
 function isChanged(field: QuickField) {
   return !!field.editable && !same(draft[field.id], field.default)
 }
+
+function isLocated(field: QuickField) {
+  if (!props.highlightKey) return false
+  return field.id === props.highlightKey || field.key === props.highlightKey
+}
+
+watch(
+  () => props.highlightKey,
+  async (val) => {
+    if (!val) return
+    await nextTick()
+    const el = document.querySelector(`[data-field-id="${CSS.escape(val)}"]`)
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  },
+  { immediate: true }
+)
 
 function rangeOf(field: QuickField): [number | undefined, number | undefined] {
   const r = field.ranges || []
@@ -344,6 +362,11 @@ function confirmSave() {
 .row.changed {
   border-color: rgba(182, 255, 59, 0.42);
   background: rgba(182, 255, 59, 0.06);
+}
+.row.located {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.14);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
 }
 .label {
   display: flex;
