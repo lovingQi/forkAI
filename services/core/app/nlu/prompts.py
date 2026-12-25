@@ -29,12 +29,22 @@ def _format_map_context(map_context: dict | None) -> str:
     raw_points = [str(p).strip() for p in (map_context.get("points") or []) if str(p or "").strip()]
     raw_docks = [str(d).strip() for d in (map_context.get("docks") or []) if str(d or "").strip()]
     raw_flows = [str(f).strip() for f in (map_context.get("flows") or []) if str(f or "").strip()]
+    raw_aliases = map_context.get("point_aliases") if isinstance(map_context.get("point_aliases"), dict) else {}
+    alias_by_low: dict[str, list[str]] = {}
+    for k, v in raw_aliases.items():
+        if isinstance(v, list):
+            cleaned = [str(a).strip() for a in v if isinstance(a, str) and str(a).strip()]
+            if cleaned:
+                alias_by_low[str(k).strip().lower()] = cleaned
     standby = str(map_context.get("standby_point") or "").strip()
     lines: list[str] = []
     if raw_points:
-        shown = raw_points[:60]
+        shown_items: list[str] = []
+        for pt in raw_points[:60]:
+            al = alias_by_low.get(pt.lower())
+            shown_items.append(f"{pt}（别名：{'/'.join(al[:4])}）" if al else pt)
         suffix = f"（共{len(raw_points)}个，已展示前60个）" if len(raw_points) > 60 else ""
-        lines.append(f"- 当前地图可用点位：{'、'.join(shown)}{suffix}")
+        lines.append(f"- 当前地图可用点位：{'、'.join(shown_items)}{suffix}")
     if raw_docks:
         lines.append(f"- 当前地图可用充电桩：{'、'.join(raw_docks[:20])}")
     if standby:
@@ -46,7 +56,8 @@ def _format_map_context(map_context: dict | None) -> str:
     if not lines:
         return ""
     return (
-        "\n\n当前上下文（用于把口语站点/充电桩/任务流名对齐为标准名称；"
+        "\n\n当前上下文（用于把口语站点/别名/充电桩/任务流名对齐为标准名称；"
+        "若用户说出某个地图点位的别名（含加减末尾「点/站点」），请直接对齐为括号前的标准点位名（如「叉车区一号库位点」→ p1）；"
         "若用户说出与「当前已保存的任务流」高度匹配的任务描述，即使没说「执行/运行」，也应优先输出对应的 FLOW_START 并填入精确流程名；"
         "若用户明确说出地图外点名或「不存在的点」，仍输出 GOTO_GOAL 并保留该点名交由后端校验报错，不要输出空列表）：\n"
         + "\n".join(lines)

@@ -423,6 +423,7 @@ export type PointPlaceProfile = {
 }
 
 export type PointCraftProfile = {
+  aliases?: string[]
   pick: PointPickProfile
   place: PointPlaceProfile
 }

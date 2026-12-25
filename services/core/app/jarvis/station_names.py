@@ -161,8 +161,12 @@ def find_dock_name(name: str, dock_names: list[str] | None) -> str | None:
     return None
 
 
-def find_path_point_name(name: str, map_names: list[str] | None) -> str | None:
-    """严格按地图 PathPoint 列表匹配口语站名（精确优先，其次忽略大小写与尾部「点/站点」）。未命中返回 None。"""
+def find_path_point_name(
+    name: str,
+    map_names: list[str] | None,
+    aliases: dict[str, list[str]] | None = None,
+) -> str | None:
+    """严格按地图 PathPoint 列表（及可选点位别名表）匹配口语站名。未命中返回 None。"""
     raw = str(name or "").strip()
     if not raw or not map_names:
         return None
@@ -186,6 +190,39 @@ def find_path_point_name(name: str, map_names: list[str] | None) -> str | None:
         cands = stripped_hits.get(v.casefold()) or []
         if len(cands) == 1:
             return cands[0]
+
+    # 按点位别名表匹配（仅映射到当前地图实际存在的 PathPoint）
+    if isinstance(aliases, dict) and aliases:
+        alias_exact: dict[str, str] = {}
+        alias_folded: dict[str, list[str]] = {}
+        alias_stripped: dict[str, list[str]] = {}
+        for pt_key, pt_aliases in aliases.items():
+            canonical_pt = exact.get(pt_key) or folded.get(str(pt_key or "").casefold())
+            if not canonical_pt or not isinstance(pt_aliases, list):
+                continue
+            for a in pt_aliases:
+                clean_a = str(a or "").strip()
+                if not clean_a:
+                    continue
+                alias_exact.setdefault(clean_a, canonical_pt)
+                fl = clean_a.casefold()
+                if canonical_pt not in alias_folded.setdefault(fl, []):
+                    alias_folded[fl].append(canonical_pt)
+                sk = strip_spoken_station_suffix(clean_a).casefold()
+                if sk and canonical_pt not in alias_stripped.setdefault(sk, []):
+                    alias_stripped[sk].append(canonical_pt)
+
+        for v in variants:
+            if v in alias_exact:
+                return alias_exact[v]
+        for v in variants:
+            cands = alias_folded.get(v.casefold()) or []
+            if len(cands) == 1:
+                return cands[0]
+        for v in variants:
+            cands = alias_stripped.get(v.casefold()) or []
+            if len(cands) == 1:
+                return cands[0]
     return None
 
 
@@ -199,30 +236,35 @@ def resolve_goal_point_name(
     name: str,
     map_names: list[str] | None,
     standby_point: str = "",
+    aliases: dict[str, list[str]] | None = None,
 ) -> str | None:
-    """解析导航目标点名：优先按地图严格匹配；若口语为待机点表达，支持配置别名与常见待机点名兜底。"""
-    hit = find_path_point_name(name, map_names)
+    """解析导航目标点名：优先按地图正式名与别名严格匹配；若口语为待机点表达，支持配置别名与常见待机点名兜底。"""
+    hit = find_path_point_name(name, map_names, aliases=aliases)
     if hit:
         return hit
     if is_standby_spoken(name):
         cfg_sb = str(standby_point or "").strip()
         if cfg_sb:
-            hit = find_path_point_name(cfg_sb, map_names)
+            hit = find_path_point_name(cfg_sb, map_names, aliases=aliases)
             if hit:
                 return hit
         for alias in _STANDBY_MAP_ALIASES:
-            hit = find_path_point_name(alias, map_names)
+            hit = find_path_point_name(alias, map_names, aliases=aliases)
             if hit:
                 return hit
     return None
 
 
-def resolve_station_name(name: str, map_names: list[str] | None = None) -> str:
+def resolve_station_name(
+    name: str,
+    map_names: list[str] | None = None,
+    aliases: dict[str, list[str]] | None = None,
+) -> str:
     """把口语站名收成地图名。匹配失败时：待机点口语词原样保留，其余返回剥后缀后的启发式结果。"""
     raw = str(name or "").strip()
     if not raw:
         return raw
-    hit = find_path_point_name(raw, map_names)
+    hit = find_path_point_name(raw, map_names, aliases=aliases)
     if hit:
         return hit
     if is_standby_spoken(raw):

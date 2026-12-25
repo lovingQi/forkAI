@@ -47,22 +47,29 @@ test('用例24：地图编辑器点位取/放货工艺配置、校验、旁路�
     await page.mouse.click(ptTarget.x, ptTarget.y)
     await page.getByTestId('place-done').click()
 
-    // 选中第一个点命名为 craft_pre
+    // 选中第一个点命名为 craft_pre，并配置纯别名（不开取/放货也能单独保存别名）
     await page.mouse.click(ptPre.x, ptPre.y)
     await expect(page.getByTestId('property-panel')).toBeVisible({ timeout: 5_000 })
     await page.getByTestId('prop-name').fill('craft_pre')
+    await page.getByTestId('prop-point-aliases').fill('四号位前置')
     await page.getByTestId('prop-apply').click()
     await page.locator('.drawer .icon-close').click()
     await expect(page.getByTestId('property-panel')).toBeHidden()
     // 等待画布 ResizeObserver 完成回位后再点击第二个点
     await page.waitForTimeout(200)
 
-    // 选中第二个点命名为 craft_p4，并配置盲叉取货 + 放货工艺
+    // 选中第二个点命名为 craft_p4，配置别名 + 盲叉取货 + 放货工艺
     await page.mouse.click(ptTarget.x, ptTarget.y)
     await expect(page.getByTestId('property-panel')).toBeVisible({ timeout: 5_000 })
     await page.getByTestId('prop-name').fill('craft_p4')
 
     await expect(page.getByTestId('point-craft-section')).toBeVisible()
+    // 校验：与其他点位别名冲突时阻止提交
+    await page.getByTestId('prop-point-aliases').fill('四号位前置')
+    await page.getByTestId('prop-apply').click()
+    await expect(page.getByTestId('prop-craft-error')).toContainText('冲突')
+    await page.getByTestId('prop-point-aliases').fill('叉车区四号库位点，四号库位')
+
     await page.getByTestId('prop-pick-enabled').check()
     // 连续画点自动连线后，应按路网自动填入唯一上游点 craft_pre，且伸出距离默认预填为车型标定最大值 640
     await expect(page.getByTestId('prop-pick-approach')).toHaveValue('craft_pre')
@@ -95,6 +102,8 @@ test('用例24：地图编辑器点位取/放货工艺配置、校验、旁路�
     const savedProfResp = await request.get('/api/hmi/maps/zone-b.json/point-profiles', { headers: authHeaders })
     expect(savedProfResp.ok()).toBeTruthy()
     const savedProf = (await savedProfResp.json()).points
+    expect(savedProf.craft_pre?.aliases).toEqual(['四号位前置'])
+    expect(savedProf.craft_p4?.aliases).toEqual(['叉车区四号库位点', '四号库位'])
     expect(savedProf.craft_p4?.pick).toEqual({
       enabled: true,
       mode: 'blind',

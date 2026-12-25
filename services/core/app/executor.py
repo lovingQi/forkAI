@@ -366,7 +366,9 @@ class IntentExecutor:
                         and pending_param in ("start_name", "target_name")
                     ):
                         raw_val = str(session["slots"].get(pending_param) or "").strip()
-                        matched = find_path_point_name(raw_val, await self._jarvis.path_point_names())
+                        matched = find_path_point_name(
+                            raw_val, await self._jarvis.path_point_names(), aliases=self._active_point_aliases()
+                        )
                         if not matched:
                             self._dialogue.cancel(client_id)
                             self._act(
@@ -380,9 +382,10 @@ class IntentExecutor:
                     return _speak(feed["prompt"])
                 if session.get("intent") == "TASK_FOLLOW_BACK":
                     map_names = await self._jarvis.path_point_names()
+                    pt_aliases = self._active_point_aliases()
                     for k in ("start_name", "target_name"):
                         raw_val = str(session["slots"].get(k) or "").strip()
-                        matched = find_path_point_name(raw_val, map_names)
+                        matched = find_path_point_name(raw_val, map_names, aliases=pt_aliases)
                         if not matched:
                             self._dialogue.cancel(client_id)
                             self._act(
@@ -565,7 +568,9 @@ class IntentExecutor:
             if not raw_goal:
                 return _fail("goto", "fail_goto")
             map_names = await self._jarvis.path_point_names()
-            goal = resolve_goal_point_name(raw_goal, map_names, self._standby_point())
+            goal = resolve_goal_point_name(
+                raw_goal, map_names, self._standby_point(), aliases=self._active_point_aliases()
+            )
             if not goal:
                 self._act(
                     f"未找到点位 {raw_goal}",
@@ -814,9 +819,10 @@ class IntentExecutor:
         if not check_keys:
             return out, None
         map_names = await self._jarvis.path_point_names()
+        pt_aliases = self._active_point_aliases()
         for k in check_keys:
             raw = str(out[k]).strip()
-            matched = find_path_point_name(raw, map_names)
+            matched = find_path_point_name(raw, map_names, aliases=pt_aliases)
             if not matched:
                 self._act(
                     f"未找到点位 {raw}",
@@ -1068,6 +1074,16 @@ class IntentExecutor:
             return None
         return self._point_profiles.get_point(map_entry, point_name)
 
+    def _active_point_aliases(self, state_now: dict | None = None) -> dict[str, list[str]]:
+        if self._point_profiles is None:
+            return {}
+        st = state_now if isinstance(state_now, dict) else getattr(self._jarvis, "_state_cache", None)
+        st_map = str((st or {}).get("map_name") or "") if isinstance(st, dict) else ""
+        map_entry = resolve_active_map_entry(self._vehicle_maps, st_map)
+        if not map_entry:
+            return {}
+        return self._point_profiles.get_aliases(map_entry)
+
     @staticmethod
     def _supports_fork_extend(fork_info: dict | None) -> bool:
         if isinstance(fork_info, dict) and fork_info:
@@ -1152,6 +1168,7 @@ class IntentExecutor:
         need_map = bool(names_in_plan & {"GOTO_GOAL", "TASK_FOLLOW_BACK", "PICK_AT", "PLACE_AT"})
 
         map_names = await self._jarvis.path_point_names() if need_map else []
+        point_aliases = self._active_point_aliases(state_now) if need_map else {}
         raw_fi = state_now.get("fork_info")
         fork_info = dict(raw_fi) if isinstance(raw_fi, dict) else None
         standby_cfg = self._standby_point()
@@ -1193,7 +1210,7 @@ class IntentExecutor:
                 raw_goal = str(slots.get("goal") or "").strip()
                 if not raw_goal:
                     return _fail("goto", "fail_goto")
-                goal = resolve_goal_point_name(raw_goal, map_names, standby_cfg)
+                goal = resolve_goal_point_name(raw_goal, map_names, standby_cfg, aliases=point_aliases)
                 if not goal:
                     return self._fail_point_named(raw_goal, "auto_drive", "goal_name")
                 node_specs.append({"type": "auto_drive", "params": {"goal_name": goal}})
@@ -1203,7 +1220,7 @@ class IntentExecutor:
                 raw_goal = str(slots.get("goal") or "").strip()
                 if not raw_goal:
                     return _fail("goto", "fail_goto")
-                goal = resolve_goal_point_name(raw_goal, map_names, standby_cfg)
+                goal = resolve_goal_point_name(raw_goal, map_names, standby_cfg, aliases=point_aliases)
                 if not goal:
                     return self._fail_point_named(raw_goal, "pick_at", "goal_name")
                 profile = self._resolve_point_profile(goal, state_now)
@@ -1341,7 +1358,7 @@ class IntentExecutor:
                 raw_goal = str(slots.get("goal") or "").strip()
                 if not raw_goal:
                     return _fail("goto", "fail_goto")
-                goal = resolve_goal_point_name(raw_goal, map_names, standby_cfg)
+                goal = resolve_goal_point_name(raw_goal, map_names, standby_cfg, aliases=point_aliases)
                 if not goal:
                     return self._fail_point_named(raw_goal, "place_at", "goal_name")
                 profile = self._resolve_point_profile(goal, state_now)
@@ -1501,10 +1518,10 @@ class IntentExecutor:
                 raw_t = str(slots.get("target_name") or "").strip()
                 if not raw_s or not raw_t:
                     return _fail_reason("点到点任务缺少起点或终点")
-                start_pt = resolve_goal_point_name(raw_s, map_names, standby_cfg)
+                start_pt = resolve_goal_point_name(raw_s, map_names, standby_cfg, aliases=point_aliases)
                 if not start_pt:
                     return self._fail_point_named(raw_s, "follow_back", "start_name")
-                target_pt = resolve_goal_point_name(raw_t, map_names, standby_cfg)
+                target_pt = resolve_goal_point_name(raw_t, map_names, standby_cfg, aliases=point_aliases)
                 if not target_pt:
                     return self._fail_point_named(raw_t, "follow_back", "target_name")
                 gp = bool(slots.get("get_pallet", False))
@@ -2006,7 +2023,15 @@ class IntentExecutor:
             pts = sorted(await self._jarvis.path_point_names(), key=_natural_sort_key)
             if not pts:
                 return _ok("query_points_none", "query")
-            shown = "、".join(pts) if len(pts) <= 10 else "、".join(pts[:8]) + "等"
+            pt_aliases = self._active_point_aliases()
+            alias_low = {k.lower(): v for k, v in pt_aliases.items() if v}
+
+            def _fmt_pt(pt: str) -> str:
+                al = alias_low.get(pt.lower())
+                return f"{pt}（{al[0]}）" if al else pt
+
+            shown_list = [_fmt_pt(p) for p in (pts if len(pts) <= 10 else pts[:8])]
+            shown = "、".join(shown_list) + ("" if len(pts) <= 10 else "等")
             return {
                 "ok": True,
                 "utterance_key": "query_points",

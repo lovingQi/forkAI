@@ -1366,8 +1366,16 @@
             data-testid="point-craft-section"
           >
             <div class="bounds-head">
-              <span class="bounds-title">取/放货工艺配置</span>
+              <span class="bounds-title">点位别名与取/放货工艺</span>
             </div>
+            <label class="field">
+              <span>点位别名（语音可直呼，多个用逗号分隔）</span>
+              <input
+                data-testid="prop-point-aliases"
+                v-model="draft.aliasesText"
+                placeholder="例如 叉车区一号库位点，一号库位"
+              />
+            </label>
             <label class="check-row">
               <input
                 data-testid="prop-pick-enabled"
@@ -1390,7 +1398,7 @@
                 <select data-testid="prop-pick-approach" v-model="draft.pickApproach" class="dir-select">
                   <option value="">请选择前置点</option>
                   <option v-for="pt in otherPathPointNames" :key="`pick-ap-${pt}`" :value="pt">
-                    {{ approachHintInfo.neighborSet.has(pt) ? `${pt}（路网相邻）` : pt }}
+                    {{ formatApproachOptionLabel(pt) }}
                   </option>
                 </select>
               </label>
@@ -1456,7 +1464,7 @@
                 <select data-testid="prop-place-approach" v-model="draft.placeApproach" class="dir-select">
                   <option value="">请选择前置点</option>
                   <option v-for="pt in otherPathPointNames" :key="`place-ap-${pt}`" :value="pt">
-                    {{ approachHintInfo.neighborSet.has(pt) ? `${pt}（路网相邻）` : pt }}
+                    {{ formatApproachOptionLabel(pt) }}
                   </option>
                 </select>
               </label>
@@ -1937,6 +1945,7 @@ const draft = reactive({
   areaParams: {} as Record<string, string | boolean>,
   pass: false,
   liftWarehouse: false,
+  aliasesText: '',
   pickEnabled: false,
   pickMode: 'blind' as 'blind' | 'vision',
   pickApproach: '',
@@ -2820,6 +2829,39 @@ function parseOptionalIntInput(raw: string, labelText: string): { ok: true; valu
   return { ok: true, value: Math.round(num) }
 }
 
+function formatApproachOptionLabel(pt: string): string {
+  const tags: string[] = []
+  const al = getPointProfile(pt)?.aliases?.[0]
+  if (al) tags.push(al)
+  if (approachHintInfo.value.neighborSet.has(pt)) tags.push('路网相邻')
+  return tags.length ? `${pt}（${tags.join('，')}）` : pt
+}
+
+function stripSpokenSuffix(raw: string): string {
+  const s = raw.trim()
+  if (s.endsWith('站点') && s.length > 2) return s.slice(0, -2)
+  if (s.endsWith('点') && s.length > 1) return s.slice(0, -1)
+  return s
+}
+
+function parseAliasesInput(raw: string): { ok: true; aliases: string[] } | { ok: false; error: string } {
+  const parts = raw
+    .split(/[,，、;；\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const a of parts) {
+    if (a.length > 40) return { ok: false, error: `点位别名「${a.slice(0, 12)}…」过长（最多 40 字）` }
+    const norm = stripSpokenSuffix(a).toLowerCase()
+    if (!norm || seen.has(norm)) continue
+    seen.add(norm)
+    out.push(a)
+  }
+  if (out.length > 10) return { ok: false, error: '单个点位最多配置 10 个别名' }
+  return { ok: true, aliases: out }
+}
+
 function buildCleanedPointProfiles(): Record<string, PointCraftProfile> {
   const validSet = new Set(allPathPointNames.value.map((n) => n.toLowerCase()))
   const validByLower = new Map(allPathPointNames.value.map((n) => [n.toLowerCase(), n]))
@@ -2827,7 +2869,8 @@ function buildCleanedPointProfiles(): Record<string, PointCraftProfile> {
   for (const [k, prof] of Object.entries(pointProfiles.value)) {
     const canonical = validByLower.get(k.toLowerCase())
     if (!canonical || !validSet.has(k.toLowerCase())) continue
-    if (!prof.pick?.enabled && !prof.place?.enabled) continue
+    const hasAliases = Array.isArray(prof.aliases) && prof.aliases.length > 0
+    if (!hasAliases && !prof.pick?.enabled && !prof.place?.enabled) continue
     out[canonical] = prof
   }
   return out
@@ -4318,6 +4361,7 @@ function syncDraft() {
   pointProfileError.value = ''
   if (object.kind === 'path') {
     const prof = getPointProfile(object.name)
+    draft.aliasesText = Array.isArray(prof?.aliases) ? prof.aliases.join('，') : ''
     draft.pickEnabled = !!prof?.pick?.enabled
     draft.pickMode = prof?.pick?.mode === 'vision' ? 'vision' : 'blind'
     draft.pickApproach = prof?.pick?.approach_point || ''
@@ -4341,6 +4385,7 @@ function syncDraft() {
           : ''
     draft.placeDropHeight = prof?.place?.drop_height != null ? String(prof.place.drop_height) : ''
   } else {
+    draft.aliasesText = ''
     draft.pickEnabled = false
     draft.placeEnabled = false
   }
@@ -4666,6 +4711,38 @@ function applyProps() {
   if (object.kind === 'path' && props.mode === 'vehicle') {
     pointProfileError.value = ''
     const targetPtName = (draft.name || object.name).trim()
+    const targetLow = targetPtName.toLowerCase()
+    const parsedAliases = parseAliasesInput(draft.aliasesText)
+    if (!parsedAliases.ok) {
+      pointProfileError.value = parsedAliases.error
+      message.value = parsedAliases.error
+      return
+    }
+    const aliases = parsedAliases.aliases
+    const prevLow = object.name.trim().toLowerCase()
+    for (const a of aliases) {
+      const norms = new Set([a.toLowerCase(), stripSpokenSuffix(a).toLowerCase()])
+      for (const otherPt of allPathPointNames.value) {
+        const oLow = otherPt.toLowerCase()
+        if (oLow === targetLow || oLow === prevLow) continue
+        if (norms.has(oLow) || norms.has(stripSpokenSuffix(otherPt).toLowerCase())) {
+          pointProfileError.value = `别名「${a}」与地图点位 ${otherPt} 冲突`
+          message.value = pointProfileError.value
+          return
+        }
+      }
+      for (const [otherKey, otherProf] of Object.entries(pointProfiles.value)) {
+        const oLow = otherKey.toLowerCase()
+        if (oLow === targetLow || oLow === prevLow) continue
+        for (const oa of otherProf.aliases || []) {
+          if (norms.has(oa.toLowerCase()) || norms.has(stripSpokenSuffix(oa).toLowerCase())) {
+            pointProfileError.value = `别名「${a}」与点位 ${otherKey} 的别名冲突`
+            message.value = pointProfileError.value
+            return
+          }
+        }
+      }
+    }
     let pickObj: PointCraftProfile['pick'] = {
       enabled: false,
       mode: 'blind',
@@ -4780,7 +4857,10 @@ function applyProps() {
         drop_height: drop.value
       }
     }
-    nextCraftProfile = pickObj.enabled || placeObj.enabled ? { pick: pickObj, place: placeObj } : null
+    nextCraftProfile =
+      aliases.length > 0 || pickObj.enabled || placeObj.enabled
+        ? { aliases, pick: pickObj, place: placeObj }
+        : null
   }
 
   const prevName = object.name
@@ -6106,6 +6186,7 @@ function drawSemanticObject(
   const isChargeLike = obj.kind === 'dock' || obj.kind === 'charge'
   if (obj.name && (view.scale >= 0.025 || isSelected || isLinkOrigin || isChargeLike)) {
     let craftBadge = ''
+    let aliasSuffix = ''
     if (obj.kind === 'path' && props.mode === 'vehicle') {
       const prof = getPointProfile(obj.name)
       const hasPick = !!prof?.pick?.enabled
@@ -6113,8 +6194,10 @@ function drawSemanticObject(
       if (hasPick && hasPlace) craftBadge = '[取/放] '
       else if (hasPick) craftBadge = '[取] '
       else if (hasPlace) craftBadge = '[放] '
+      const firstAlias = prof?.aliases?.[0]
+      if (firstAlias) aliasSuffix = ` · ${firstAlias}`
     }
-    const labelText = isChargeLike ? `⚡ ${obj.name}` : `${craftBadge}${obj.name}`
+    const labelText = isChargeLike ? `⚡ ${obj.name}` : `${craftBadge}${obj.name}${aliasSuffix}`
     ctx.font = isSelected ? '700 12px sans-serif' : '600 11px sans-serif'
     const tw = ctx.measureText(labelText).width
     const padX = 5

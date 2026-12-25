@@ -26,6 +26,7 @@ from ..asr.cloud import (
 from ..asr.kws import AdaptiveSpeechVad, StandbySilenceGate, sanitize_wake_word
 from ..asr.pcm_wav import pcm16_stats, pcm16_to_wav
 from ..config import now_ms, save_runtime_models
+from ..hmi.point_profiles import resolve_active_map_entry
 from ..nlu.llm import LLM_CATALOG, LLM_CATALOG_IDS, current_llm_model
 from ..nlu.router import LLM_FAIL, clamp_max_intents, parse_intent
 from ..trace_labels import SENT_INTENTS, fmt_intents, intent_step
@@ -181,12 +182,15 @@ def _mission(tracer, name, *args, **kwargs) -> None:
 
 
 async def _build_map_context(request: Request, cfg: dict) -> dict | None:
-    """读取当前地图点位、充电桩与已保存任务流名称（含可选 standby_point），供 LLM 对齐站点名与任务流名。"""
+    """读取当前地图点位、别名、充电桩与已保存任务流名称（含可选 standby_point），供 LLM 对齐站点名与任务流名。"""
     jarvis = getattr(request.app.state, "jarvis", None)
     flow_store = getattr(request.app.state, "flow_store", None)
+    point_profiles = getattr(request.app.state, "point_profiles", None)
+    vehicle_maps = getattr(request.app.state, "vehicle_maps", None)
     points: list[str] = []
     docks: list[str] = []
     flows: list[str] = []
+    point_aliases: dict[str, list[str]] = {}
     if jarvis is not None:
         try:
             points = list(await jarvis.path_point_names() or [])
@@ -196,6 +200,15 @@ async def _build_map_context(request: Request, cfg: dict) -> dict | None:
             docks = list(await jarvis.dock_names() or [])
         except Exception:
             docks = []
+    if point_profiles is not None:
+        try:
+            cached_st = getattr(jarvis, "_state_cache", None) if jarvis is not None else None
+            st_map = str((cached_st or {}).get("map_name") or "") if isinstance(cached_st, dict) else ""
+            map_entry = resolve_active_map_entry(vehicle_maps, st_map)
+            if map_entry:
+                point_aliases = point_profiles.get_aliases(map_entry)
+        except Exception:
+            point_aliases = {}
     if flow_store is not None:
         try:
             seen_flows: set[str] = set()
@@ -207,9 +220,15 @@ async def _build_map_context(request: Request, cfg: dict) -> dict | None:
         except Exception:
             flows = []
     standby = str((cfg.get("nlu") or {}).get("standby_point") or "").strip()
-    if not points and not docks and not standby and not flows:
+    if not points and not docks and not standby and not flows and not point_aliases:
         return None
-    return {"points": points, "docks": docks, "standby_point": standby, "flows": flows}
+    return {
+        "points": points,
+        "docks": docks,
+        "standby_point": standby,
+        "flows": flows,
+        "point_aliases": point_aliases,
+    }
 
 
 async def run_utterance(

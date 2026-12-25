@@ -899,6 +899,72 @@ async def run_unit_tests() -> None:
         f"loop={r19_loop} wait={r19_wait} miss={r19_miss}",
     )
 
+    # 20. PathPoint 别名解析（Prompt 注入 + 规则快路径 GOTO_GOAL + 复合 PICK_AT/PLACE_AT + QUERY_MAP_POINTS）
+    p_alias = system_prompt(
+        5,
+        map_context={
+            "points": ["p1", "p4_pre", "p4"],
+            "point_aliases": {"p1": ["叉车区一号库位点", "一号库位"], "p4": ["冷库四号位"]},
+        },
+    )
+    ok_20a = (
+        "p1（别名：叉车区一号库位点/一号库位）" in p_alias
+        and "p4（别名：冷库四号位）" in p_alias
+        and find_path_point_name("叉车区一号库位", ["p1", "p4"], aliases={"p1": ["叉车区一号库位点"]}) == "p1"
+        and find_path_point_name("冷库四号位点", ["p1", "p4"], aliases={"p4": ["冷库四号位"]}) == "p4"
+    )
+    check("20a.点位别名Prompt注入与加减「点」字容错匹配", ok_20a)
+
+    profiles20 = {
+        "p4": {
+            "aliases": ["冷库四号位"],
+            "pick": {
+                "enabled": True,
+                "mode": "blind",
+                "approach_point": "p4_pre",
+                "entry_height": 95,
+                "post_lift_height": 180,
+            },
+        },
+        "p1": {
+            "aliases": ["叉车区一号库位点", "一号库位"],
+            "place": {
+                "enabled": True,
+                "approach_point": "p1_pre",
+                "pre_drop_height": 180,
+                "drop_height": 95,
+            },
+        },
+    }
+    _cfg, _sessions, jarvis20, engine20, ex20, cid20 = make_env(
+        ["p1_pre", "p1", "p4_pre", "p4"], point_profiles_data=profiles20
+    )
+    await jarvis20.get_state()  # 填充 _state_cache.map_name
+    ctx20 = {"client_id": cid20, "channel": "ptt", "wake_ok": True, "text": ""}
+    # 单步规则快路径说别名直接导航到 p1
+    r20_goto = await ex20.handle({"name": "GOTO_GOAL", "slots": {"goal": "叉车区一号库位"}, "raw_text": "去叉车区一号库位"}, ctx20)
+    # 查地图点位附带别名播报
+    r20_q = await ex20.handle({"name": "QUERY_MAP_POINTS", "slots": {}, "raw_text": "有哪些点位"}, ctx20)
+    # 复合指令说别名取货并运回别名放货
+    r20_plan = await ex20.handle_compound_plan(
+        [
+            {"name": "PICK_AT", "slots": {"goal": "冷库四号位点"}, "raw_text": ""},
+            {"name": "PLACE_AT", "slots": {"goal": "一号库位"}, "raw_text": ""},
+        ],
+        ctx20,
+    )
+    await ex20.handle({"name": "CONFIRM", "slots": {}, "raw_text": "确认"}, {**ctx20, "text": "确认"})
+    st20 = await wait_engine_terminal(engine20)
+    ok_20b = (
+        r20_goto["ok"]
+        and jarvis20.controls[-1] == ("autodrive", {"goal_name": "p1"})
+        and "p1（叉车区一号库位点）" in (r20_q.get("utterance_params") or {}).get("points", "")
+        and r20_plan["ok"]
+        and r20_plan.get("plan_steps") == 11
+        and st20["flowStatus"] == "succeeded"
+    )
+    check("20b.说点位别名直通单步导航+复合取放货+点位列表播报", ok_20b, f"goto={r20_goto} q={r20_q} st={st20['flowStatus']}")
+
 
 async def run_mock_e2e() -> None:
     """对接运行中的 mock-jarvis(:8080) + forkai-core(:19000) 做 HTTP/FlowEngine 闭环验证。"""

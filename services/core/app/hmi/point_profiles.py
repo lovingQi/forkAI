@@ -15,10 +15,14 @@ from pathlib import Path
 from typing import Any
 
 from ..config import CORE_ROOT, now_ms
+from ..jarvis.station_names import strip_spoken_station_suffix
 
 _COMPAT_3D_MAP_PREFIX = "__3d_map_2d__"
 _ASSET_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,96}$")
 _VALID_PICK_MODES = {"blind", "vision"}
+_MAX_ALIASES_PER_POINT = 10
+_MAX_ALIAS_LEN = 40
+_ALIAS_SPLIT_RE = re.compile(r"[,，、;；\n]+")
 
 
 class PointProfileError(Exception):
@@ -117,12 +121,53 @@ def _default_place() -> dict[str, Any]:
     }
 
 
+def _parse_aliases(raw: Any, point_name: str) -> list[str]:
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, str):
+        items = [s.strip() for s in _ALIAS_SPLIT_RE.split(raw) if s.strip()]
+    elif isinstance(raw, list):
+        items = []
+        for item in raw:
+            if not isinstance(item, str):
+                raise PointProfileError("invalid_alias", f"点位 {point_name} 的别名必须是字符串", 422)
+            s = item.strip()
+            if s:
+                items.append(s)
+    else:
+        raise PointProfileError("invalid_alias", f"点位 {point_name} 的 aliases 必须是字符串数组", 422)
+
+    out: list[str] = []
+    seen_norm: set[str] = set()
+    for a in items:
+        if len(a) > _MAX_ALIAS_LEN:
+            raise PointProfileError(
+                "invalid_alias",
+                f"点位 {point_name} 的别名「{a[:12]}…」过长（最多 {_MAX_ALIAS_LEN} 个字符）",
+                422,
+            )
+        norm_k = strip_spoken_station_suffix(a).casefold()
+        if not norm_k:
+            continue
+        if norm_k in seen_norm:
+            continue
+        seen_norm.add(norm_k)
+        out.append(a)
+    if len(out) > _MAX_ALIASES_PER_POINT:
+        raise PointProfileError(
+            "invalid_alias",
+            f"点位 {point_name} 最多配置 {_MAX_ALIASES_PER_POINT} 个别名",
+            422,
+        )
+    return out
+
+
 def validate_point_profiles(
     points_raw: Any,
     *,
     valid_point_names: list[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """校验并规范化点位取/放货工艺配置字典。"""
+    """校验并规范化点位别名与取/放货工艺配置字典。"""
     if points_raw is None:
         return {}
     if not isinstance(points_raw, dict):
@@ -130,6 +175,17 @@ def validate_point_profiles(
 
     cleaned: dict[str, dict[str, Any]] = {}
     seen_lower: dict[str, str] = {}
+    seen_alias_norm: dict[str, str] = {}
+
+    # 建立地图正式点名索引，防止别名与其他正式点名冲突
+    official_by_norm: dict[str, str] = {}
+    if valid_point_names:
+        for vp in valid_point_names:
+            s = str(vp or "").strip()
+            if not s:
+                continue
+            official_by_norm.setdefault(s.casefold(), s)
+            official_by_norm.setdefault(strip_spoken_station_suffix(s).casefold(), s)
 
     for raw_pt, raw_cfg in points_raw.items():
         pt = str(raw_pt or "").strip()
@@ -138,12 +194,13 @@ def validate_point_profiles(
         if not isinstance(raw_cfg, dict):
             raise PointProfileError("invalid_point_config", f"点位 {pt} 的配置必须是对象", 422)
 
+        aliases = _parse_aliases(raw_cfg.get("aliases"), pt)
         pick_raw = raw_cfg.get("pick") if isinstance(raw_cfg.get("pick"), dict) else {}
         place_raw = raw_cfg.get("place") if isinstance(raw_cfg.get("place"), dict) else {}
         pick_enabled = bool(pick_raw.get("enabled", False))
         place_enabled = bool(place_raw.get("enabled", False))
 
-        if not pick_enabled and not place_enabled:
+        if not aliases and not pick_enabled and not place_enabled:
             continue
 
         canonical_pt = _match_point_ci(pt, valid_point_names)
@@ -154,6 +211,27 @@ def validate_point_profiles(
         if low_pt in seen_lower:
             raise PointProfileError("duplicate_point", f"存在重复点位配置：{canonical_pt}", 422)
         seen_lower[low_pt] = canonical_pt
+
+        # ---- 校验别名全图唯一且不与其他点位正式名冲突 ----
+        for alias in aliases:
+            for key_norm in {alias.casefold(), strip_spoken_station_suffix(alias).casefold()}:
+                if not key_norm:
+                    continue
+                other_official = official_by_norm.get(key_norm)
+                if other_official and other_official.lower() != low_pt:
+                    raise PointProfileError(
+                        "alias_conflict",
+                        f"点位 {canonical_pt} 的别名「{alias}」与地图点位 {other_official} 冲突",
+                        422,
+                    )
+                prev_owner = seen_alias_norm.get(key_norm)
+                if prev_owner and prev_owner.lower() != low_pt:
+                    raise PointProfileError(
+                        "alias_conflict",
+                        f"点位 {canonical_pt} 的别名「{alias}」与点位 {prev_owner} 的别名冲突",
+                        422,
+                    )
+                seen_alias_norm[key_norm] = canonical_pt
 
         # ---- 校验取货工艺 ----
         if pick_enabled:
@@ -271,7 +349,7 @@ def validate_point_profiles(
         else:
             place_clean = _default_place()
 
-        cleaned[canonical_pt] = {"pick": pick_clean, "place": place_clean}
+        cleaned[canonical_pt] = {"aliases": aliases, "pick": pick_clean, "place": place_clean}
 
     return cleaned
 
@@ -378,6 +456,23 @@ class PointProfileStore:
             if k.lower() == low and isinstance(v, dict):
                 return v
         return None
+
+    def get_aliases(self, map_entry: str) -> dict[str, list[str]]:
+        """返回指定地图的点位别名映射：{点位名: [别名1, ...]}。"""
+        if not map_entry:
+            return {}
+        doc = self.get(map_entry)
+        points = doc.get("points") or {}
+        out: dict[str, list[str]] = {}
+        for pt, cfg in points.items():
+            if not isinstance(cfg, dict):
+                continue
+            raw_aliases = cfg.get("aliases")
+            if isinstance(raw_aliases, list):
+                cleaned = [str(a).strip() for a in raw_aliases if isinstance(a, str) and str(a).strip()]
+                if cleaned:
+                    out[pt] = cleaned
+        return out
 
 
 def resolve_active_map_entry(vehicle_maps: Any = None, state_map_name: str = "") -> str:

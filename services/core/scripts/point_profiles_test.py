@@ -204,6 +204,25 @@ def main() -> int:
             ),
             "point_not_found",
         ),
+        (
+            "别名与其他正式点位名冲突",
+            lambda: validate_point_profiles(
+                {"p1": {"aliases": ["p4"]}},
+                valid_point_names=valid_pts,
+            ),
+            "alias_conflict",
+        ),
+        (
+            "不同点位别名冲突（含去尾部点字）",
+            lambda: validate_point_profiles(
+                {
+                    "p1": {"aliases": ["叉车区一号库位点"]},
+                    "p4": {"aliases": ["叉车区一号库位"]},
+                },
+                valid_point_names=valid_pts,
+            ),
+            "alias_conflict",
+        ),
     ]
     for title, fn, code in err_cases:
         ok, detail = expect_err(fn, code)
@@ -280,12 +299,16 @@ def main() -> int:
                         }
                     },
                     "p1": {
+                        "aliases": ["叉车区一号库位点", "一号库位"],
                         "place": {
                             "enabled": True,
                             "approach_point": "p1_pre",
                             "pre_drop_height": 180,
                             "drop_height": 95,
                         }
+                    },
+                    "p1_pre": {
+                        "aliases": ["一号前置"]
                     },
                 }
             },
@@ -326,6 +349,13 @@ def main() -> int:
             "5f.resolve_active_map_entry解析当前激活地图",
             resolve_active_map_entry(vmaps, "") == "warehouse.json"
             and resolve_active_map_entry(vmaps, "warehouse") == "warehouse.json",
+        )
+        aliases_loaded = pstore.get_aliases("warehouse.json")
+        check(
+            "5g.纯别名点位与工艺点位别名持久化读取",
+            aliases_loaded.get("p1") == ["叉车区一号库位点", "一号库位"]
+            and aliases_loaded.get("p1_pre") == ["一号前置"],
+            f"aliases={aliases_loaded}",
         )
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)

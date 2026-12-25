@@ -163,6 +163,7 @@ def sanitize_slots(
     slots: dict,
     cfg: dict | None,
     map_names: list[str] | None = None,
+    point_aliases: dict[str, list[str]] | None = None,
 ) -> dict:
     """LLM 事后校正：高度/速度夹紧；站点名优先对齐地图，否则剥「点」并 ASCII 小写。不改入参。"""
     out = dict(slots or {})
@@ -208,7 +209,7 @@ def sanitize_slots(
     for key in ("start_name", "target_name", "goal"):
         v = out.get(key)
         if isinstance(v, str) and v.strip() and v != "auto":
-            out[key] = resolve_station_name(v, map_names)
+            out[key] = resolve_station_name(v, map_names, aliases=point_aliases)
     return out
 
 
@@ -287,6 +288,7 @@ async def parse_intent(
 
     max_n = clamp_max_intents((cfg or {}).get("nlu", {}).get("max_intents", 5))
     map_names = (map_context or {}).get("points") if isinstance(map_context, dict) else None
+    point_aliases = (map_context or {}).get("point_aliases") if isinstance(map_context, dict) else None
     valid = []
     for e in extracted:
         name = e.get("intent")
@@ -297,7 +299,7 @@ async def parse_intent(
             continue
         valid.append({
             "name": name,
-            "slots": sanitize_slots(name, slots, cfg, map_names=map_names),
+            "slots": sanitize_slots(name, slots, cfg, map_names=map_names, point_aliases=point_aliases),
             "raw_text": text,
         })
         if len(valid) >= max_n:
