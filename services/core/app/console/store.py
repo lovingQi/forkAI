@@ -62,9 +62,29 @@ class ConsoleStore:
         self._atomic(self.root / "setup.json", state)
         return state
 
-    def add_backup(self, client_id: str, values: dict) -> str:
+    def add_backup(
+        self,
+        client_id: str,
+        values: dict | None = None,
+        *,
+        kind: str = "runtime",
+        target: str = "",
+        summary: str = "",
+        content: str | None = None,
+    ) -> str:
         bid = f"{now_ms()}-{uuid.uuid4().hex[:8]}"
-        payload = {"id": bid, "ts": now_ms(), "clientId": client_id, "values": values}
+        payload: dict = {
+            "id": bid,
+            "ts": now_ms(),
+            "clientId": client_id,
+            "kind": kind or "runtime",
+            "target": target,
+            "summary": summary,
+        }
+        if values is not None:
+            payload["values"] = values
+        if content is not None:
+            payload["content"] = content
         self._atomic(self._backup_dir / f"{bid}.json", payload)
         self._prune()
         return bid
@@ -85,8 +105,51 @@ class ConsoleStore:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 continue
-            items.append({"id": data.get("id") or path.stem, "ts": data.get("ts") or 0, "clientId": data.get("clientId") or ""})
+            kind = str(data.get("kind") or ("file" if "content" in data and "values" not in data else "runtime"))
+            target = str(data.get("target") or "")
+            if not target and isinstance(data.get("values"), dict):
+                target = ",".join(sorted(data["values"].keys()))
+            items.append(
+                {
+                    "id": data.get("id") or path.stem,
+                    "ts": data.get("ts") or 0,
+                    "clientId": data.get("clientId") or "",
+                    "kind": kind,
+                    "target": target,
+                    "summary": str(data.get("summary") or ""),
+                }
+            )
         return items
+
+    def get_pending_restart(self) -> dict:
+        path = self.root / "params_pending_restart.json"
+        if not path.is_file():
+            return {"pending": False, "targets": [], "updatedAt": 0}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {"pending": False, "targets": [], "updatedAt": 0}
+        targets = data.get("targets") if isinstance(data.get("targets"), list) else []
+        return {
+            "pending": bool(targets),
+            "targets": [str(t) for t in targets if str(t).strip()],
+            "updatedAt": int(data.get("updatedAt") or 0),
+        }
+
+    def mark_pending_restart(self, target: str) -> dict:
+        cur = self.get_pending_restart()
+        targets = list(cur["targets"])
+        label = str(target or "").strip()
+        if label and label not in targets:
+            targets.append(label)
+        state = {"pending": bool(targets), "targets": targets, "updatedAt": now_ms()}
+        self._atomic(self.root / "params_pending_restart.json", state)
+        return state
+
+    def clear_pending_restart(self) -> dict:
+        state = {"pending": False, "targets": [], "updatedAt": now_ms()}
+        self._atomic(self.root / "params_pending_restart.json", state)
+        return state
 
     def read_backup(self, backup_id: str) -> dict | None:
         if not _BACKUP_ID.match(str(backup_id or "")):

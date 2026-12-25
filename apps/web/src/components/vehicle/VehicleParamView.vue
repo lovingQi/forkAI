@@ -1,12 +1,45 @@
 <template>
   <div ref="hostEl" class="vehicle-view" data-testid="vehicle-param-view" :data-draft="drafting ? '1' : '0'">
-    <div class="tools">
-      <el-button size="small" @click="showTop">俯视</el-button>
-      <el-button size="small" @click="showPerspective">三维</el-button>
+    <div class="hud-top">
+      <div class="legend">
+        <span class="chip outer">
+          <i class="dot" />
+          外圈 &gt; {{ avoidSpeedText.fast }} mm/s
+        </span>
+        <span class="chip inner">
+          <i class="dot" />
+          内圈 &lt; {{ avoidSpeedText.slow }} mm/s
+        </span>
+        <span class="chip body">
+          <i class="dot" />
+          车体包络
+        </span>
+        <span v-if="drafting" class="chip draft">虚线：待保存草稿</span>
+      </div>
+      <div class="tools">
+        <el-button size="small" :type="showLasers ? 'primary' : 'default'" plain @click="toggleLasers">
+          {{ showLasers ? '激光:开' : '激光:关' }}
+        </el-button>
+        <el-button size="small" @click="showTop">俯视</el-button>
+        <el-button size="small" @click="showPerspective">三维</el-button>
+      </div>
     </div>
+
+    <div v-if="showLasers && activeLaserBadges.length" class="laser-bar">
+      <span
+        v-for="item in activeLaserBadges"
+        :key="item.name"
+        class="laser-chip"
+        :style="{ borderColor: item.hex, color: item.hex }"
+      >
+        <i class="dot" :style="{ background: item.hex }" />
+        {{ item.label }}
+      </span>
+    </div>
+
     <p v-if="note" class="note">{{ note }}</p>
     <div class="hints">
-      <p>按已保存参数示意，实际保护范围以车端为准</p>
+      <p>按已保存参数示意（虚线为未保存草稿），实际保护范围以车端为准</p>
       <p v-if="mismatch">参数车体 {{ mismatch.param }} mm，模型 {{ mismatch.model }} mm，避障框按参数绘制</p>
     </div>
   </div>
@@ -16,7 +49,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import type { ParamSection } from '@/api/console'
+import type { ParamSection, RosLaserPreview } from '@/api/console'
 import { disposeVehicle, loadVehicleModel, robotCenterZ, type VehicleModel } from '@/vehicle/model'
 import {
   buildAvoidBoxes,
@@ -26,25 +59,64 @@ import {
   type LaserInput
 } from '@/vehicle/overlays'
 
-const LASERS = ['laser', 'laser_back', 'laser_left', 'laser_right', 'laser_top'] as const
-const LASER_COLOR: Record<string, number> = {
-  laser: 0x38bdf8,
-  laser_back: 0xf472b6,
-  laser_left: 0xc084fc,
-  laser_right: 0xa3e635,
-  laser_top: 0xfbbf24
+const LASERS = [
+  'laser',
+  'laser_back',
+  'laser1',
+  'laser2',
+  'midback_left',
+  'midback_right',
+  'laser_left',
+  'laser_right',
+  'laser_top'
+] as const
+
+const LASER_META: Record<string, { color: number; hex: string; label: string }> = {
+  laser: { color: 0x38bdf8, hex: '#38bdf8', label: '主激光' },
+  laser_back: { color: 0xf472b6, hex: '#f472b6', label: '后激光' },
+  laser1: { color: 0xc084fc, hex: '#c084fc', label: '左激光' },
+  laser2: { color: 0xa3e635, hex: '#a3e635', label: '右激光' },
+  midback_left: { color: 0x2dd4bf, hex: '#2dd4bf', label: '后左激光' },
+  midback_right: { color: 0xfb923c, hex: '#fb923c', label: '后右激光' },
+  laser_left: { color: 0xc084fc, hex: '#c084fc', label: '左激光' },
+  laser_right: { color: 0xa3e635, hex: '#a3e635', label: '右激光' },
+  laser_top: { color: 0xfbbf24, hex: '#fbbf24', label: '顶激光' },
+  'ros:front': { color: 0x38bdf8, hex: '#38bdf8', label: 'ROS前激光' },
+  'ros:back': { color: 0xf472b6, hex: '#f472b6', label: 'ROS后激光' },
+  'ros:left': { color: 0xc084fc, hex: '#c084fc', label: 'ROS左激光' },
+  'ros:right': { color: 0xa3e635, hex: '#a3e635', label: 'ROS右激光' },
+  'ros:back_left': { color: 0x2dd4bf, hex: '#2dd4bf', label: 'ROS后左' },
+  'ros:back_right': { color: 0xfb923c, hex: '#fb923c', label: 'ROS后右' }
 }
 
 const props = defineProps<{
   sections: Record<string, ParamSection>
   drafts?: Record<string, Record<string, unknown>>
+  fileDrafts?: Record<string, Record<string, unknown>>
+  rosLasers?: Record<string, RosLaserPreview>
   focus?: { section: string; key: string } | null
 }>()
 
 const hostEl = ref<HTMLElement | null>(null)
 const note = ref('')
 const mismatch = ref<{ param: string; model: string } | null>(null)
-const drafting = computed(() => Object.values(props.drafts || {}).some((section) => Object.keys(section).length > 0))
+const showLasers = ref(true)
+
+const drafting = computed(() => {
+  const rt = Object.values(props.drafts || {}).some((section) => Object.keys(section).length > 0)
+  const ft = Object.values(props.fileDrafts || {}).some((file) => Object.keys(file).length > 0)
+  return rt || ft
+})
+
+const avoidSpeedText = computed(() => {
+  const src = sectionDirty('avoid') ? 'draft' : 'saved'
+  const slow = read('avoid', 'clearance_slow_vel', src)
+  const fast = read('avoid', 'clearance_fast_vel', src)
+  return {
+    slow: Number.isFinite(slow) ? String(slow) : '-',
+    fast: Number.isFinite(fast) ? String(fast) : '-'
+  }
+})
 
 let renderer: THREE.WebGLRenderer | null = null
 let scene: THREE.Scene | null = null
@@ -88,11 +160,16 @@ function avoidInput(source: 'saved' | 'draft'): AvoidInput {
   }
 }
 
+function hasRosLaserPreview(): boolean {
+  return Object.values(props.rosLasers || {}).some((item) => item && item.enable)
+}
+
 function laserEnabled(name: string, source: 'saved' | 'draft'): boolean {
   if (!props.sections[name]) return false
   if (!props.sections.robot) return true
   if (name === 'laser') return true
-  if (name === 'laser_back') return flag('robot', 'has_backLaser', source)
+  if (name === 'laser_back') return flag('robot', 'has_backLaser', source) || !!props.sections.laser_back
+  if (name === 'laser1' || name === 'laser2' || name === 'midback_left' || name === 'midback_right') return true
   if (name === 'laser_left' || name === 'laser_right') return flag('robot', 'has_sideLaser', source)
   if (name === 'laser_top') return flag('robot', 'has_topLaser', source)
   return false
@@ -105,17 +182,61 @@ function laserInput(name: string, source: 'saved' | 'draft'): LaserInput {
     posTh: read(name, 'pos_th', source),
     angleMin: read(name, 'angle_min', source),
     angleMax: read(name, 'angle_max', source),
-    ignore: String(source === 'draft' && props.drafts?.[name]?.angle_ignore !== undefined
-      ? props.drafts[name].angle_ignore
-      : props.sections[name]?.items.angle_ignore?.default || ''),
+    ignore: String(
+      source === 'draft' && props.drafts?.[name]?.angle_ignore !== undefined
+        ? props.drafts[name].angle_ignore
+        : props.sections[name]?.items.angle_ignore?.default || ''
+    ),
     rangeMin: read(name, 'range_min', source),
     rangeMax: read(name, 'range_max', source),
     flipped: flag(name, 'flipped', source)
   }
 }
 
+function rosLaserInput(name: string, item: RosLaserPreview): LaserInput {
+  const fDraft = props.fileDrafts?.['jarvis/sensors/lasers.json'] || {}
+  const angleMin = fDraft[`${name}.scan_start_angle`] !== undefined ? Number(fDraft[`${name}.scan_start_angle`]) : item.angle_min
+  const angleMax = fDraft[`${name}.scan_end_angle`] !== undefined ? Number(fDraft[`${name}.scan_end_angle`]) : item.angle_max
+  const deltaYaw = fDraft[`${name}.delta_yaw_deg`] !== undefined ? Number(fDraft[`${name}.delta_yaw_deg`]) : 0
+  return {
+    posX: item.x_m * 1000,
+    posY: item.y_m * 1000,
+    posTh: item.yaw_deg + (Number.isFinite(deltaYaw) ? deltaYaw : 0),
+    angleMin,
+    angleMax,
+    ignore: '',
+    rangeMin: item.range_min,
+    rangeMax: item.range_max,
+    flipped: item.flipped
+  }
+}
+
+const activeLaserBadges = computed(() => {
+  const list: { name: string; label: string; hex: string }[] = []
+  if (hasRosLaserPreview()) {
+    for (const [k, v] of Object.entries(props.rosLasers || {})) {
+      if (!v?.enable) continue
+      const meta = LASER_META[`ros:${k}`] || { label: k, hex: '#38bdf8' }
+      list.push({ name: `ros:${k}`, label: meta.label, hex: meta.hex })
+    }
+    return list
+  }
+  for (const name of LASERS) {
+    if (!laserEnabled(name, 'saved')) continue
+    const meta = LASER_META[name] || { label: name, hex: '#38bdf8' }
+    list.push({ name, label: meta.label, hex: meta.hex })
+  }
+  return list
+})
+
 function sectionDirty(name: string): boolean {
   return Object.keys(props.drafts?.[name] || {}).length > 0
+}
+
+function toggleLasers() {
+  showLasers.value = !showLasers.value
+  drawOverlays()
+  render()
 }
 
 function disposeObject(object: THREE.Object3D) {
@@ -134,12 +255,15 @@ function disposeObject(object: THREE.Object3D) {
 function dimFor(section: string, role: string): number {
   const focus = props.focus
   if (!focus || !focus.section) return 1
+  if (focus.section === 'laser' && (section.startsWith('laser') || section.startsWith('midback_') || section.startsWith('ros:'))) {
+    return 1
+  }
   if (focus.section !== section) return 0.25
   if (!focus.key) return 1
   if (section === 'avoid') {
     if (focus.key.endsWith('_min')) return role === 'inner' ? 1 : 0.25
     if (focus.key.endsWith('_max')) return role === 'outer' ? 1 : 0.25
-    if (focus.key === 'clearance_fast_vel' || focus.key === 'clearance_slow_vel') return role === 'speed' ? 1 : 0.25
+    if (focus.key === 'clearance_fast_vel' || focus.key === 'clearance_slow_vel') return role === 'inner' || role === 'outer' ? 1 : 0.25
     return 1
   }
   if (section === 'robot') return focus.key.startsWith('size_') ? (role === 'body' ? 1 : 0.25) : 1
@@ -178,7 +302,6 @@ function rememberOpacity(root: THREE.Object3D) {
 }
 
 function lengthFrontMm(): number {
-  // 编辑草稿优先，否则用已保存值；都无效时返回 NaN，避免误用轮距中点对齐
   const draft = sectionDirty('robot') ? read('robot', 'size_length_front', 'draft') : NaN
   if (Number.isFinite(draft) && draft > 0) return draft
   const saved = read('robot', 'size_length_front', 'saved')
@@ -203,30 +326,54 @@ function drawOverlays() {
   }
   const overlays = new THREE.Group()
   overlays.name = 'overlays'
-  const ranges: number[] = []
-  for (const name of LASERS) {
-    for (const source of ['saved', 'draft'] as const) {
-      if (!laserEnabled(name, source)) continue
-      ranges.push(laserInput(name, source).rangeMax)
+
+  overlays.add(buildAvoidBoxes(avoidInput('saved'), false, false))
+  if (sectionDirty('avoid') || sectionDirty('robot')) {
+    overlays.add(buildAvoidBoxes(avoidInput('draft'), true, false))
+  }
+
+  if (showLasers.value) {
+    const useRos = hasRosLaserPreview()
+    const ranges: number[] = []
+    if (useRos) {
+      for (const item of Object.values(props.rosLasers || {})) {
+        if (item?.enable) ranges.push(item.range_max)
+      }
+      const scale = laserScale(ranges)
+      for (const [k, item] of Object.entries(props.rosLasers || {})) {
+        if (!item?.enable) continue
+        const color = LASER_META[`ros:${k}`]?.color ?? 0x38bdf8
+        const fan = buildLaserFan(rosLaserInput(k, item), scale, false, color, false)
+        fan.userData.section = `ros:${k}`
+        fan.userData.role = 'laser'
+        overlays.add(fan)
+      }
+    } else {
+      for (const name of LASERS) {
+        for (const source of ['saved', 'draft'] as const) {
+          if (!laserEnabled(name, source)) continue
+          ranges.push(laserInput(name, source).rangeMax)
+        }
+      }
+      const scale = laserScale(ranges)
+      for (const name of LASERS) {
+        const color = LASER_META[name]?.color ?? 0x38bdf8
+        if (laserEnabled(name, 'saved')) {
+          const fan = buildLaserFan(laserInput(name, 'saved'), scale, false, color, false)
+          fan.userData.section = name
+          fan.userData.role = 'laser'
+          overlays.add(fan)
+        }
+        if (sectionDirty(name) && laserEnabled(name, 'draft')) {
+          const fan = buildLaserFan(laserInput(name, 'draft'), scale, true, color, false)
+          fan.userData.section = name
+          fan.userData.role = 'laser'
+          overlays.add(fan)
+        }
+      }
     }
   }
-  const scale = laserScale(ranges)
-  overlays.add(buildAvoidBoxes(avoidInput('saved'), false))
-  if (sectionDirty('avoid') || sectionDirty('robot')) overlays.add(buildAvoidBoxes(avoidInput('draft'), true))
-  for (const name of LASERS) {
-    if (laserEnabled(name, 'saved')) {
-      const fan = buildLaserFan(laserInput(name, 'saved'), scale, false, LASER_COLOR[name])
-      fan.userData.section = name
-      fan.userData.role = 'laser'
-      overlays.add(fan)
-    }
-    if (sectionDirty(name) && laserEnabled(name, 'draft')) {
-      const fan = buildLaserFan(laserInput(name, 'draft'), scale, true, LASER_COLOR[name])
-      fan.userData.section = name
-      fan.userData.role = 'laser'
-      overlays.add(fan)
-    }
-  }
+
   rememberOpacity(overlays)
   applyFocus(overlays)
   content.add(overlays)
@@ -243,7 +390,7 @@ function updateMismatch() {
   const rear = read('robot', 'size_length_rear', 'saved')
   const modelW = Math.round((vehicle.bounds.max.x - vehicle.bounds.min.x) * 1000)
   const modelL = Math.round((vehicle.bounds.max.z - vehicle.bounds.min.z) * 1000)
-  if (![width, front, rear].every(Number.isFinite) || Math.abs(modelW - width) <= 100 && Math.abs(modelL - (front + rear)) <= 100) {
+  if (![width, front, rear].every(Number.isFinite) || (Math.abs(modelW - width) <= 100 && Math.abs(modelL - (front + rear)) <= 100)) {
     mismatch.value = null
     return
   }
@@ -261,7 +408,7 @@ function showTop() {
   const { center, size } = frameOf(content)
   const span = Math.max(size.x, size.z, 1)
   camera.up.set(0, 0, 1)
-  camera.position.set(center.x, center.y + span * 0.9, center.z)
+  camera.position.set(center.x, center.y + span * 0.95, center.z)
   controls.target.copy(center)
   controls.update()
   render()
@@ -333,7 +480,6 @@ async function boot() {
       if (mesh.isMesh) mesh.castShadow = false
     })
     content.add(model.root)
-    // 参数可能比 GLB 更晚到；没前段长度时先不按轮距中点硬摆，等 watch 再对齐
     if (placeVehicle()) {
       note.value = ''
       showTop()
@@ -345,19 +491,25 @@ async function boot() {
   }
 }
 
-watch(() => [props.sections, props.drafts, props.focus], () => {
-  const waiting = note.value === '等待车体尺寸参数…'
-  const placed = placeVehicle()
-  if (placed && waiting) {
-    note.value = ''
-    showTop()
-  }
-  drawOverlays()
-  render()
-}, { deep: true })
+watch(
+  () => [props.sections, props.drafts, props.fileDrafts, props.rosLasers, props.focus],
+  () => {
+    const waiting = note.value === '等待车体尺寸参数…'
+    const placed = placeVehicle()
+    if (placed && waiting) {
+      note.value = ''
+      showTop()
+    }
+    drawOverlays()
+    render()
+  },
+  { deep: true }
+)
 
 onMounted(() => {
-  frame = requestAnimationFrame(() => { void boot() })
+  frame = requestAnimationFrame(() => {
+    void boot()
+  })
 })
 onBeforeUnmount(() => {
   stopped = true
@@ -371,9 +523,121 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.vehicle-view { position: relative; width: 100%; height: 100%; min-height: 360px; background: #0c120e; }
-.tools { position: absolute; top: 8px; right: 8px; z-index: 2; display: flex; gap: 8px; }
-.note { position: absolute; left: 12px; top: 12px; z-index: 2; margin: 0; color: #fbbf24; }
-.hints { position: absolute; left: 12px; bottom: 8px; z-index: 2; margin: 0; color: var(--hud-muted, #7f8f84); font-size: 12px; }
-.hints p { margin: 0; }
+.vehicle-view {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 360px;
+  background: #0c120e;
+  border: 1px solid rgba(182, 255, 59, 0.16);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.hud-top {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  z-index: 3;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  pointer-events: none;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  pointer-events: auto;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: rgba(12, 18, 14, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+  backdrop-filter: blur(4px);
+}
+.chip .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.chip.outer .dot {
+  background: #facc15;
+}
+.chip.inner .dot {
+  background: #f87171;
+}
+.chip.body .dot {
+  background: #94a3b8;
+}
+.chip.draft {
+  border-color: rgba(182, 255, 59, 0.55);
+  color: #b6ff3b;
+}
+.tools {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+  pointer-events: auto;
+}
+.laser-bar {
+  position: absolute;
+  left: 8px;
+  top: 44px;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 72%;
+  pointer-events: none;
+}
+.laser-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: rgba(12, 18, 14, 0.78);
+  border: 1px solid;
+}
+.laser-chip .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.note {
+  position: absolute;
+  left: 12px;
+  top: 80px;
+  z-index: 2;
+  margin: 0;
+  color: #fbbf24;
+  font-size: 12px;
+}
+.hints {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 8px;
+  z-index: 2;
+  margin: 0;
+  color: var(--hud-muted, #94a3b8);
+  font-size: 11px;
+  background: rgba(12, 18, 14, 0.65);
+  padding: 4px 8px;
+  border-radius: 4px;
+}
+.hints p {
+  margin: 0;
+  line-height: 1.45;
+}
 </style>

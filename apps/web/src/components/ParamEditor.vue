@@ -1,9 +1,27 @@
 <template>
   <div class="param-editor">
-    <div v-for="(meta, key) in items" :key="key" class="row" @focusin="emit('focus', String(key))" @click="emit('focus', String(key))">
+    <div
+      v-for="(meta, key) in visibleItems"
+      :key="key"
+      class="row"
+      :class="{ changed: isChanged(String(key), meta) }"
+      @focusin="emit('focus', String(key))"
+      @click="emit('focus', String(key))"
+    >
       <div class="label">
-        <strong>{{ meta.name_zh || key }}</strong>
-        <span>{{ meta.desc_zh || meta.desc || '' }}</span>
+        <div class="title-line">
+          <strong>{{ meta.name_zh || key }}</strong>
+          <code class="raw-key">{{ key }}</code>
+          <span v-if="meta.unit" class="unit">{{ meta.unit }}</span>
+          <span v-if="meta.effect === 'immediate'" class="eff immediate">实时</span>
+          <span v-else-if="meta.effect" class="eff restart">需重启</span>
+        </div>
+        <span class="desc">
+          {{ meta.desc_zh || meta.desc || '' }}
+          <template v-if="meta.ranges && meta.ranges.length >= 2">
+            （范围 {{ meta.ranges[0] }} ~ {{ meta.ranges[1] }}{{ meta.unit ? ' ' + meta.unit : '' }}）
+          </template>
+        </span>
       </div>
       <div class="field">
         <el-switch
@@ -23,15 +41,38 @@
           @change="onNumber(key, $event)"
         />
         <el-input v-else :model-value="String(draft[key] ?? '')" :disabled="!canEdit(meta)" @input="onText(key, $event)" />
+        <el-button
+          v-if="editing && isChanged(String(key), meta)"
+          link
+          size="small"
+          type="warning"
+          @click.stop="resetOne(String(key), meta)"
+        >
+          撤销
+        </el-button>
       </div>
     </div>
-    <el-button v-if="editing" type="primary" :disabled="!diff.length" @click="dialog = true">保存</el-button>
-    <el-dialog v-model="dialog" title="确认参数改动" width="560px">
+
+    <div v-if="editing" class="actions">
+      <span v-if="diff.length" class="diff-count">本段已修改 {{ diff.length }} 项</span>
+      <el-button v-if="diff.length" size="small" @click="resetAll">还原</el-button>
+      <el-button type="primary" :disabled="!diff.length" @click="dialog = true">保存</el-button>
+    </div>
+
+    <el-dialog v-model="dialog" title="确认参数改动" width="620px">
+      <el-alert
+        v-if="hasRestartEffect"
+        type="warning"
+        :closable="false"
+        show-icon
+        title="保存后需重启 urobot.service 才会完全生效"
+        style="margin-bottom: 12px"
+      />
       <el-table :data="diff" size="small">
-        <el-table-column prop="section" label="段" width="100" />
+        <el-table-column prop="section" label="段" width="110" />
         <el-table-column prop="name" label="参数" />
-        <el-table-column prop="from" label="原值" />
-        <el-table-column prop="to" label="新值" />
+        <el-table-column prop="from" label="原值" width="110" />
+        <el-table-column prop="to" label="新值" width="110" />
       </el-table>
       <template #footer>
         <el-button @click="dialog = false">取消</el-button>
@@ -49,6 +90,8 @@ const props = defineProps<{
   section: string
   items: Record<string, ParamItem>
   editing: boolean
+  filter?: string
+  onlyChanged?: boolean
 }>()
 const emit = defineEmits<{
   submit: [changes: Record<string, any>]
@@ -61,6 +104,9 @@ const dialog = ref(false)
 watch(
   () => props.items,
   (items) => {
+    for (const k of Object.keys(draft)) {
+      if (!(k in (items || {}))) delete draft[k]
+    }
     for (const [key, meta] of Object.entries(items || {})) draft[key] = meta.default
   },
   { immediate: true, deep: true }
@@ -89,9 +135,34 @@ function range(meta: ParamItem): [number | undefined, number | undefined] {
 function same(a: any, b: any) {
   return a === b || (typeof a === 'number' && typeof b === 'number' && a === b)
 }
+function isChanged(key: string, meta: ParamItem) {
+  return !!meta.editable && !same(draft[key], meta.default)
+}
+function resetOne(key: string, meta: ParamItem) {
+  draft[key] = meta.default
+}
+function resetAll() {
+  for (const [key, meta] of Object.entries(props.items || {})) {
+    draft[key] = meta.default
+  }
+}
+
+const visibleItems = computed(() => {
+  const kw = (props.filter || '').trim().toLowerCase()
+  const out: Record<string, ParamItem> = {}
+  for (const [key, meta] of Object.entries(props.items || {})) {
+    if (props.onlyChanged && !isChanged(key, meta)) continue
+    if (kw) {
+      const hay = `${key} ${meta.name_zh || ''} ${meta.desc_zh || ''} ${meta.desc || ''}`.toLowerCase()
+      if (!hay.includes(kw)) continue
+    }
+    out[key] = meta
+  }
+  return out
+})
 
 const diff = computed(() => {
-  const rows: { section: string; key: string; name: string; from: any; to: any }[] = []
+  const rows: { section: string; key: string; name: string; from: any; to: any; effect?: string }[] = []
   for (const [key, meta] of Object.entries(props.items || {})) {
     if (!meta.editable) continue
     if (same(draft[key], meta.default)) continue
@@ -100,11 +171,14 @@ const diff = computed(() => {
       key,
       name: meta.name_zh || key,
       from: meta.default,
-      to: draft[key]
+      to: draft[key],
+      effect: meta.effect
     })
   }
   return rows
 })
+
+const hasRestartEffect = computed(() => diff.value.some((r) => r.effect !== 'immediate'))
 
 watch(diff, (rows) => {
   const changes: Record<string, any> = {}
@@ -124,21 +198,80 @@ function confirm() {
 .param-editor {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 .row {
   display: grid;
-  grid-template-columns: minmax(180px, 1fr) minmax(160px, 240px);
+  grid-template-columns: minmax(200px, 1fr) minmax(170px, 240px);
   gap: 12px;
   align-items: center;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+}
+.row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+.row.changed {
+  border-color: rgba(182, 255, 59, 0.4);
+  background: rgba(182, 255, 59, 0.05);
 }
 .label {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
-.label span {
+.title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.raw-key {
+  font-size: 11px;
+  color: #94a3b8;
+  background: rgba(255, 255, 255, 0.06);
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+.unit {
+  font-size: 11px;
+  color: #38bdf8;
+}
+.eff {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+.eff.immediate {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+}
+.eff.restart {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+}
+.desc {
   color: var(--hud-muted, #7f8f84);
   font-size: 12px;
+  line-height: 1.35;
+}
+.field {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 6px;
+}
+.diff-count {
+  font-size: 12px;
+  color: #b6ff3b;
 }
 </style>

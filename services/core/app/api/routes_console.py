@@ -22,6 +22,8 @@ def _service_result(result: dict):
         payload.update({k: v for k, v in result.items() if k not in ("ok", "status", "error")})
         return payload
     body = {"succeed": False, "error": result.get("error")}
+    if result.get("message"):
+        body["message"] = result["message"]
     if result.get("details") is not None:
         body["details"] = result["details"]
     if result.get("backupId"):
@@ -160,6 +162,54 @@ async def console_restore(request: Request, client_id: str = Depends(auth)):
 @router.get("/api/console/params/log")
 async def console_param_log(request: Request, _client_id: str = Depends(auth)):
     return {"succeed": True, "log": request.app.state.params_svc.read_log()}
+
+
+@router.get("/api/console/params/files/tree")
+async def console_param_files_tree(request: Request, _client_id: str = Depends(auth)):
+    return {"succeed": True, **request.app.state.params_svc.list_file_tree()}
+
+
+@router.get("/api/console/params/files/content")
+async def console_param_file_content(request: Request, path: str = "", _client_id: str = Depends(auth)):
+    return _service_result(request.app.state.params_svc.read_file(path))
+
+
+@router.post("/api/console/params/files/patch")
+async def console_param_file_patch(request: Request, client_id: str = Depends(auth)):
+    body = await read_body(request)
+    result = await request.app.state.params_svc.patch_file(
+        client_id,
+        str(body.get("path") or ""),
+        body.get("patches") or {},
+        bool(body.get("confirm")),
+        expected_sha256=body.get("expectedSha256"),
+        unlock_advanced=bool(body.get("unlockAdvanced")),
+    )
+    return _service_result(result)
+
+
+@router.post("/api/console/params/files/save")
+async def console_param_file_save(request: Request, client_id: str = Depends(auth)):
+    body = await read_body(request)
+    result = await request.app.state.params_svc.save_file(
+        client_id,
+        str(body.get("path") or ""),
+        body.get("content") if isinstance(body.get("content"), str) else "",
+        bool(body.get("confirm")),
+        expected_sha256=body.get("expectedSha256"),
+        unlock_advanced=bool(body.get("unlockAdvanced")),
+    )
+    return _service_result(result)
+
+
+@router.post("/api/console/params/restart-service")
+async def console_param_restart_service(request: Request, client_id: str = Depends(auth)):
+    body = await read_body(request)
+    result = await request.app.state.params_svc.restart_urobot(
+        client_id,
+        bool(body.get("confirm")),
+    )
+    return _service_result(result)
 
 
 @router.get("/api/console/pallet-camera/status")

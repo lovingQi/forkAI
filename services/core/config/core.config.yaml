@@ -212,10 +212,16 @@ console:
       wait: 20
       tolerance: 5
   params:
+    jarvisParamsRoot: /usr/local/urobot/params
+    restartService: urobot.service
     editableSections:
       - avoid
       - laser
+      - laser1
+      - laser2
       - laser_back
+      - midback_left
+      - midback_right
       - laser_left
       - laser_right
       - laser_top

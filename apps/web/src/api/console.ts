@@ -38,7 +38,19 @@ const ERROR_TEXT: Record<string, string> = {
   invalid_params: '参数无效',
   invalid_kiosk: '车载屏口令无效',
   invalid_ticket: '二维码已失效',
-  use_console: '请走控制台接口'
+  use_console: '请走控制台接口',
+  params_root_unavailable: '车端参数目录不可用',
+  invalid_path: '文件路径无效',
+  blocked_path: '该目录受保护，禁止在此修改',
+  blocked_file_type: '该文件类型不支持编辑',
+  file_not_found: '配置文件不存在',
+  file_conflict: '文件已被其他终端修改，请刷新后重试',
+  invalid_json: 'JSON 语法格式错误',
+  json_root_type_mismatch: 'JSON 根节点类型不能变更',
+  advanced_unlock_required: '非白名单文件需先开启高级编辑解锁',
+  restart_unavailable: '当前环境不支持直接重启 urobot.service',
+  restart_timeout: '重启服务超时',
+  restart_failed: '重启服务失败'
 }
 
 export function consoleErrorMessage(e: any): string {
@@ -165,6 +177,8 @@ export type ParamItem = {
   name_zh?: string
   desc?: string
   desc_zh?: string
+  unit?: string
+  effect?: 'immediate' | 'restart_urobot' | string
   type?: string
   ranges?: number[]
   default?: any
@@ -176,29 +190,234 @@ export type ParamSection = {
   items: Record<string, ParamItem>
 }
 
+export type ParamSectionMeta = {
+  title: string
+  group: string
+  effect: 'immediate' | 'restart_urobot' | string
+  desc?: string
+}
+
+export type QuickField = {
+  id: string
+  source: 'runtime' | 'file'
+  section?: string
+  file?: string
+  path?: string
+  key: string
+  name_zh: string
+  desc_zh?: string
+  unit?: string
+  type: 'int' | 'double' | 'bool' | 'string' | string
+  ranges?: number[]
+  default: any
+  editable: boolean
+  effect: 'immediate' | 'restart_urobot' | string
+}
+
+export type QuickGroup = {
+  id: string
+  title: string
+  source: 'runtime' | 'file'
+  section?: string
+  file?: string
+  sha256?: string
+  effect: 'immediate' | 'restart_urobot' | string
+  available: boolean
+  fields: QuickField[]
+}
+
+export type QuickCard = {
+  id: string
+  title: string
+  subtitle: string
+  icon?: string
+  previewFocus?: { section: string; key: string } | null
+  summaries: { label: string; value: any; unit?: string }[]
+  groups: QuickGroup[]
+}
+
+export type RosLaserPreview = {
+  enable: boolean
+  x_m: number
+  y_m: number
+  yaw_deg: number
+  angle_min: number
+  angle_max: number
+  range_min: number
+  range_max: number
+  flipped: boolean
+}
+
+export type PendingRestartState = {
+  pending: boolean
+  targets: string[]
+  updatedAt: number
+}
+
+export type ConsoleParamsResponse = {
+  succeed: boolean
+  sections: Record<string, ParamSection>
+  sectionMeta?: Record<string, ParamSectionMeta>
+  quickCards?: QuickCard[]
+  rosLasers?: Record<string, RosLaserPreview>
+  robotSubType?: string
+  paramsRoot?: string
+  paramsRootAvailable?: boolean
+  pendingRestart?: PendingRestartState
+  restartService?: string
+}
+
 export async function getConsoleParams() {
   const { data } = await http.get('/console/params')
-  return data as { succeed: boolean; sections: Record<string, ParamSection> }
+  return data as ConsoleParamsResponse
 }
 
 export async function applyConsoleParams(changes: Record<string, Record<string, any>>, confirm: boolean) {
   const { data } = await http.post('/console/params', { changes, confirm })
-  return data
+  return data as {
+    succeed: boolean
+    backupId?: string
+    restartRequired?: boolean
+    pendingRestart?: PendingRestartState
+  }
+}
+
+export type ParamBackupItem = {
+  id: string
+  ts: number
+  clientId: string
+  kind?: 'runtime' | 'file' | string
+  target?: string
+  summary?: string
 }
 
 export async function getParamBackups() {
   const { data } = await http.get('/console/params/backups')
-  return data as { backups: { id: string; ts: number; clientId: string }[] }
+  return data as { backups: ParamBackupItem[] }
 }
 
 export async function restoreParamBackup(backupId: string, confirm: boolean) {
   const { data } = await http.post('/console/params/restore', { backupId, confirm })
-  return data
+  return data as {
+    succeed: boolean
+    kind?: string
+    target?: string
+    backupId?: string
+    restartRequired?: boolean
+    pendingRestart?: PendingRestartState
+  }
 }
 
 export async function getParamLog() {
   const { data } = await http.get('/console/params/log')
   return data as { log: Record<string, any>[] }
+}
+
+export type ParamFileNode = {
+  type: 'dir' | 'file'
+  name: string
+  path: string
+  label?: string
+  desc?: string
+  whitelist?: boolean
+  highRisk?: boolean
+  restartScope?: string
+  activeRef?: boolean
+  referencedBy?: string[]
+  legacy?: boolean
+  isJson?: boolean
+  size?: number
+  mtime?: number
+  children?: ParamFileNode[]
+}
+
+export type ParamFileTreeResponse = {
+  succeed: boolean
+  available: boolean
+  root: string
+  rosTree: ParamFileNode[]
+  businessTree: ParamFileNode[]
+  counts: { ros: number; business: number; whitelist: number }
+}
+
+export type ParamFileDetail = {
+  path: string
+  name: string
+  label: string
+  desc: string
+  content: string
+  parsed: any
+  isJson: boolean
+  jsonError?: string
+  sha256: string
+  size: number
+  mtime: number
+  whitelist: boolean
+  writable: boolean
+  advancedWritable: boolean
+  highRisk: boolean
+  restartScope: string
+  activeRef: boolean
+  referencedBy: string[]
+}
+
+export async function getParamFileTree() {
+  const { data } = await http.get('/console/params/files/tree')
+  return data as ParamFileTreeResponse
+}
+
+export async function getParamFileContent(path: string) {
+  const { data } = await http.get('/console/params/files/content', { params: { path } })
+  return data as { succeed: boolean; file: ParamFileDetail }
+}
+
+export async function patchParamFile(body: {
+  path: string
+  patches: Record<string, any>
+  confirm: boolean
+  expectedSha256?: string
+  unlockAdvanced?: boolean
+}) {
+  const { data } = await http.post('/console/params/files/patch', body)
+  return data as {
+    succeed: boolean
+    path: string
+    sha256: string
+    backupId: string
+    restartRequired: boolean
+    pendingRestart?: PendingRestartState
+  }
+}
+
+export async function saveParamFile(body: {
+  path: string
+  content: string
+  confirm: boolean
+  expectedSha256?: string
+  unlockAdvanced?: boolean
+}) {
+  const { data } = await http.post('/console/params/files/save', body)
+  return data as {
+    succeed: boolean
+    path: string
+    sha256: string
+    content: string
+    backupId: string
+    restartRequired: boolean
+    pendingRestart?: PendingRestartState
+  }
+}
+
+export async function restartUrobotService(confirm: boolean) {
+  const { data } = await http.post('/console/params/restart-service', { confirm })
+  return data as {
+    succeed: boolean
+    service: string
+    restartedAt: number
+    estimatedRecoverySec: number
+    pendingRestart?: PendingRestartState
+    message?: string
+  }
 }
 
 export type PalletCameraStatus = {

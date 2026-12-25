@@ -87,7 +87,7 @@ function line(points: THREE.Vector3[], color: number, dashed: boolean): THREE.Li
   return loop
 }
 
-export function buildAvoidBoxes(input: AvoidInput, dashed: boolean): THREE.Group {
+export function buildAvoidBoxes(input: AvoidInput, dashed: boolean, showLabels = false): THREE.Group {
   const group = new THREE.Group()
   group.name = 'avoid'
   const front = input.lengthFrontMm / 1000
@@ -109,11 +109,13 @@ export function buildAvoidBoxes(input: AvoidInput, dashed: boolean): THREE.Group
     inner.userData.role = 'inner'
     inner.userData.section = 'avoid'
     group.add(inner)
-    const label = makeLabel(`低于 ${input.slow} mm/s：内圈`)
-    label.position.set(0, 0.2, front + input.frontMin / 1000)
-    label.userData.role = 'speed'
-    label.userData.section = 'avoid'
-    group.add(label)
+    if (showLabels) {
+      const label = makeLabel(`低于 ${input.slow} mm/s：内圈`)
+      label.position.set(0, 0.2, front + input.frontMin / 1000)
+      label.userData.role = 'speed'
+      label.userData.section = 'avoid'
+      group.add(label)
+    }
   }
   if ([input.frontMax, input.backMax, input.sideMax].every(finite)) {
     const outer = line(
@@ -124,11 +126,13 @@ export function buildAvoidBoxes(input: AvoidInput, dashed: boolean): THREE.Group
     outer.userData.role = 'outer'
     outer.userData.section = 'avoid'
     group.add(outer)
-    const label = makeLabel(`高于 ${input.fast} mm/s：外圈`)
-    label.position.set(0, 0.45, front + input.frontMax / 1000)
-    label.userData.role = 'speed'
-    label.userData.section = 'avoid'
-    group.add(label)
+    if (showLabels) {
+      const label = makeLabel(`高于 ${input.fast} mm/s：外圈`)
+      label.position.set(0, 0.45, front + input.frontMax / 1000)
+      label.userData.role = 'speed'
+      label.userData.section = 'avoid'
+      group.add(label)
+    }
   }
   return group
 }
@@ -190,7 +194,7 @@ function arcLine(start: number, end: number, radius: number, color: number, dash
   return line(points, color, dashed)
 }
 
-export function buildLaserFan(input: LaserInput, scaleK: number, dashed: boolean, color: number): THREE.Group {
+export function buildLaserFan(input: LaserInput, scaleK: number, dashed: boolean, color: number, showLabel = false): THREE.Group {
   const group = new THREE.Group()
   const flip = input.flipped ? -1 : 1
   const origin = (input.posTh * Math.PI) / 180
@@ -216,10 +220,12 @@ export function buildLaserFan(input: LaserInput, scaleK: number, dashed: boolean
     edge.position.copy(fan.position)
     group.add(edge)
   }
-  const mid = (start + end) / 2
-  const label = makeLabel(`${input.rangeMin}–${input.rangeMax} m`)
-  label.position.set(input.posY / 1000 + Math.sin(mid) * outer, 0.3, input.posX / 1000 + Math.cos(mid) * outer)
-  group.add(label)
+  if (showLabel) {
+    const mid = (start + end) / 2
+    const label = makeLabel(`${input.rangeMin}–${input.rangeMax} m`)
+    label.position.set(input.posY / 1000 + Math.sin(mid) * outer, 0.3, input.posX / 1000 + Math.cos(mid) * outer)
+    group.add(label)
+  }
   return group
 }
 
