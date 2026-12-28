@@ -364,6 +364,133 @@ async def main() -> int:
             f"cat={d_drv['category']} sum={drv_sum!r} exp={drv_exp!r}",
         )
 
+        # 9. charge 节点充满停流（battery=100, charing=False, last_route_result=SUCCESS）判 succeeded
+        j9 = FakeJarvis()
+        j9.state["battery"] = 25.0
+        j9.state["charing"] = False
+        j9.state["faults"] = {"active": [], "task_error": None, "last_route_result": None}
+        polls9 = {"n": 0, "rname": ""}
+
+        def _on_start_9(jarvis, route):
+            polls9["rname"] = route["name"]
+            jarvis.state["current_routes"] = {"routes": route["name"], "key": "a", "id": "", "status": "running"}
+            jarvis.state["charing"] = True
+
+        def _on_get_9(jarvis):
+            if polls9["rname"]:
+                polls9["n"] += 1
+                if polls9["n"] >= 3:
+                    jarvis.state["battery"] = 100.0
+                    jarvis.state["charing"] = False
+                    jarvis.state["current_routes"] = {"routes": "TEMP_DEFAULT", "key": "a", "id": "", "status": "running"}
+                    jarvis.state["faults"] = {
+                        "active": [],
+                        "task_error": None,
+                        "last_route_result": {"seq": 10, "routes": polls9["rname"], "state": "SUCCESS"},
+                    }
+
+        j9.on_start_route = _on_start_9
+        j9.on_get_state = _on_get_9
+        store9 = DummyStore(tmp)
+        eng9 = FlowEngine(cfg, store9, j9, DummyBus())
+        st9 = await run_flow_to_end(
+            eng9,
+            store9,
+            {"id": "charge_full_ok", "name": "充满正常收口", "nodes": [{"id": "n1", "type": "charge", "params": {"goal": "auto"}}], "edges": []},
+        )
+        check(
+            "9. charge 节点充满停流(100%, charing=False, SUCCESS)判 succeeded",
+            st9["flowStatus"] == "succeeded" and st9["nodeStates"].get("n1") == "succeeded",
+            f"status={st9['flowStatus']} nodes={st9['nodeStates']} lf={st9.get('lastFailure')}",
+        )
+
+        # 10. charge 节点未满电掉充：带 ERROR1025 报 ERROR1025，无 faults 静默退出报 FORKAI_CHARGE_NOT_ACTIVE
+        j10a = FakeJarvis()
+        j10a.state["battery"] = 50.0
+        j10a.state["charing"] = False
+        j10a.state["faults"] = {"active": [], "task_error": None, "last_route_result": None}
+        polls10a = {"n": 0, "rname": ""}
+
+        def _on_start_10a(jarvis, route):
+            polls10a["rname"] = route["name"]
+            jarvis.state["current_routes"] = {"routes": route["name"], "key": "a", "id": "", "status": "running"}
+            jarvis.state["charing"] = True
+
+        def _on_get_10a(jarvis):
+            if polls10a["rname"]:
+                polls10a["n"] += 1
+                if polls10a["n"] >= 3:
+                    jarvis.state["battery"] = 50.0
+                    jarvis.state["charing"] = False
+                    jarvis.state["current_routes"] = {"routes": "TEMP_DEFAULT", "key": "a", "id": "", "status": "running"}
+                    jarvis.state["faults"] = {
+                        "active": [],
+                        "task_error": {"seq": 11, "code": "ERROR1025", "detail": "已检测到充电信号,但没有在充电", "ts": "2026-12-26 17:41:03", "level": 2},
+                        "last_route_result": {"seq": 11, "routes": polls10a["rname"], "state": "FAIL"},
+                    }
+
+        j10a.on_start_route = _on_start_10a
+        j10a.on_get_state = _on_get_10a
+        store10a = DummyStore(tmp)
+        eng10a = FlowEngine(cfg, store10a, j10a, DummyBus())
+        st10a = await run_flow_to_end(
+            eng10a,
+            store10a,
+            {"id": "charge_drop_err", "name": "未满电掉充", "nodes": [{"id": "n1", "type": "charge", "params": {"goal": "auto"}}], "edges": []},
+        )
+        lf10a = st10a.get("lastFailure") or {}
+
+        j10b = FakeJarvis()
+        j10b.omit_faults = True
+        j10b.state["battery"] = 50.0
+        j10b.state["charing"] = False
+        polls10b = {"n": 0, "rname": ""}
+
+        def _on_start_10b(jarvis, route):
+            polls10b["rname"] = route["name"]
+            jarvis.state["current_routes"] = {"routes": route["name"], "key": "a", "id": "", "status": "running"}
+
+        def _on_get_10b(jarvis):
+            if polls10b["rname"]:
+                polls10b["n"] += 1
+                if polls10b["n"] >= 3:
+                    jarvis.state["current_routes"] = {"routes": "TEMP_DEFAULT", "key": "a", "id": "", "status": "running"}
+
+        j10b.on_start_route = _on_start_10b
+        j10b.on_get_state = _on_get_10b
+        store10b = DummyStore(tmp)
+        eng10b = FlowEngine(cfg, store10b, j10b, DummyBus())
+        st10b = await run_flow_to_end(
+            eng10b,
+            store10b,
+            {"id": "charge_silent_fail", "name": "未充静默结束", "nodes": [{"id": "n1", "type": "charge", "params": {"goal": "auto"}}], "edges": []},
+        )
+        lf10b = st10b.get("lastFailure") or {}
+        check(
+            "10. charge 未满电掉充仍报 ERROR1025 / 无 faults 静默退出报 FORKAI_CHARGE_NOT_ACTIVE",
+            st10a["flowStatus"] == "failed"
+            and lf10a.get("code") == "ERROR1025"
+            and st10b["flowStatus"] == "failed"
+            and lf10b.get("code") == "FORKAI_CHARGE_NOT_ACTIVE",
+            f"10a={st10a['flowStatus']}/{lf10a.get('code')} 10b={st10b['flowStatus']}/{lf10b.get('code')}",
+        )
+
+        # 11. battery=100 且 charing=False 但尚未观察到路线启动/终态时，不提前误判瞬时完成
+        j11 = FakeJarvis()
+        eng11 = FlowEngine(cfg, DummyStore(tmp), j11, DummyBus())
+        ctx11 = {"seen_running": False, "base_task_err_seq": None, "base_task_err_sig": ("", ""), "base_route_seq": None, "base_route_sig": None}
+        verdict11 = eng11._judge_node(
+            {"alarm": "normal", "battery": 100.0, "charing": False, "current_routes": {"routes": "TEMP_DEFAULT", "key": "a", "id": "", "status": "running"}},
+            {"id": "n1", "type": "charge", "params": {"goal": "auto"}},
+            "voice_charge_pending",
+            ctx11,
+        )
+        check(
+            "11. 满电但路线尚未启动时 _judge_node 返回 None 不提前误判完成",
+            verdict11 is None,
+            f"verdict={verdict11!r}",
+        )
+
     fails = [n for n, ok in RESULTS if not ok]
     print(
         f"[FAULT-UNIT] ===== 汇总: {len(RESULTS) - len(fails)}/{len(RESULTS)} PASS"

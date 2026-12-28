@@ -209,6 +209,56 @@ def test_offline() -> None:
         str(stop_closed),
     )
 
+    tr_chg_ok = Tracer(_Bus(), 20)
+    obs_chg_ok = StateObserver({}, None, tr_chg_ok)
+    arm(obs_chg_ok, "voice_charge_full", "ModeCharge")
+    tr_chg_ok.mission_begin(
+        "chg-full",
+        "route",
+        "前往最近充电桩充电",
+        [{"id": "route", "call": "charge(goal=auto)", "label": "自动导航前往最近充电桩充电", "status": "running", "inserted": False, "note": None}],
+    )
+    st_full = vehicle("TEMP_DEFAULT", mode="Stop")
+    st_full["battery"] = 100
+    st_full["charing"] = False
+    st_full["faults"] = {
+        "active": [],
+        "task_error": None,
+        "last_route_result": {"seq": 1, "routes": "voice_charge_full", "state": "SUCCESS"},
+    }
+    obs_chg_ok._diff(st_full)
+    chg_ok_closed = tr_chg_ok.current_mission()
+    check(
+        "充满停流后车端 SUCCESS 收口单次充电路线为 succeeded",
+        chg_ok_closed["status"] == "succeeded" and chg_ok_closed["steps"][0]["status"] == "done" and chg_ok_closed["endedTs"],
+        str(chg_ok_closed),
+    )
+
+    tr_chg_err = Tracer(_Bus(), 20)
+    obs_chg_err = StateObserver({}, None, tr_chg_err)
+    arm(obs_chg_err, "voice_charge_drop", "ModeCharge")
+    tr_chg_err.mission_begin(
+        "chg-drop",
+        "route",
+        "前往最近充电桩充电",
+        [{"id": "route", "call": "charge(goal=auto)", "label": "自动导航前往最近充电桩充电", "status": "running", "inserted": False, "note": None}],
+    )
+    st_drop = vehicle("TEMP_DEFAULT", mode="Stop")
+    st_drop["battery"] = 50
+    st_drop["charing"] = False
+    st_drop["faults"] = {
+        "active": [],
+        "task_error": {"seq": 2, "code": "ERROR1025", "detail": "已检测到充电信号,但没有在充电", "ts": "2026-12-26 17:41:03", "level": 2},
+        "last_route_result": {"seq": 2, "routes": "voice_charge_drop", "state": "FAIL"},
+    }
+    obs_chg_err._diff(st_drop)
+    chg_err_closed = tr_chg_err.current_mission()
+    check(
+        "未满电掉充回传 ERROR1025 仍收口单次充电路线为 failed",
+        chg_err_closed["status"] == "failed" and chg_err_closed["steps"][0]["status"] == "failed" and chg_err_closed["endedTs"],
+        str(chg_err_closed),
+    )
+
     tr_idle = Tracer(_Bus(), 20)
     tr_idle.mission_begin("route-idle", "route", "自由导航", route_steps)
     obs_idle = StateObserver({}, None, tr_idle)

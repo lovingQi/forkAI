@@ -13,6 +13,7 @@
 - 每次节点/流状态变化 broadcast "flow_event" {flowId,nodeId,nodeStatus,flowStatus}
 """
 import asyncio
+import math
 import time
 
 from ..faults import describe_code, extract_faults
@@ -1255,6 +1256,7 @@ class FlowEngine:
             ctx["seen_running"] = True
             return None
         term_state = self._detect_route_terminal(state, route_name, ctx)
+        ctx["term_state"] = term_state
         # 操作员调用 proceed 结束 wait(-1) 会发 stop 使车端记为 INTERRUPT，只要非急停/非新报错即按正常完成处理
         if (
             node.get("type") == "wait"
@@ -1325,6 +1327,24 @@ class FlowEngine:
             return False, "FORKAI_FORK_MISMATCH", f"当前叉尺 {cur_dis:.0f}mm，目标 {target}±{tol}mm"
         if ntype == "charge":
             if state.get("charing") is True:
+                return True, None, ""
+            bat = state.get("battery")
+            raw_full = params.get("full_battery_percent")
+            full_pct = 99.0
+            if (
+                isinstance(raw_full, (int, float))
+                and not isinstance(raw_full, bool)
+                and math.isfinite(raw_full)
+                and 0 < raw_full <= 100
+            ):
+                full_pct = float(raw_full)
+            if (
+                (ctx.get("seen_running") or ctx.get("term_state") == "SUCCESS")
+                and isinstance(bat, (int, float))
+                and not isinstance(bat, bool)
+                and math.isfinite(bat)
+                and bat >= full_pct
+            ):
                 return True, None, ""
             return False, "FORKAI_CHARGE_NOT_ACTIVE", "车端结束充电流程后仍未进入充电状态"
         if ntype == "head":

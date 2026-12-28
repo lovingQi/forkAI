@@ -127,7 +127,7 @@ forkAI 部署在叉车车载工控机，外部实体：
 - **FlowEngine（engine.py，app.state 单例）**：
   - **互斥**：全局同一时刻仅一条流 running|paused（FlowBusyError → 409 already_running）。
   - **状态机**：流六态 idle/running/paused/succeeded/failed/cancelled；节点态 pending/running/paused/succeeded/failed/skipped；每次变化广播 `flow_event`。
-  - **完成判定**：集中 `_judge_node` + `_physical_verdict`——`current_routes.routes` 名消失（→`TEMP_DEFAULT`）后按物理量复核：focklift 叉高容差（≥10mm）、charge 看 charing、head 角度差 ≤8.6°（pose.th 与 params.angle 均为度）；**follow_back/get_pallet 无物理量可判返回 None**（只靠 route 消失判成功）；支持"瞬时完成"；10s 启动宽限未见 running 判 failed；节点超时（默认 120s，节点/流 options 可覆盖）停车判 failed。
+  - **完成判定**：集中 `_judge_node` + `_physical_verdict`——`current_routes.routes` 名消失（→`TEMP_DEFAULT`）后按物理量复核：focklift 叉高容差（≥10mm）、charge 看 charing 或满电正常收口（已运行/终态 SUCCESS 且 battery≥99%）、head 角度差 ≤8.6°（pose.th 与 params.angle 均为度）；**follow_back/get_pallet 无物理量可判返回 None**（只靠 route 消失判成功）；支持"瞬时完成"；10s 启动宽限未见 running 判 failed；节点超时（默认 120s，节点/流 options 可覆盖）停车判 failed。
   - **暂停/恢复**：pause 立即 `control("stop")`、当前节点记 paused、`_pause_gen` 代数递增；resume 当前节点**从头重发** route；执行期被打断（代数变化）强制重发；cancel 停车 + task.cancel，剩余 skipped。
   - **故障韧性**：下发重试 3 次间隔 1s；轮询连续失败 ≥10 次（≈5s）判节点 failed；断连期 2s 节流广播 `flow_jarvis_lost`，恢复广播 `flow_jarvis_back` 并 `_Redispatch` 重发当前节点。
   - **低电量**：battery<20% → 自动 pause + TTS `flow_low_battery` + 自动下发 charge(goal=auto)；≥80% 广播 `flow_charge_full`，**不自动 resume**。
@@ -235,7 +235,7 @@ POST /api/pair/start → 车载 GET /api/pair/pending 显示 6 位码
 - `JRoutes::GetCurTaskInfo()` 返回 keys：`id,key,routes,value,note,mode,status`（JRoutes.h:78）。
 - `/api/state` 的 `current_routes`：`routes/key/id` 取自 GetCurTaskInfo，**`status` 恒为字符串 "running"**（JWebService.cpp:166-172）——不可据此判完成。
 - route 结束（成功/失败/中止）后车端调 `SetDefaultRICK()` 复位为缺省任务信息；缺省 route 名为 `TEMP_DEFAULT`（`ext/grm/params/routes/routes.temp.json`；forkAI engine.py:440 注释引 libgrm 反汇编：TEMP_DEFAULT/a/{cmd:idle}）。
-- **forkAI 判定策略**：观察 `current_routes.routes` 由任务名变为 `TEMP_DEFAULT`（或被顶替）判定"任务已结束"，再按任务类型物理量复核成败（focklift 叉高、charge 看 charing、head 角度差）；follow_back/get_pallet 无可用物理量，仅能按 route 消失判成功（P1 风险 R-01，待真车复核）。
+- **forkAI 判定策略**：观察 `current_routes.routes` 由任务名变为 `TEMP_DEFAULT`（或被顶替）判定"任务已结束"，再按任务类型物理量复核成败（focklift 叉高、charge 看 charing 或满电正常收口 battery≥99%、head 角度差）；follow_back/get_pallet 无可用物理量，仅能按 route 消失判成功（P1 风险 R-01，待真车复核）。
 - mode 返回值经 `SetRet`/`TaskRet` 传递，route 内按 success/fail/interrupt 跳转（JRoutes.h:72-73、:135-140）。
 
 ### 7.4 控制 action 语义（JWebService.cpp）
