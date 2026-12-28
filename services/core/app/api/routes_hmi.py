@@ -100,7 +100,10 @@ def _net_call(action):
         return action()
     except NetError as exc:
         status = _NET_STATUS.get(exc.code, 400)
-        return JSONResponse(status_code=status, content={"succeed": False, "error": exc.code})
+        payload = {"succeed": False, "error": exc.code}
+        if exc.detail:
+            payload["detail"] = exc.detail
+        return JSONResponse(status_code=status, content=payload)
 
 
 @router.get("/api/hmi/settings")

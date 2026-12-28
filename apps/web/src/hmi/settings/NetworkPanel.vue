@@ -213,8 +213,8 @@
           <input id="net-wifi-gateway" v-model="gateway" data-hmi-kb="ip" class="net-input hmi-mono" placeholder="例如 192.168.1.1" />
         </div>
         <div class="field">
-          <label class="field-label" for="net-wifi-dns">DNS 服务器</label>
-          <input id="net-wifi-dns" v-model="dns" data-hmi-kb="ip" class="net-input hmi-mono" placeholder="例如 114.114.114.114" />
+          <label class="field-label" for="net-wifi-dns">DNS 服务器（留空沿用当前）</label>
+          <input id="net-wifi-dns" v-model="dns" data-hmi-kb="ip" class="net-input hmi-mono" placeholder="例如 114.114.114.114，留空沿用" />
         </div>
       </div>
 
@@ -418,7 +418,9 @@ const fivegMac = computed(
 const pingIface = computed(() => (pane.value === 'wifi' ? status.value?.wifi.interface || '' : fivegIface.value))
 
 function fail(error: any) {
-  const code = error?.response?.data?.error
+  const data = error?.response?.data || {}
+  const code = data.error
+  const detail = typeof data.detail === 'string' ? data.detail.trim() : ''
   const text: Record<string, string> = {
     busy: '任务执行中，不能修改网络',
     locked: '请先解锁设置',
@@ -435,7 +437,8 @@ function fail(error: any) {
     command_failed: '网络命令执行失败',
     invalid_params: '参数不正确，请检查填写内容'
   }
-  ElMessage.error(text[code] || '操作失败')
+  const base = text[code] || '操作失败'
+  ElMessage.error(detail ? `${base}：${detail}` : base)
 }
 
 async function load(options: { syncForm?: boolean } = {}) {

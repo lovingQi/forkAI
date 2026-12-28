@@ -11,7 +11,10 @@
         <div>
           <p>名称：{{ robot.name || '—' }}</p>
           <p>车型：{{ robot.robotType || '—' }}</p>
-          <p>地址：{{ robot.ip || '—' }}</p>
+          <p>
+            地址：{{ displayIp || '—' }}
+            <span v-if="liveIp && robot.ip && liveIp !== robot.ip" class="ip-note">（Jarvis 上报：{{ robot.ip }}）</span>
+          </p>
           <p>电量：{{ robot.battery }}%</p>
           <p>地图：{{ extractMapDirName(robot.mapName) || '—' }}</p>
         </div>
@@ -79,6 +82,7 @@ import {
 import { useConsoleStore } from '@/stores/console'
 import { useRobotStore } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
+import { getHmiInfo } from '@/hmi/api/hmi'
 import { extractMapDirName } from '@/utils/telemetry'
 
 const step = ref(0)
@@ -87,10 +91,12 @@ const drafts = ref<Record<string, Record<string, any>>>({})
 const focus = ref<{ section: string; key: string } | null>(null)
 const openSensors = ref<string[]>([])
 const sections = ref<Record<string, ParamSection>>({})
+const liveIp = ref('')
 const robot = useRobotStore()
 const session = useSessionStore()
 const consoleStore = useConsoleStore()
 const router = useRouter()
+const displayIp = computed(() => liveIp.value || robot.ip || '')
 const sensorSections = computed(() =>
   Object.keys(sections.value).filter((name) => name === 'robot' || name.startsWith('laser'))
 )
@@ -128,6 +134,11 @@ watch(openSensors, (names) => {
 })
 onMounted(() => {
   robot.loadInitial().catch(() => {})
+  getHmiInfo()
+    .then((info) => {
+      liveIp.value = String(info?.network?.liveIp || info?.robot?.liveIp || '').trim()
+    })
+    .catch(() => {})
   load().catch((e) => ElMessage.error(consoleErrorMessage(e)))
 })
 </script>
@@ -155,5 +166,6 @@ onMounted(() => {
   .split.info > :last-child { height: 100%; min-height: 0; }
 }
 .hint { color: var(--hud-muted, #7f8f84); }
+.ip-note { font-size: 12px; color: var(--hud-muted, #7f8f84); }
 footer { display: flex; justify-content: flex-end; gap: 8px; }
 </style>

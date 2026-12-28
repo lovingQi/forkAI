@@ -312,11 +312,212 @@ def test_dhcp_save_and_rollback() -> None:
         )
 
 
+def test_legacy_wpa_and_ethernet_netplan() -> None:
+    """覆盖实车 wpa_supplicant + 01-network-manager-all.yaml（含重复 ethernets/addresses 键）场景。"""
+    vehicle_yaml = """# Let NetworkManager manage all devices on this system
+network:
+ ethernets:
+    wlan0:
+      dhcp4: no
+      dhcp6: no
+      addresses: [172.16.10.151/23]
+      gateway4: 172.16.10.1
+      nameservers:
+        addresses: [192.168.0.1,61.177.7.1,8.8.8.8]
+ ethernets:
+    eth0:
+      dhcp4: no
+      dhcp6: no
+      addresses: [10.8.8.8/24]
+      addresses: [10.6.6.6/24]
+ version: 2
+"""
+    vehicle_wpa = """network={
+ssid="Junion-office"
+psk="Junion2022"
+scan_ssid=1
+key_mgmt=WPA-PSK
+bgscan="simple:5:-75:20"
+}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        np_dir = root / "netplan"
+        np_dir.mkdir(parents=True, exist_ok=True)
+        legacy_file = np_dir / "01-network-manager-all.yaml"
+        legacy_back = np_dir / "01-network-manager-all.yaml_back"
+        conflict_file = np_dir / "60-forkai-wifi.yaml"
+        wpa_file = root / "wpa_supplicant.conf"
+        legacy_file.write_text(vehicle_yaml, encoding="utf-8")
+        legacy_back.write_text(vehicle_yaml, encoding="utf-8")
+        # 模拟历史上残留的冲突文件
+        conflict_file.write_text(
+            "network:\n  version: 2\n  wifis:\n    wlan0:\n      dhcp4: true\n",
+            encoding="utf-8",
+        )
+        wpa_file.write_text(vehicle_wpa, encoding="utf-8")
+
+        calls = []
+        current_ip = ["172.16.10.151"]
+
+        def run_vehicle(argv, timeout=30):
+            calls.append(argv)
+            if argv[:4] == ["ip", "-4", "-j", "addr"]:
+                return 0, json.dumps([
+                    {"addr_info": [{"family": "inet", "local": current_ip[0], "prefixlen": 23}]}
+                ]), ""
+            if argv[:3] == ["ip", "-4", "route"]:
+                return 0, "default via 172.16.10.1 dev wlan0\n", ""
+            if argv[:2] == ["systemctl", "restart"]:
+                return 0, "", ""
+            if argv == ["netplan", "apply"]:
+                return 0, "", ""
+            return run(argv, timeout=timeout)
+
+        svc = NetworkService(
+            {
+                "network": {
+                    "jarvisParamsDir": "",
+                    "wifiNetplanPath": str(conflict_file),
+                    "wpaSupplicantPath": str(wpa_file),
+                }
+            },
+            root,
+            run=run_vehicle,
+            have=lambda name: name in {"ip", "iw", "netplan", "ping", "resolvectl", "systemctl"},
+            is_wireless=lambda name: name == "wlan0",
+            sleep=lambda _seconds: None,
+        )
+
+        # 1. 状态读取：能读到原厂 01-network-manager-all.yaml + wpa_supplicant.conf
+        st = svc.status("172.10.25.151")
+        check(
+            "实车模式正确读取已存 SSID/hasPassword/静态 IP/网关/DNS",
+            st["wifi"]["method"] == "manual"
+            and st["wifi"]["ssid"] == "Junion-office"
+            and st["wifi"]["hasPassword"] is True
+            and st["wifi"]["ip"] == "172.16.10.151"
+            and st["wifi"]["netmask"] == "255.255.254.0"
+            and st["wifi"]["gateway"] == "172.16.10.1"
+            and st["wifi"]["dns"] == "192.168.0.1",
+            str(st["wifi"]),
+        )
+        check(
+            "live_network_summary 返回当前无线网卡实时 IP",
+            svc.live_network_summary() == {"ip": "172.16.10.151", "interface": "wlan0"},
+            str(svc.live_network_summary()),
+        )
+
+        # 2. 只修改 IP 和网关，密码和 DNS 均留空：不重配 wpa_supplicant、清理残留冲突文件、保留 eth0 双地址、同步 _back
+        calls.clear()
+        current_ip[0] = "172.16.10.188"
+        res = svc.save_wifi(
+            "Junion-office",
+            "",
+            "wpa",
+            ip="172.16.10.188",
+            netmask="255.255.254.0",
+            gateway="172.16.10.254",
+            dns="",
+            method="manual",
+        )
+        updated_text = legacy_file.read_text(encoding="utf-8")
+        check(
+            "只改 IP/网关返回新参数并沿用原有 DNS",
+            res["ip"] == "172.16.10.188"
+            and res["gateway"] == "172.16.10.254"
+            and res["dns"] == "192.168.0.1",
+            str(res),
+        )
+        check("清理残留冲突的 60-forkai-wifi.yaml", not conflict_file.exists())
+        check(
+            "保留 eth0 两个地址且 wlan0 更新到新 IP 与网关",
+            "10.8.8.8/24" in updated_text
+            and "10.6.6.6/24" in updated_text
+            and "172.16.10.188/23" in updated_text
+            and "172.16.10.254" in updated_text
+            and "61.177.7.1" in updated_text
+            and "wifis:" not in updated_text,
+            updated_text,
+        )
+        check("同步更新 01-network-manager-all.yaml_back", legacy_back.read_text(encoding="utf-8") == updated_text)
+        check(
+            "仅改 IP/网关时不重启 wpa_supplicant",
+            not any(c[:2] == ["systemctl", "restart"] for c in calls),
+            str(calls),
+        )
+
+        # 3. 修改 SSID 与密码：更新 wpa_supplicant.conf（保留 bgscan）并重启 wpa_supplicant
+        calls.clear()
+        svc.save_wifi(
+            "NewOffice",
+            "NewPass123",
+            "wpa",
+            ip="172.16.10.189",
+            netmask="255.255.254.0",
+            gateway="172.16.10.254",
+            dns="114.114.114.114",
+            method="manual",
+        )
+        new_wpa_text = wpa_file.read_text(encoding="utf-8")
+        check(
+            "切换热点时更新 wpa_supplicant.conf 并保留 bgscan",
+            'ssid="NewOffice"' in new_wpa_text
+            and 'psk="NewPass123"' in new_wpa_text
+            and 'bgscan="simple:5:-75:20"' in new_wpa_text,
+            new_wpa_text,
+        )
+        check(
+            "切换热点时重启 wpa_supplicant",
+            ["systemctl", "restart", "wpa_supplicant"] in calls,
+            str(calls),
+        )
+
+        # 4. 静态保存若 netplan apply 失败：必须完整回滚 netplan 和 wpa_supplicant.conf 并附带 detail
+        before_yaml = legacy_file.read_text(encoding="utf-8")
+        before_wpa = wpa_file.read_text(encoding="utf-8")
+        fail_once = [True]
+
+        def run_apply_fail(argv, timeout=30):
+            if argv == ["netplan", "apply"] and fail_once[0]:
+                fail_once[0] = False
+                return 1, "", "Error in network definition: simulated error"
+            return run_vehicle(argv, timeout=timeout)
+
+        svc._run = run_apply_fail
+        got_err = None
+        try:
+            svc.save_wifi(
+                "BrokenNet",
+                "BrokenPass",
+                "wpa",
+                ip="172.16.10.199",
+                netmask="255.255.254.0",
+                gateway="172.16.10.1",
+                dns="8.8.8.8",
+                method="manual",
+            )
+        except NetError as exc:
+            got_err = exc
+        check(
+            "静态保存失败返回 command_failed 及 detail",
+            got_err is not None and got_err.code == "command_failed" and "simulated error" in got_err.detail,
+            str(got_err),
+        )
+        check(
+            "静态保存失败回滚 netplan 与 wpa_supplicant 并清理 snapshot",
+            legacy_file.read_text(encoding="utf-8") == before_yaml
+            and wpa_file.read_text(encoding="utf-8") == before_wpa
+            and not (root / "wifi-snapshot.json").exists(),
+        )
+
+
 def main() -> int:
     test_signal_and_mask()
     test_scan_and_files()
     test_snapshot()
     test_dhcp_save_and_rollback()
+    test_legacy_wpa_and_ethernet_netplan()
     fails = [name for name, ok in RESULTS if not ok]
     print(f"[NET] ===== 汇总: {len(RESULTS) - len(fails)}/{len(RESULTS)} PASS"
           + (f"，失败: {fails}" if fails else "，全部通过 ====="), flush=True)

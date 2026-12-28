@@ -36,7 +36,7 @@ def git_commit() -> str:
 
 async def collect_info(app) -> dict:
     cfg = app.state.cfg
-    robot = {"name": "", "robotType": "", "ip": "", "mapName": ""}
+    robot = {"name": "", "robotType": "", "ip": "", "liveIp": "", "mapName": ""}
     try:
         state = await asyncio.wait_for(app.state.jarvis.get_state(), timeout=2)
         if isinstance(state, dict):
@@ -44,10 +44,24 @@ async def collect_info(app) -> dict:
                 "name": state.get("name") or "",
                 "robotType": state.get("robot_type") or "",
                 "ip": state.get("ip") or "",
+                "liveIp": "",
                 "mapName": state.get("map_name") or "",
             }
     except Exception:
         pass
+    live_net = {"ip": "", "interface": ""}
+    net_svc = getattr(app.state, "network", None)
+    if net_svc is not None and hasattr(net_svc, "live_network_summary"):
+        try:
+            summary = await asyncio.wait_for(asyncio.to_thread(net_svc.live_network_summary), timeout=2)
+            if isinstance(summary, dict):
+                live_net = {
+                    "ip": str(summary.get("ip") or "").strip(),
+                    "interface": str(summary.get("interface") or "").strip(),
+                }
+        except Exception:
+            pass
+    robot["liveIp"] = live_net["ip"]
     mapping_ok = False
     base = str((cfg.get("mapping") or {}).get("baseUrl") or "").rstrip("/")
     if base:
@@ -63,5 +77,6 @@ async def collect_info(app) -> dict:
         "coreVersion": core_version(),
         "gitCommit": git_commit(),
         "robot": robot,
+        "network": {"liveIp": live_net["ip"], "interface": live_net["interface"]},
         "mapping": {"available": mapping_ok},
     }
