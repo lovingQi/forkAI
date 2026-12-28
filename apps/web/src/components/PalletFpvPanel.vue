@@ -192,6 +192,17 @@
             · 距前沿 {{ Math.round(alignment.longitudinalMm) }} mm
           </span>
         </div>
+        <div class="foot-row" v-if="pallet.timeSync" data-testid="fpv-time-sync-readout">
+          <span class="k">时间同步</span>
+          <span class="v">
+            位姿时差 <strong :class="timeSyncSeverity(pallet.timeSync)">{{ formatSignedMs(pallet.timeSync.poseDiffMs) }}</strong>
+            · 峰值 {{ pallet.timeSync.maxAbsPoseDiffMs }} ms
+            · 延迟 {{ pallet.timeSync.camAgeMs }} ms
+            <template v-if="pallet.timeSync.syncRejectCount > 0">
+              · <strong class="bad">超限拒帧 {{ pallet.timeSync.syncRejectCount }}</strong>
+            </template>
+          </span>
+        </div>
       </template>
       <div v-else class="foot-row">
         <span class="k">话题</span>
@@ -210,7 +221,7 @@ import { consoleErrorMessage, getPalletCameraStatus, setPalletCameraEnable, type
 import { useConsoleStore } from '@/stores/console'
 import { useRobotStore } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
-import { buildFpvForkGuides, computePalletAlignment, formatPalletStage } from '@/utils/pallet'
+import { buildFpvForkGuides, computePalletAlignment, formatPalletStage, formatSignedMs, timeSyncSeverity } from '@/utils/pallet'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -798,5 +809,8 @@ onBeforeUnmount(() => {
 }
 .foot-row strong.warn {
   color: #fbbf24;
+}
+.foot-row strong.bad {
+  color: #f87171;
 }
 </style>

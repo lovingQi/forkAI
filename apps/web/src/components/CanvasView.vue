@@ -146,6 +146,14 @@
           <span class="pd-chip muted">
             {{ Math.round(visiblePallet.palletWidth) }}×{{ visiblePallet.palletLength > 0 ? Math.round(visiblePallet.palletLength) : '1200(默认)' }}mm
           </span>
+          <span
+            v-if="visiblePallet.timeSync"
+            class="pd-chip"
+            :class="`sync-${timeSyncSeverity(visiblePallet.timeSync)}`"
+            data-testid="pallet-time-sync-chip"
+          >
+            时差 {{ formatSignedMs(visiblePallet.timeSync.poseDiffMs) }}
+          </span>
         </div>
         <div class="pd-metrics">
           <span v-if="palletDisplayPose">
@@ -158,6 +166,9 @@
           </span>
           <span v-if="visiblePallet.rawLocal">
             · 局部 ({{ Math.round(visiblePallet.rawLocal.x) }}, {{ Math.round(visiblePallet.rawLocal.y) }}, {{ visiblePallet.rawLocal.th.toFixed(1) }}°)
+          </span>
+          <span v-if="visiblePallet.timeSync" data-testid="pallet-time-sync-readout">
+            · 时间同步 <strong :class="timeSyncSeverity(visiblePallet.timeSync)">{{ formatSignedMs(visiblePallet.timeSync.poseDiffMs) }}</strong>（峰值 {{ visiblePallet.timeSync.maxAbsPoseDiffMs }}ms · 延迟 {{ visiblePallet.timeSync.camAgeMs }}ms<template v-if="visiblePallet.timeSync.syncRejectCount > 0"> · <strong class="bad">拒帧 {{ visiblePallet.timeSync.syncRejectCount }}</strong></template>）
           </span>
         </div>
       </div>
@@ -217,7 +228,9 @@ import { evaluateLocalizationStatus } from '@/utils/localization'
 import {
   buildPalletGeometry,
   computePalletAlignment,
-  formatPalletStage
+  formatPalletStage,
+  formatSignedMs,
+  timeSyncSeverity
 } from '@/utils/pallet'
 import {
   describePointCraft,
@@ -2404,6 +2417,21 @@ onBeforeUnmount(() => {
   border-color: rgba(148, 163, 184, 0.35);
   color: #cbd5e1;
 }
+.pd-chip.sync-ok {
+  background: rgba(34, 197, 94, 0.16);
+  border-color: rgba(74, 222, 128, 0.5);
+  color: #86efac;
+}
+.pd-chip.sync-warn {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+}
+.pd-chip.sync-bad {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(248, 113, 113, 0.72);
+  color: #fecaca;
+}
 .pd-metrics {
   color: #cbd5e1;
   line-height: 1.45;
@@ -2416,6 +2444,9 @@ onBeforeUnmount(() => {
 }
 .pd-metrics strong.warn {
   color: #fbbf24;
+}
+.pd-metrics strong.bad {
+  color: #f87171;
 }
 .ctx-menu {
   position: absolute;

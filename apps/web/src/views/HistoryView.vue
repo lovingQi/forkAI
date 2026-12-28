@@ -306,6 +306,14 @@
                   <span v-if="detail.palletDiag.alignment">
                     中轴偏差：横偏 {{ signedNum(detail.palletDiag.alignment.lateralMm, 0) }} mm · 航偏 {{ signedNum(detail.palletDiag.alignment.headingDeg, 1) }}° · 距前沿 {{ Math.round(detail.palletDiag.alignment.longitudinalMm) }} mm
                   </span>
+                  <span v-if="detail.palletDiag.timeSync" data-testid="web-history-pallet-time-sync">
+                    时间同步：末帧 <b :class="timeSyncSeverity(detail.palletDiag.timeSync)">{{ formatSignedMs(detail.palletDiag.timeSync.poseDiffMs) }}</b>
+                    · 峰值 {{ detail.palletDiag.timeSync.maxAbsPoseDiffMs }} ms
+                    · 相机延迟 {{ detail.palletDiag.timeSync.camAgeMs }} ms
+                    <template v-if="detail.palletDiag.timeSync.syncRejectCount > 0">
+                      · <b class="bad">超限拒帧 {{ detail.palletDiag.timeSync.syncRejectCount }}</b>
+                    </template>
+                  </span>
                 </div>
               </div>
 
@@ -696,7 +704,7 @@ import SuccessRateRing from '@/components/history/SuccessRateRing.vue'
 import TrendStackedChart from '@/components/history/TrendStackedChart.vue'
 import { useTraceStore } from '@/stores/trace'
 import { sourceLabel } from '@/utils/faults'
-import { buildFpvForkGuides, formatPalletStage } from '@/utils/pallet'
+import { buildFpvForkGuides, formatPalletStage, formatSignedMs, timeSyncSeverity } from '@/utils/pallet'
 
 const router = useRouter()
 const trace = useTraceStore()
@@ -1930,6 +1938,15 @@ watch(
 }
 .diag-metrics .warn-txt {
   color: #fbbf24;
+}
+.diag-metrics b.ok {
+  color: #4ade80;
+}
+.diag-metrics b.warn {
+  color: #fbbf24;
+}
+.diag-metrics b.bad {
+  color: #f87171;
 }
 .snap-media {
   position: relative;

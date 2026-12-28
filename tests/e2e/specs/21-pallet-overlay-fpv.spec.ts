@@ -43,7 +43,15 @@ test('用例21：地图栈板观测叠层、任务结束保留/手动清除与�
           ref_line: [
             { x: -11650, y: 120 },
             { x: -11650, y: -1400 }
-          ]
+          ],
+          time_sync: {
+            pose_diff_ms: -9,
+            max_abs_pose_diff_ms: 24,
+            cam_age_ms: 66,
+            sync_reject_count: 0,
+            sync_ok: true,
+            threshold_ms: 300
+          }
         }
       }
     })
@@ -54,6 +62,9 @@ test('用例21：地图栈板观测叠层、任务结束保留/手动清除与�
     await expect(page.getByTestId('pallet-diag-bar')).toContainText('1000×1200(默认)mm')
     await expect(page.getByTestId('pallet-alignment-readout')).toContainText('横偏')
     await expect(page.getByTestId('pallet-alignment-readout')).toContainText('航偏')
+    await expect(page.getByTestId('pallet-time-sync-chip')).toContainText('时差 -9ms')
+    await expect(page.getByTestId('pallet-time-sync-readout')).toContainText('峰值 24ms')
+    await expect(page.getByTestId('pallet-time-sync-readout')).toContainText('延迟 66ms')
     await expect(page.getByTestId('btn-clear-pallet')).toBeVisible()
 
     // 2. 任务结束后保留标注（active=false, stage='Succeed'）
@@ -103,16 +114,28 @@ test('用例21：地图栈板观测叠层、任务结束保留/手动清除与�
           pallet_width: 1000,
           pallet_length: 1100,
           pose: { x: -11650, y: -2574, th: 91.5 },
-          raw_local: { x: -1950, y: 46, th: 1.5 }
+          raw_local: { x: -1950, y: 46, th: 1.5 },
+          time_sync: {
+            pose_diff_ms: 420,
+            max_abs_pose_diff_ms: 420,
+            cam_age_ms: 95,
+            sync_reject_count: 3,
+            sync_ok: false,
+            threshold_ms: 300
+          }
         }
       }
     })
     await expect(page.getByTestId('pallet-diag-bar')).toContainText('识别/取货失败（保留）', { timeout: 10_000 })
     await expect(page.getByTestId('pallet-diag-bar')).toContainText('1000×1100mm')
+    await expect(page.getByTestId('pallet-time-sync-chip')).toContainText('时差 +420ms')
+    await expect(page.getByTestId('pallet-time-sync-readout')).toContainText('拒帧 3')
 
-    // 4. 打开调试屏第一视角浮窗 → 开启预览 → 验证实时画面与 RGB/深度切换 → 关闭
+    // 4. 打开调试屏第一视角浮窗 → 开启预览 → 验证实时画面、时间同步与 RGB/深度切换 → 关闭
     await page.getByTestId('btn-pallet-fpv').click()
     await expect(page.getByTestId('pallet-fpv-panel')).toBeVisible({ timeout: 5_000 })
+    await expect(page.getByTestId('fpv-time-sync-readout')).toContainText('位姿时差 +420ms')
+    await expect(page.getByTestId('fpv-time-sync-readout')).toContainText('超限拒帧 3')
     await page.getByTestId('fpv-toggle-enable').click()
 
     const img = page.getByTestId('fpv-frame-img')

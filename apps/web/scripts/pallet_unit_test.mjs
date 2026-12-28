@@ -16,8 +16,10 @@ const {
   buildPalletGeometry,
   computePalletAlignment,
   formatPalletStage,
+  formatSignedMs,
   palletDetectEqual,
-  parsePalletDetect
+  parsePalletDetect,
+  timeSyncSeverity
 } = mod
 
 // 1. 前沿面中心 + 外法线 th=0°（面向 +x 来车，主体向 -x 延伸 1200mm 默认深度）
@@ -80,15 +82,32 @@ const {
     raw_pose: { x: 102, y: 198, th: 90.4 },
     raw_local: { x: -1850, y: 15, th: 0.5 },
     raw_samples: [{ x: 102, y: 198, th: 90.4 }],
-    ref_line: [{ x: 100, y: 2700 }, { x: 100, y: 1200 }]
+    ref_line: [{ x: 100, y: 2700 }, { x: 100, y: 1200 }],
+    time_sync: {
+      pose_diff_ms: -8,
+      max_abs_pose_diff_ms: 21,
+      cam_age_ms: 68,
+      sync_reject_count: 0,
+      sync_ok: true,
+      threshold_ms: 300
+    }
   })
   assert.ok(parsed)
   assert.equal(parsed.version, 7)
   assert.equal(parsed.sourceFrame, 'odom')
   assert.equal(parsed.rawSamples.length, 1)
   assert.equal(parsed.refLine?.length, 2)
+  assert.equal(parsed.timeSync?.poseDiffMs, -8)
+  assert.equal(parsed.timeSync?.maxAbsPoseDiffMs, 21)
+  assert.equal(parsed.timeSync?.camAgeMs, 68)
+  assert.equal(timeSyncSeverity(parsed.timeSync), 'ok')
+  assert.equal(timeSyncSeverity({ ...parsed.timeSync, poseDiffMs: 85 }), 'warn')
+  assert.equal(timeSyncSeverity({ ...parsed.timeSync, syncOk: false, syncRejectCount: 2 }), 'bad')
+  assert.equal(formatSignedMs(-8), '-8ms')
+  assert.equal(formatSignedMs(12), '+12ms')
   assert.equal(palletDetectEqual(parsed, { ...parsed }), true)
   assert.equal(palletDetectEqual(parsed, { ...parsed, version: 8 }), false)
+  assert.equal(palletDetectEqual(parsed, { ...parsed, timeSync: { ...parsed.timeSync, poseDiffMs: 12 } }), false)
   assert.equal(parsePalletDetect({ version: 0 }), null)
   assert.equal(formatPalletStage('PalletObserve', true), '相机观察攒帧')
   assert.equal(formatPalletStage('Succeed', false), '已完成（保留）')

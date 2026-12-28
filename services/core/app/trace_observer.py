@@ -245,6 +245,21 @@ class StateObserver:
                 }
             except (KeyError, TypeError, ValueError):
                 pass
+        ts_raw = (pd or {}).get("time_sync")
+        if not isinstance(ts_raw, dict):
+            ts_raw = (pd or {}).get("timeSync")
+        if isinstance(ts_raw, dict):
+            try:
+                out["timeSync"] = {
+                    "poseDiffMs": int(round(float(ts_raw.get("pose_diff_ms", ts_raw.get("poseDiffMs", 0))))),
+                    "maxAbsPoseDiffMs": int(round(float(ts_raw.get("max_abs_pose_diff_ms", ts_raw.get("maxAbsPoseDiffMs", 0))))),
+                    "camAgeMs": int(round(float(ts_raw.get("cam_age_ms", ts_raw.get("camAgeMs", 0))))),
+                    "syncRejectCount": int(ts_raw.get("sync_reject_count", ts_raw.get("syncRejectCount", 0)) or 0),
+                    "syncOk": bool(ts_raw.get("sync_ok", ts_raw.get("syncOk", True))),
+                    "thresholdMs": int(round(float(ts_raw.get("threshold_ms", ts_raw.get("thresholdMs", 300)) or 300))),
+                }
+            except (TypeError, ValueError):
+                pass
         al = self._compute_alignment(rpose, target_pose)
         if al is not None:
             out["alignment"] = al

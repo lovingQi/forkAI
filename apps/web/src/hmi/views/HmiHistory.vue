@@ -195,6 +195,14 @@
                     </span>
                   </template>
                 </div>
+                <div v-if="item.palletDiag?.timeSync" class="hmi-time-sync" data-testid="hmi-history-pallet-time-sync">
+                  时间同步：末帧 <b :class="timeSyncSeverity(item.palletDiag.timeSync)">{{ formatSignedMs(item.palletDiag.timeSync.poseDiffMs) }}</b>
+                  · 峰值 {{ item.palletDiag.timeSync.maxAbsPoseDiffMs }} ms
+                  · 延迟 {{ item.palletDiag.timeSync.camAgeMs }} ms
+                  <template v-if="item.palletDiag.timeSync.syncRejectCount > 0">
+                    · <b class="bad">超限拒帧 {{ item.palletDiag.timeSync.syncRejectCount }}</b>
+                  </template>
+                </div>
                 <template v-if="item.palletSnapshot">
                   <div v-if="hmiSnapshotLoadingId === item.runId" class="hmi-snap-msg">正在加载检测图快照...</div>
                   <div v-else-if="hmiSnapshotErrId === item.runId" class="hmi-snap-msg warn">检测图快照加载失败</div>
@@ -414,7 +422,7 @@ import TrendStackedChart from '@/components/history/TrendStackedChart.vue'
 import HmiIcon from '@/hmi/components/HmiIcon.vue'
 import { useTraceStore } from '@/stores/trace'
 import { sourceLabel } from '@/utils/faults'
-import { formatPalletStage } from '@/utils/pallet'
+import { formatPalletStage, formatSignedMs, timeSyncSeverity } from '@/utils/pallet'
 
 const trace = useTraceStore()
 
@@ -1494,6 +1502,20 @@ watch(
   border-color: var(--hmi-danger);
   color: var(--hmi-danger);
   font-weight: 700;
+}
+.hmi-time-sync {
+  font-size: 13px;
+  color: var(--hmi-muted);
+  font-family: Consolas, 'SFMono-Regular', monospace;
+}
+.hmi-time-sync b.ok {
+  color: var(--hmi-ok);
+}
+.hmi-time-sync b.warn {
+  color: #fbbf24;
+}
+.hmi-time-sync b.bad {
+  color: var(--hmi-danger);
 }
 .hmi-snap-msg {
   padding: 12px;

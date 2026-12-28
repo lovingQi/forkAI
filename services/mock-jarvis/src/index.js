@@ -1020,6 +1020,7 @@ function startGetPalletSim(name, node) {
   }
 
   let tick = 0
+  let maxAbsPoseDiffMs = 0
   const totalTicks = 10
   const tickMs = Math.max(120, Math.round(FALLBACK_TASK_MS / totalTicks))
   clearPalletTimer(false)
@@ -1028,6 +1029,16 @@ function startGetPalletSim(name, node) {
     const jitterX = (Math.sin(tick * 2.1) * 18)
     const jitterY = (Math.cos(tick * 1.7) * 14)
     const jitterTh = (Math.sin(tick * 1.3) * 0.9)
+    const poseDiffMs = Math.round(Math.sin(tick * 1.9) * 12)
+    maxAbsPoseDiffMs = Math.max(maxAbsPoseDiffMs, Math.abs(poseDiffMs))
+    const timeSync = {
+      pose_diff_ms: poseDiffMs,
+      max_abs_pose_diff_ms: maxAbsPoseDiffMs,
+      cam_age_ms: 62 + (tick % 11),
+      sync_reject_count: 0,
+      sync_ok: true,
+      threshold_ms: 300
+    }
     const loc = {
       x: Number((trueLocalX + jitterX).toFixed(1)),
       y: Number((trueLocalY + jitterY).toFixed(1)),
@@ -1047,7 +1058,8 @@ function startGetPalletSim(name, node) {
         sample_count: rawSamples.length,
         raw_pose: gRaw,
         raw_local: loc,
-        raw_samples: [...rawSamples]
+        raw_samples: [...rawSamples],
+        time_sync: timeSync
       }
     } else if (tick < totalTicks) {
       const stage = tick < 8 ? 'GotoForward' : 'PalletReach'
@@ -1063,7 +1075,8 @@ function startGetPalletSim(name, node) {
         raw_pose: gRaw,
         raw_local: loc,
         raw_samples: [...rawSamples],
-        ref_line: refLine
+        ref_line: refLine,
+        time_sync: timeSync
       }
     } else {
       clearPalletTimer(false)
@@ -1081,7 +1094,8 @@ function startGetPalletSim(name, node) {
         raw_pose: gRaw,
         raw_local: loc,
         raw_samples: [...rawSamples],
-        ref_line: refLine
+        ref_line: refLine,
+        time_sync: timeSync
       }
       routeEnd(fail ? 'FAIL' : 'SUCCESS')
       console.log(`【mock车】get_pallet 模拟结束 fail=${fail}`)
@@ -2103,7 +2117,8 @@ const server = http.createServer((req, res) => {
             ...(p.pallet_detect.raw_pose ? { raw_pose: p.pallet_detect.raw_pose } : {}),
             ...(p.pallet_detect.raw_local ? { raw_local: p.pallet_detect.raw_local } : {}),
             ...(Array.isArray(p.pallet_detect.raw_samples) ? { raw_samples: p.pallet_detect.raw_samples } : {}),
-            ...(Array.isArray(p.pallet_detect.ref_line) ? { ref_line: p.pallet_detect.ref_line } : {})
+            ...(Array.isArray(p.pallet_detect.ref_line) ? { ref_line: p.pallet_detect.ref_line } : {}),
+            ...(p.pallet_detect.time_sync && typeof p.pallet_detect.time_sync === 'object' ? { time_sync: p.pallet_detect.time_sync } : {})
           }
         }
       }

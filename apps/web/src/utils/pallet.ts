@@ -9,6 +9,15 @@ export interface PalletPoint2D {
   y: number
 }
 
+export interface PalletTimeSync {
+  poseDiffMs: number
+  maxAbsPoseDiffMs: number
+  camAgeMs: number
+  syncRejectCount: number
+  syncOk: boolean
+  thresholdMs: number
+}
+
 export interface PalletDetectSnapshot {
   version: number
   updatedMs: number
@@ -27,6 +36,7 @@ export interface PalletDetectSnapshot {
   rawLocal: PalletPose | null
   rawSamples: PalletPose[]
   refLine: [PalletPoint2D, PalletPoint2D] | null
+  timeSync: PalletTimeSync | null
 }
 
 export const DEFAULT_PALLET_WIDTH_MM = 1000
@@ -69,6 +79,42 @@ function parsePose(raw: any): PalletPose | null {
   return { x, y, th }
 }
 
+function parseTimeSync(raw: any): PalletTimeSync | null {
+  if (!raw || typeof raw !== 'object') return null
+  const poseDiffMs = Number(raw.pose_diff_ms ?? raw.poseDiffMs)
+  const maxAbsPoseDiffMs = Number(raw.max_abs_pose_diff_ms ?? raw.maxAbsPoseDiffMs)
+  const camAgeMs = Number(raw.cam_age_ms ?? raw.camAgeMs)
+  if (!Number.isFinite(poseDiffMs)) return null
+  const thresholdRaw = Number(raw.threshold_ms ?? raw.thresholdMs)
+  const rejectRaw = Number(raw.sync_reject_count ?? raw.syncRejectCount)
+  const syncOkRaw = raw.sync_ok ?? raw.syncOk
+  return {
+    poseDiffMs: Math.round(poseDiffMs),
+    maxAbsPoseDiffMs: Number.isFinite(maxAbsPoseDiffMs) ? Math.round(maxAbsPoseDiffMs) : Math.abs(Math.round(poseDiffMs)),
+    camAgeMs: Number.isFinite(camAgeMs) ? Math.round(camAgeMs) : 0,
+    syncRejectCount: Number.isFinite(rejectRaw) && rejectRaw > 0 ? Math.round(rejectRaw) : 0,
+    syncOk: syncOkRaw === undefined ? true : Boolean(syncOkRaw),
+    thresholdMs: Number.isFinite(thresholdRaw) && thresholdRaw > 0 ? Math.round(thresholdRaw) : 300
+  }
+}
+
+export function timeSyncSeverity(ts: PalletTimeSync | null | undefined): 'ok' | 'warn' | 'bad' {
+  if (!ts) return 'ok'
+  const limit = ts.thresholdMs > 0 ? ts.thresholdMs : 300
+  if (!ts.syncOk || ts.syncRejectCount > 0 || Math.abs(ts.poseDiffMs) > limit) {
+    return 'bad'
+  }
+  if (Math.abs(ts.poseDiffMs) > 50 || ts.maxAbsPoseDiffMs > 120 || ts.camAgeMs > 250) {
+    return 'warn'
+  }
+  return 'ok'
+}
+
+export function formatSignedMs(ms: number): string {
+  const n = Math.round(ms)
+  return `${n >= 0 ? '+' : ''}${n}ms`
+}
+
 export function parsePalletDetect(raw: any): PalletDetectSnapshot | null {
   if (!raw || typeof raw !== 'object') return null
   const version = Number(raw.version)
@@ -104,6 +150,7 @@ export function parsePalletDetect(raw: any): PalletDetectSnapshot | null {
 
   const w = Number(raw.pallet_width ?? raw.palletWidth)
   const l = Number(raw.pallet_length ?? raw.palletLength)
+  const timeSync = parseTimeSync(raw.time_sync ?? raw.timeSync)
   return {
     version,
     updatedMs: Number(raw.updated_ms ?? raw.updatedMs) || 0,
@@ -121,7 +168,8 @@ export function parsePalletDetect(raw: any): PalletDetectSnapshot | null {
     rawPose,
     rawLocal,
     rawSamples,
-    refLine
+    refLine,
+    timeSync
   }
 }
 
@@ -160,6 +208,19 @@ export function palletDetectEqual(a: PalletDetectSnapshot | null, b: PalletDetec
       Math.abs(a.refLine[0].y - b.refLine[0].y) >= 0.5 ||
       Math.abs(a.refLine[1].x - b.refLine[1].x) >= 0.5 ||
       Math.abs(a.refLine[1].y - b.refLine[1].y) >= 0.5
+    ) {
+      return false
+    }
+  }
+  if (Boolean(a.timeSync) !== Boolean(b.timeSync)) return false
+  if (a.timeSync && b.timeSync) {
+    if (
+      a.timeSync.poseDiffMs !== b.timeSync.poseDiffMs ||
+      a.timeSync.maxAbsPoseDiffMs !== b.timeSync.maxAbsPoseDiffMs ||
+      a.timeSync.camAgeMs !== b.timeSync.camAgeMs ||
+      a.timeSync.syncRejectCount !== b.timeSync.syncRejectCount ||
+      a.timeSync.syncOk !== b.timeSync.syncOk ||
+      a.timeSync.thresholdMs !== b.timeSync.thresholdMs
     ) {
       return false
     }

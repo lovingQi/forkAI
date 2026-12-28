@@ -383,11 +383,25 @@ def test_failure_live_rgb_fallback_and_stage_trail() -> None:
             {
                 "mode": "ModeIdle",
                 "pose": [-11696, -624, 90],
-                "pallet_detect": {"version": 1, "active": False, "stage": "Failed", "sample_count": 0, "need_frames": 10},
+                "pallet_detect": {
+                    "version": 1,
+                    "active": False,
+                    "stage": "Failed",
+                    "sample_count": 0,
+                    "need_frames": 10,
+                    "time_sync": {
+                        "pose_diff_ms": -14,
+                        "max_abs_pose_diff_ms": 28,
+                        "cam_age_ms": 66,
+                        "sync_reject_count": 1,
+                        "sync_ok": True,
+                        "threshold_ms": 300,
+                    },
+                },
             }
         )
 
-        # 场景 A：YOLO 彻底漏检（detect 目录无图），但被动抓帧缓存了 live_rgb -> 必须归档失败时刻第一视角原图 + 标定 + 阶段轨迹
+        # 场景 A：YOLO 彻底漏检（detect 目录无图），但被动抓帧缓存了 live_rgb -> 必须归档失败时刻第一视角原图 + 标定 + 阶段轨迹 + 时间同步
         svc._last_rgb_frame = (rgb_jpg, now_ms - 400, 640, 480, "image/jpeg")
         rec_miss = fh.append(
             {
@@ -407,6 +421,8 @@ def test_failure_live_rgb_fallback_and_stage_trail() -> None:
         assert found is not None and found[0] == rgb_jpg
         assert isinstance(diag, dict) and diag["lastActiveStage"] == "PalletObserve"
         assert [s["stage"] for s in diag["stageHistory"]] == ["ForkPrevlift", "PalletObserve", "Failed"]
+        ts_diag = diag.get("timeSync")
+        assert isinstance(ts_diag, dict) and ts_diag["poseDiffMs"] == -14 and ts_diag["maxAbsPoseDiffMs"] == 28 and ts_diag["camAgeMs"] == 66 and ts_diag["syncRejectCount"] == 1 and ts_diag["syncOk"] is True
 
         # 场景 B：有 4 秒前 YOLO 图，但失败瞬间（-300ms）有更新的 live_rgb -> 失败任务优先保留失败瞬间原图
         f_old_yolo = detect_dir / "14:57:00.000_rknn.jpg"

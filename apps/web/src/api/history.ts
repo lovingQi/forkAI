@@ -1,5 +1,5 @@
 import { http } from '@/api/http'
-import type { FpvCalibration } from '@/utils/pallet'
+import type { FpvCalibration, PalletTimeSync } from '@/utils/pallet'
 
 export type HistoryStatus = 'succeeded' | 'failed' | 'cancelled'
 export type HistorySource = 'hmi' | 'voice' | 'backend' | 'external'
@@ -86,6 +86,7 @@ export interface HistoryPalletDiag {
   palletLength?: number
   rawLocal?: { x: number; y: number; th: number }
   alignment?: { longitudinalMm: number; lateralMm: number; headingDeg: number }
+  timeSync?: PalletTimeSync
 }
 
 export interface HistoryRecord {
