@@ -612,6 +612,9 @@
           <div class="scale-bar" :style="{ width: `${scaleBar.px}px` }"></div>
           <span class="scale-txt">{{ scaleBar.label }}</span>
           <span class="stats-txt">障碍 {{ pointCountText }} · 点位 {{ objectCountText }}</span>
+          <span v-if="craftSlotCount > 0" class="slot-stat" data-testid="editor-slot-count">
+            <i class="slot-swatch"></i>库位 {{ craftSlotCount }}
+          </span>
         </div>
 
         <!-- 右下角：大号触屏缩放与定位键 -->
@@ -1750,6 +1753,12 @@ import {
 import { useHmiStore } from '@/hmi/stores/hmi'
 import { useRobotStore } from '@/stores/robot'
 import {
+  describePointCraft,
+  drawCanvasSlotLabel,
+  drawCanvasSlotMarker,
+  type PointCraftInfo
+} from '@/utils/pointCraft'
+import {
   EDITABLE_SAFETY_AREA_GROUPS,
   FEATURE_GROUPS,
   PLACE_GROUPS,
@@ -2227,6 +2236,17 @@ const pointCountText = computed(() => {
 const objectCountText = computed(() => {
   void sessionTick.value
   return String((session.value?.objects || []).filter((o) => !o.readonly && o.kind !== 'raw').length)
+})
+const craftSlotCount = computed(() => {
+  void sessionTick.value
+  if (props.mode !== 'vehicle' || !session.value) return 0
+  let count = 0
+  for (const obj of session.value.objects) {
+    if (obj.kind === 'path' && obj.name && describePointCraft(getPointProfile(obj.name)).isSlot) {
+      count += 1
+    }
+  }
+  return count
 })
 const saveLabel = computed(() =>
   saveState.value === 'saving' ? '保存中' : saveState.value === 'unsaved' ? '未保存' : '已保存'
@@ -2817,6 +2837,26 @@ function findPointProfileKey(name: string): string | null {
 function getPointProfile(name: string): PointCraftProfile | undefined {
   const key = findPointProfileKey(name)
   return key ? pointProfiles.value[key] : undefined
+}
+
+function getPathPointCraft(obj: Sem): PointCraftInfo {
+  if (obj.kind !== 'path' || props.mode !== 'vehicle' || !obj.name) {
+    return describePointCraft(undefined)
+  }
+  return describePointCraft(getPointProfile(obj.name))
+}
+
+function formatObjectHover(obj: Sem): string {
+  const craft = getPathPointCraft(obj)
+  if (craft.isSlot) {
+    return craft.firstAlias
+      ? `${craft.fullLabel} ${obj.name}（${craft.firstAlias}）`
+      : `${craft.fullLabel} ${obj.name}`
+  }
+  if (obj.kind === 'path' && craft.firstAlias) {
+    return `${label(obj.group)} ${obj.name}（${craft.firstAlias}）`
+  }
+  return `${label(obj.group)} ${obj.name}`
 }
 
 function parseOptionalIntInput(raw: string, labelText: string): { ok: true; value: number | null } | { ok: false; error: string } {
@@ -3718,7 +3758,11 @@ function onMove(ev: PointerEvent) {
       hoverHandleKind.value = hitBezierHandle(world)
       const eHit = !nextUid && !linkFromUid.value ? session.value.pickPathEdge(world, 12 / view.scale, visible) : null
       hoverEdge.value = eHit ? { fromUid: eHit.fromUid, toUid: eHit.toUid } : null
-      hoverText.value = hitPt ? `路径点 ${hitPt.name}` : eHit ? `连线 ${eHit.fromName} → ${eHit.toName}` : ''
+      hoverText.value = hitPt
+        ? formatObjectHover(hitPt)
+        : eHit
+          ? `连线 ${eHit.fromName} → ${eHit.toName}`
+          : ''
       scheduleDraw()
       return
     }
@@ -3743,7 +3787,7 @@ function onMove(ev: PointerEvent) {
         const isPt = found && found.kind !== 'zone' && found.kind !== 'safety-area' && found.kind !== 'feature-line'
         if (isPt) {
           hoverEdge.value = null
-          hoverText.value = `${label(found.group)} ${found.name}`
+          hoverText.value = formatObjectHover(found)
         } else {
           const eHit = session.value.pickPathEdge(world, 11 / view.scale, visible)
           if (eHit) {
@@ -5157,6 +5201,7 @@ async function save(reloadImmediately = false) {
         pointProfilesDirty.value = false
         saveState.value = 'saved'
         message.value = '点位取/放货工艺配置已保存'
+        void robot.refreshPointProfiles()
         return
       }
       const res = await saveVehicleMap(targetName, payload.map, {
@@ -5167,9 +5212,13 @@ async function save(reloadImmediately = false) {
         ...(pointProfilesDirty.value ? { pointProfiles: cleanedProfiles } : {})
       })
       session.value.markSaved()
+      const hadProfileChanges = pointProfilesDirty.value
       if (pointProfilesDirty.value) {
         pointProfiles.value = cleanedProfiles
         pointProfilesDirty.value = false
+      }
+      if (hadProfileChanges) {
+        void robot.refreshPointProfiles()
       }
       saveState.value = 'saved'
       currentIsActive.value = !!(res.isActive || res.isConfigured || res.isLoaded)
@@ -5518,10 +5567,11 @@ function draw() {
   // 4. PathPoint 路网连线（支持直线与贝塞尔曲线 + 方向箭头 + 选中弯道控制柄）
   drawPathEdges(ctx, current.objects, width, height, light, activeRigid)
 
-  // 5. 点位与特征线对象（充电桩/停靠点后置绘制，避免被同坐标路径点遮挡）
+  // 5. 点位与特征线对象（工艺库位点与充电桩后置绘制，确保库位点不被普通路径点遮挡）
   const visiblePathPts = current.objects.filter(
     (obj) => obj.kind === 'path' && obj.position && visible(obj)
   )
+  const deferredSlots: Sem[] = []
   const deferredCharges: Sem[] = []
   for (const obj of current.objects) {
     if (!visible(obj)) continue
@@ -5530,6 +5580,64 @@ function draw() {
       deferredCharges.push(obj)
       continue
     }
+    if (obj.kind === 'path' && getPathPointCraft(obj).isSlot) {
+      deferredSlots.push(obj)
+      continue
+    }
+    drawSemanticObject(
+      ctx,
+      obj,
+      width,
+      height,
+      obj.uid === selectedId.value,
+      obj.uid === linkFromUid.value || obj.uid === placeChainFromUid.value,
+      light,
+      false,
+      activeRigid,
+      activeYawOffset
+    )
+  }
+
+  // 选中库位点时，高亮其配置的取/放货前置点连线与光环，便于核对入库前置关系
+  if (!activeRigid && selected.value && selected.value.kind === 'path' && selected.value.position) {
+    const selCraft = getPathPointCraft(selected.value)
+    if (selCraft.isSlot) {
+      const approachNames = new Set<string>()
+      if (selCraft.pickApproach) approachNames.add(selCraft.pickApproach.toLowerCase())
+      if (selCraft.placeApproach) approachNames.add(selCraft.placeApproach.toLowerCase())
+      if (approachNames.size) {
+        const [tx, ty] = screenFromWorld(selected.value.position.x, selected.value.position.y, width, height)
+        for (const p of visiblePathPts) {
+          if (!p.name || !p.position || !approachNames.has(p.name.toLowerCase())) continue
+          const [ax, ay] = screenFromWorld(p.position.x, p.position.y, width, height)
+          ctx.save()
+          ctx.strokeStyle = light ? 'rgba(234, 88, 12, 0.72)' : 'rgba(251, 146, 60, 0.78)'
+          ctx.lineWidth = 2
+          ctx.setLineDash([5, 4])
+          ctx.beginPath()
+          ctx.moveTo(ax, ay)
+          ctx.lineTo(tx, ty)
+          ctx.stroke()
+          ctx.beginPath()
+          ctx.arc(ax, ay, 13, 0, Math.PI * 2)
+          ctx.stroke()
+          ctx.setLineDash([])
+          ctx.font = '700 10px sans-serif'
+          const tag = '前置'
+          const tw = ctx.measureText(tag).width
+          ctx.fillStyle = light ? '#ea580c' : '#c2410c'
+          ctx.beginPath()
+          ctx.roundRect(ax - tw / 2 - 4, ay + 14, tw + 8, 15, 4)
+          ctx.fill()
+          ctx.fillStyle = '#ffffff'
+          ctx.fillText(tag, ax - tw / 2, ay + 25)
+          ctx.restore()
+        }
+      }
+    }
+  }
+
+  for (const obj of deferredSlots) {
     drawSemanticObject(
       ctx,
       obj,
@@ -6107,6 +6215,26 @@ function drawSemanticObject(
     return
   }
 
+  // 已配置取/放货工艺的路径点：渲染高辨识度「库位点」地标框 + 托盘图标 + 始终可见的双段工艺标签
+  const craft = getPathPointCraft(obj)
+  if (obj.kind === 'path' && craft.isSlot) {
+    drawCanvasSlotMarker(ctx, sx, sy, (obj.yaw || 0) + yawOffsetDeg, craft, {
+      light,
+      isSelected,
+      isLinkOrigin
+    })
+    if (obj.name) {
+      drawCanvasSlotLabel(ctx, sx, sy, obj.name, craft, {
+        light,
+        isSelected,
+        labelBelow,
+        alias: view.scale >= 0.025 || isSelected ? craft.firstAlias : ''
+      })
+    }
+    ctx.restore()
+    return
+  }
+
   const colorMap: Record<string, string> = {
     path: light ? '#0d9488' : '#2dd4bf',
     goal: light ? '#2563eb' : '#60a5fa',
@@ -6185,19 +6313,8 @@ function drawSemanticObject(
   // 缩放自适应标签（充电点/停靠点始终显示，重合路径点时置于下方）
   const isChargeLike = obj.kind === 'dock' || obj.kind === 'charge'
   if (obj.name && (view.scale >= 0.025 || isSelected || isLinkOrigin || isChargeLike)) {
-    let craftBadge = ''
-    let aliasSuffix = ''
-    if (obj.kind === 'path' && props.mode === 'vehicle') {
-      const prof = getPointProfile(obj.name)
-      const hasPick = !!prof?.pick?.enabled
-      const hasPlace = !!prof?.place?.enabled
-      if (hasPick && hasPlace) craftBadge = '[取/放] '
-      else if (hasPick) craftBadge = '[取] '
-      else if (hasPlace) craftBadge = '[放] '
-      const firstAlias = prof?.aliases?.[0]
-      if (firstAlias) aliasSuffix = ` · ${firstAlias}`
-    }
-    const labelText = isChargeLike ? `⚡ ${obj.name}` : `${craftBadge}${obj.name}${aliasSuffix}`
+    const aliasSuffix = obj.kind === 'path' && craft.firstAlias ? ` · ${craft.firstAlias}` : ''
+    const labelText = isChargeLike ? `⚡ ${obj.name}` : `${obj.name}${aliasSuffix}`
     ctx.font = isSelected ? '700 12px sans-serif' : '600 11px sans-serif'
     const tw = ctx.measureText(labelText).width
     const padX = 5
@@ -7634,6 +7751,27 @@ onBeforeUnmount(() => {
 
 .stats-txt {
   color: var(--ed-muted);
+}
+
+.slot-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #fb923c;
+  font-weight: 700;
+}
+
+.editor.theme-light .slot-stat {
+  color: #c2410c;
+}
+
+.slot-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: #ea580c;
+  box-shadow: 0 0 0 1.5px rgba(251, 146, 60, 0.7);
+  display: inline-block;
 }
 
 .zoom-fab {

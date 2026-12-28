@@ -162,7 +162,7 @@
         </div>
       </div>
     </div>
-    <div class="canvas-legend" v-if="store.laserNames.length || hasChargePoints || visiblePallet">
+    <div class="canvas-legend" v-if="store.laserNames.length || hasChargePoints || hasCraftSlots || visiblePallet">
       <div v-if="visiblePallet" class="legend-item">
         <span class="legend-swatch pallet-swatch"></span>
         <span>融合栈板</span>
@@ -174,6 +174,10 @@
       <div v-if="visiblePallet && visiblePallet.refLine" class="legend-item">
         <span class="legend-swatch pallet-ref-swatch"></span>
         <span>进叉参考线</span>
+      </div>
+      <div v-if="hasCraftSlots" class="legend-item" data-testid="canvas-legend-slot">
+        <span class="legend-swatch slot-swatch"></span>
+        <span>库位点</span>
       </div>
       <div v-if="hasChargePoints" class="legend-item">
         <span class="legend-swatch charge-swatch"></span>
@@ -215,6 +219,13 @@ import {
   computePalletAlignment,
   formatPalletStage
 } from '@/utils/pallet'
+import {
+  describePointCraft,
+  drawCanvasSlotLabel,
+  drawCanvasSlotMarker,
+  findPointProfile,
+  type PointCraftInfo
+} from '@/utils/pointCraft'
 import PalletFpvPanel from '@/components/PalletFpvPanel.vue'
 
 export interface ReplayPoint extends Point {
@@ -560,9 +571,17 @@ interface PathEdge {
 let mapGoals: Goal[] = []
 let mapChargePoints: ChargePoint[] = []
 const hasChargePoints = ref(false)
+const hasCraftSlots = ref(false)
 let mapPathPts: Record<string, Point> = {}
 let mapPathEdges: PathEdge[] = []
-let mapPathNodes: Array<{ name: string; x: number; y: number; slot: boolean }> = []
+let mapPathNodes: Array<{
+  name: string
+  x: number
+  y: number
+  yaw: number
+  slot: boolean
+  craft: PointCraftInfo
+}> = []
 
 function parsePoseStr(s?: string): Point {
   if (!s) return { x: 0, y: 0 }
@@ -587,6 +606,7 @@ function buildMapCache() {
   mapGoals = []
   mapChargePoints = []
   hasChargePoints.value = false
+  hasCraftSlots.value = false
   mapPathPts = {}
   mapPathEdges = []
   mapPathNodes = []
@@ -654,14 +674,25 @@ function buildMapCache() {
     })
   }
   if (Array.isArray(objs.PathPoint)) {
-    // 第一趟：收集节点
+    // 第一趟：收集节点与取/放货工艺库位元数据
     for (const pp of objs.PathPoint) {
       if (pp && pp.name) {
-        const pt = parsePoseStr(pp.pose)
+        const parsed = parsePoseWithYaw(pp.pose)
+        const pt = parsed ? { x: parsed.x, y: parsed.y } : parsePoseStr(pp.pose)
+        const yaw = parsed ? parsed.yaw : 0
+        const craft = describePointCraft(findPointProfile(store.pointProfiles, pp.name))
         mapPathPts[pp.name] = pt
-        mapPathNodes.push({ name: pp.name, x: pt.x, y: pt.y, slot: pp.LiftWarehouse === true })
+        mapPathNodes.push({
+          name: pp.name,
+          x: pt.x,
+          y: pt.y,
+          yaw,
+          slot: pp.LiftWarehouse === true,
+          craft
+        })
       }
     }
+    hasCraftSlots.value = mapPathNodes.some((n) => n.craft.isSlot)
     // 第二趟：基于 connections 生成边(缺失时回退 vertex 画直线)
     for (const pp of objs.PathPoint) {
       if (!pp || !pp.name) continue
@@ -736,7 +767,7 @@ function buildMapCache() {
 }
 
 watch(
-  () => [store.map.name, store.map.data, store.mapVersion] as const,
+  () => [store.map.name, store.map.data, store.mapVersion, store.pointProfilesVersion] as const,
   ([nextName], [prevName]) => {
     if (nextName && prevName && nextName !== prevName) {
       userInteracted = false
@@ -1095,12 +1126,13 @@ async function onUp() {
 
 // 命中检测：返回距(px,py)最近且在半径内的路径点名称，否则 null
 function hitTestPathNode(px: number, py: number): { name: string; slot: boolean } | null {
-  let best = NODE_HIT_RADIUS
+  let best = Infinity
   let hit: { name: string; slot: boolean } | null = null
   for (const n of mapPathNodes) {
     const s = worldToScreen(n)
     const d = Math.hypot(s.x - px, s.y - py)
-    if (d <= best) {
+    const limit = n.craft.isSlot ? NODE_HIT_RADIUS + 4 : NODE_HIT_RADIUS
+    if (d <= limit && d < best) {
       best = d
       hit = { name: n.name, slot: n.slot }
     }
@@ -1236,10 +1268,11 @@ function drawMap(target: CanvasRenderingContext2D, w: number, h: number, cw: Poi
     }
   }
 
-  // 路径点节点方块 + 名称
+  // 路径点节点方块 + 名称（普通路径点底层绘制，已配取/放货工艺的库位点置顶突出）
   if (mapPathNodes.length > 0) {
     const half = PATH_NODE_SIZE / 2
     for (const n of mapPathNodes) {
+      if (n.craft.isSlot) continue
       const sx = toSx(n.x)
       const sy = toSy(n.y)
       target.fillStyle = n.slot ? '#fb923c' : PATH_NODE_COLOR
@@ -1249,8 +1282,24 @@ function drawMap(target: CanvasRenderingContext2D, w: number, h: number, cw: Poi
       target.fillStyle = PATH_NODE_TEXT_COLOR
       target.font = '11px sans-serif'
       for (const n of mapPathNodes) {
+        if (n.craft.isSlot) continue
         target.fillText(n.name, toSx(n.x) + 6, toSy(n.y) - 6)
       }
+    }
+    for (const n of mapPathNodes) {
+      if (!n.craft.isSlot) continue
+      const sx = toSx(n.x)
+      const sy = toSy(n.y)
+      const yawDeg = (poseYawToRad(n.yaw) * 180) / Math.PI
+      drawCanvasSlotMarker(target, sx, sy, yawDeg, n.craft, {
+        light: false,
+        compact: true
+      })
+      drawCanvasSlotLabel(target, sx, sy, n.name, n.craft, {
+        light: false,
+        compact: true,
+        alias: sc >= PATH_LABEL_MIN_SCALE ? n.craft.firstAlias : ''
+      })
     }
   }
 
@@ -2282,6 +2331,11 @@ onBeforeUnmount(() => {
   height: 10px;
   border-radius: 2px;
   display: inline-block;
+}
+.legend-swatch.slot-swatch {
+  border-radius: 3px;
+  background: #ea580c;
+  box-shadow: 0 0 0 1.5px #fdba74;
 }
 .legend-swatch.charge-swatch {
   border-radius: 50%;

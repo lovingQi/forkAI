@@ -8,6 +8,7 @@
       <div class="legend">
         <span class="leg"><i class="dot veh"></i>本车</span>
         <span class="leg"><i class="dot sel"></i>已选</span>
+        <span v-if="hasCraftSlots" class="leg" data-testid="minimap-legend-slot"><i class="dot slot"></i>库位点</span>
         <span v-if="screenChargeNodes.length" class="leg"><i class="dot chg"></i>充电点</span>
         <span class="tip">点节点可直接选中</span>
       </div>
@@ -46,22 +47,66 @@
           </g>
         </g>
 
-        <!-- 可点击地图点位节点 -->
+        <!-- 可点击地图点位节点（已配取/放货工艺的库位点采用地面库位框 + 托盘图标 + 工艺标签突出） -->
         <g
           v-for="node in screenNodes"
           :key="node.name"
           :transform="`translate(${node.x.toFixed(1)}, ${node.y.toFixed(1)})`"
           class="pt-node"
-          :class="{ on: node.name === selected }"
+          :class="{ on: node.name === selected, slot: node.craft.isSlot }"
+          :data-slot="node.craft.isSlot ? node.craft.kind : undefined"
           @click="emit('select', node.name)"
         >
           <circle r="24" fill="transparent" />
-          <circle v-if="node.name === selected" r="14" class="node-halo" />
-          <circle :r="node.name === selected ? 7.5 : 5.8" class="node-dot" />
-          <g transform="translate(0, -16)">
-            <rect :x="-node.labelW / 2" y="-12" :width="node.labelW" height="20" rx="6" class="node-tag-bg" />
-            <text y="2" class="node-tag-txt">{{ node.name }}</text>
-          </g>
+          <template v-if="node.craft.isSlot">
+            <rect
+              v-if="node.name === selected"
+              x="-14.5"
+              y="-14.5"
+              width="29"
+              height="29"
+              rx="6.5"
+              class="slot-sel-ring"
+            />
+            <!-- 地面库位框与四角地标线 -->
+            <rect x="-11" y="-11" width="22" height="22" rx="4" class="slot-bay-bg" />
+            <path
+              d="M -11 -6 V -11 H -6 M 6 -11 H 11 V -6 M 11 6 V 11 H 6 M -6 11 H -11 V 6"
+              fill="none"
+              class="slot-bay-corners"
+            />
+            <!-- 中心橙色托盘货箱徽章 -->
+            <rect x="-7.5" y="-7.5" width="15" height="15" rx="3.5" class="slot-badge" />
+            <rect x="-4" y="-4.4" width="8" height="4.4" rx="0.9" class="slot-glyph" />
+            <rect x="-0.75" y="-4.4" width="1.5" height="1.8" class="slot-glyph-notch" />
+            <rect x="-4.7" y="0.9" width="9.4" height="1.4" class="slot-glyph" />
+            <rect x="-4.3" y="2.3" width="1.7" height="1.8" class="slot-glyph" />
+            <rect x="-0.85" y="2.3" width="1.7" height="1.8" class="slot-glyph" />
+            <rect x="2.6" y="2.3" width="1.7" height="1.8" class="slot-glyph" />
+            <!-- 双段库位胶囊标签：[取/放] + 点位名 -->
+            <g transform="translate(0, -18)">
+              <rect :x="-node.labelW / 2" y="-12" :width="node.labelW" height="20" rx="6" class="slot-tag-bg" />
+              <rect
+                :x="-node.labelW / 2 + 3"
+                y="-9.5"
+                :width="node.chipW"
+                height="15"
+                rx="3.5"
+                class="slot-chip-bg"
+                :style="{ fill: node.name === selected ? '#78350f' : node.chipColor }"
+              />
+              <text :x="-node.labelW / 2 + 3 + node.chipW / 2" y="1.5" class="slot-chip-txt">{{ node.craft.shortTag }}</text>
+              <text :x="-node.labelW / 2 + 3 + node.chipW + 5" y="2" class="slot-tag-txt">{{ node.name }}</text>
+            </g>
+          </template>
+          <template v-else>
+            <circle v-if="node.name === selected" r="14" class="node-halo" />
+            <circle :r="node.name === selected ? 7.5 : 5.8" class="node-dot" />
+            <g transform="translate(0, -16)">
+              <rect :x="-node.labelW / 2" y="-12" :width="node.labelW" height="20" rx="6" class="node-tag-bg" />
+              <text y="2" class="node-tag-txt">{{ node.name }}</text>
+            </g>
+          </template>
         </g>
 
         <!-- 充电点位标识（Dock / ChargingPoint，不遮挡底层路径点点击） -->
@@ -93,6 +138,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRobotStore } from '@/stores/robot'
 import { useHmiStore } from '@/hmi/stores/hmi'
 import { formatMapLabelPreserve2dExt } from '@/utils/telemetry'
+import { describePointCraft, findPointProfile, getSlotPalette, type PointCraftInfo } from '@/utils/pointCraft'
 import HmiIcon from '@/hmi/components/HmiIcon.vue'
 
 const props = defineProps<{ selected: string }>()
@@ -263,13 +309,27 @@ function toScreen(pt: WorldPt): WorldPt {
   }
 }
 
-const screenNodes = computed(() =>
-  rawNodes.value.map((n) => {
+const screenNodes = computed(() => {
+  void robot.pointProfilesVersion
+  const light = hmi.settings.theme === 'light'
+  const items = rawNodes.value.map((n) => {
     const p = toScreen(n)
-    const labelW = Math.max(30, n.name.length * 10 + 16)
-    return { name: n.name, x: p.x, y: p.y, labelW }
+    const craft: PointCraftInfo = describePointCraft(findPointProfile(robot.pointProfiles, n.name))
+    const chipW = craft.isSlot ? (craft.kind === 'both' ? 30 : 18) : 0
+    const nameW = Math.max(18, n.name.length * 8.5 + 8)
+    const labelW = craft.isSlot ? Math.max(46, 3 + chipW + 5 + nameW + 6) : Math.max(30, n.name.length * 10 + 16)
+    const chipColor = craft.isSlot ? getSlotPalette(craft.kind, light).chipBg : ''
+    return { name: n.name, x: p.x, y: p.y, labelW, chipW, chipColor, craft }
   })
-)
+  // 普通点底层、库位点中层、已选点置顶，避免库位点被普通路径点遮挡
+  return items.sort((a, b) => {
+    const rank = (item: (typeof items)[number]) =>
+      item.name === props.selected ? 2 : item.craft.isSlot ? 1 : 0
+    return rank(a) - rank(b)
+  })
+})
+
+const hasCraftSlots = computed(() => screenNodes.value.some((n) => n.craft.isSlot))
 
 const screenChargeNodes = computed(() =>
   rawChargeNodes.value.map((c) => {
@@ -396,6 +456,11 @@ watch([() => robot.map?.data, () => robot.mapVersion, viewport, () => hmi.settin
 
 .dot.veh { background: var(--hmi-ok); }
 .dot.sel { background: var(--hmi-accent); }
+.dot.slot {
+  border-radius: 2.5px;
+  background: #ea580c;
+  box-shadow: 0 0 0 1.2px #fb923c;
+}
 .dot.chg { background: #10b981; }
 
 .tip {
@@ -491,6 +556,67 @@ watch([() => robot.map?.data, () => robot.mapVersion, viewport, () => hmi.settin
 
 .pt-node.on .node-tag-txt {
   fill: var(--hmi-accent-text);
+}
+
+.slot-sel-ring {
+  fill: rgba(250, 204, 21, 0.26);
+  stroke: #facc15;
+  stroke-width: 2;
+}
+
+.slot-bay-bg {
+  fill: rgba(249, 115, 22, 0.2);
+}
+
+.slot-bay-corners {
+  stroke: #fb923c;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.slot-badge {
+  fill: #ea580c;
+  stroke: #ffedd5;
+  stroke-width: 1.3;
+}
+
+.slot-glyph {
+  fill: #ffffff;
+}
+
+.slot-glyph-notch {
+  fill: #ea580c;
+}
+
+.slot-tag-bg {
+  fill: rgba(34, 17, 6, 0.92);
+  stroke: #fb923c;
+  stroke-width: 1.15;
+}
+
+.slot-chip-txt {
+  font-size: 10px;
+  font-weight: 800;
+  text-anchor: middle;
+  fill: #ffffff;
+  font-family: sans-serif;
+}
+
+.slot-tag-txt {
+  font-size: 11.5px;
+  font-weight: 800;
+  text-anchor: start;
+  fill: #fff7ed;
+  font-family: 'JetBrains Mono', Consolas, monospace;
+}
+
+.pt-node.slot.on .slot-tag-bg {
+  fill: #f59e0b;
+  stroke: #fef08a;
+}
+
+.pt-node.slot.on .slot-tag-txt {
+  fill: #0f172a;
 }
 
 .charge-node {

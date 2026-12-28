@@ -315,6 +315,16 @@ def main() -> int:
         )
         check("5b.保存点位工艺配置成功", r_put.status_code == 200 and "p4" in r_put.json().get("points", {}), r_put.text)
 
+        r_active = client.get("/api/hmi/active-point-profiles", headers=headers)
+        check(
+            "5b-2.读取当前激活地图点位工艺配置成功",
+            r_active.status_code == 200
+            and r_active.json().get("mapName") == "warehouse.json"
+            and "p4" in r_active.json().get("points", {})
+            and "p1" in r_active.json().get("points", {}),
+            r_active.text,
+        )
+
         # 验证车端原始地图文件完全未被写入任何 forkAI 私有字段
         raw_map_after = json.loads((map_dir / "warehouse.json").read_text(encoding="utf-8"))
         check("5c.车端原地图JSON零侵入", raw_map_after == sample_map)

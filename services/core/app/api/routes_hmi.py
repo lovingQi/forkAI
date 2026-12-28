@@ -24,7 +24,7 @@ from ..hmi.maps import (
     normalize_map_name,
 )
 from ..hmi.network import NetError, reject_busy
-from ..hmi.point_profiles import PointProfileError
+from ..hmi.point_profiles import PointProfileError, resolve_active_map_entry
 from ..hmi.utterances import editable_keys, scene_of, validate_override
 from ..jarvis.auto_mode import MANUAL_MODE_ERROR, MANUAL_MODE_MESSAGE
 from ..jarvis.client import JarvisError
@@ -1825,6 +1825,21 @@ async def hmi_save_map_index(request: Request, client_id: str = Depends(auth)):
         "name": map_entry,
         "message": "车端离线：已写入启动选择 map.json",
     }
+
+
+@router.get("/api/hmi/active-point-profiles")
+async def hmi_get_active_point_profiles(request: Request, _client_id: str = Depends(auth)):
+    state, online = await _fetch_jarvis_state(request)
+    state_map = str((state or {}).get("map_name") or "") if online else ""
+    map_entry = await asyncio.to_thread(resolve_active_map_entry, _vmaps(request), state_map)
+    if not map_entry:
+        return {"succeed": True, "version": 1, "mapName": "", "updatedAtMs": 0, "points": {}}
+    pstore = request.app.state.point_profiles
+    try:
+        doc = await asyncio.to_thread(pstore.get, map_entry)
+    except PointProfileError as exc:
+        return JSONResponse(status_code=exc.status, content={"succeed": False, "error": exc.code, "message": exc.message})
+    return {"succeed": True, **doc}
 
 
 @router.get("/api/hmi/maps/{name:path}/point-profiles")

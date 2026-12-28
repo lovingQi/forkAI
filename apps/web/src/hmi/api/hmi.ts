@@ -436,6 +436,11 @@ export type MapPointProfilesResponse = {
   points: Record<string, PointCraftProfile>
 }
 
+export async function getActiveMapPointProfiles(): Promise<MapPointProfilesResponse> {
+  const { data } = await http.get('/hmi/active-point-profiles')
+  return data as MapPointProfilesResponse
+}
+
 export async function getVehicleMapPointProfiles(name: string): Promise<MapPointProfilesResponse> {
   const { data } = await http.get(`/hmi/maps/${encodeURIComponent(name)}/point-profiles`)
   return data as MapPointProfilesResponse

@@ -93,6 +93,7 @@ test('用例24：地图编辑器点位取/放货工艺配置、校验、旁路�
     await page.getByTestId('prop-place-drop-height').fill('95')
     await page.getByTestId('prop-apply').click()
     await expect(page.getByTestId('prop-craft-error')).toBeHidden()
+    await expect(page.getByTestId('editor-slot-count')).toContainText('库位 1')
 
     // 2. 保存地图与点位工艺旁路配置
     await page.getByTestId('save-button').click()

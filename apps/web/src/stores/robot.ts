@@ -2,6 +2,7 @@ import { markRaw } from 'vue'
 import { defineStore } from 'pinia'
 import { RobotWs } from '@/api/ws'
 import { getState, getMap, getParamsInfo } from '@/api/http'
+import { getActiveMapPointProfiles, type PointCraftProfile } from '@/hmi/api/hmi'
 import { config } from '@/config'
 import {
   emptyVehicleFaults,
@@ -237,6 +238,7 @@ function faultsEqual(a: VehicleFaults, b: VehicleFaults): boolean {
 let wsClient: RobotWs | null = null
 let mapRefreshSeq = 0
 let mapRefreshInFlight: Promise<void> | null = null
+let pointProfilesSeq = 0
 let lastMapRequestedName = ''
 let lastMapFailedAt = 0
 const MAP_RETRY_COOLDOWN_MS = 10_000
@@ -291,6 +293,9 @@ export const useRobotStore = defineStore('robot', {
     clearances: [] as Point[],
     robotSize: { width: 0, length: 0, length_front: 0, length_rear: 0 } as RobotSize,
     map: markRaw({ name: '', data: null as any }),
+    pointProfiles: markRaw({}) as Record<string, PointCraftProfile>,
+    pointProfilesMapName: '',
+    pointProfilesVersion: 0,
     paramsInfo: markRaw({}) as Record<string, Record<string, any>>,
     lastUpdate: 0,
     lastLowUpdate: 0
@@ -684,6 +689,20 @@ export const useRobotStore = defineStore('robot', {
       this.mapListVersion += 1
     },
 
+    async refreshPointProfiles() {
+      const seq = ++pointProfilesSeq
+      try {
+        const res = await getActiveMapPointProfiles()
+        if (seq !== pointProfilesSeq) return
+        const pts = res?.points && typeof res.points === 'object' ? markRaw({ ...res.points }) : markRaw({})
+        this.pointProfiles = pts
+        this.pointProfilesMapName = String(res?.mapName || '')
+        this.pointProfilesVersion += 1
+      } catch {
+        // 离线或接口暂不可用时保留现有缓存，避免闪烁清空
+      }
+    },
+
     async refreshMap(expectedName?: string) {
       // 防止高频 /ws/low 或重复事件并发拉取多份大地图 JSON（28万~108万点）撑爆浏览器内存
       if (mapRefreshInFlight && expectedName && expectedName === lastMapRequestedName) {
@@ -705,6 +724,7 @@ export const useRobotStore = defineStore('robot', {
           }
           lastMapFailedAt = 0
           this.mapVersion += 1
+          void this.refreshPointProfiles()
         } catch {
           lastMapFailedAt = Date.now()
           // 车端离线或取图失败时不覆写 robot.mapName，避免名实分裂
@@ -730,6 +750,8 @@ export const useRobotStore = defineStore('robot', {
         // 已有同名地图数据时跳过重复全量拉取，避免重连时反复反序列化大地图 JSON
         if (!this.map.data || (this.mapName && this.map.name !== this.mapName)) {
           await this.refreshMap(this.mapName || undefined)
+        } else {
+          void this.refreshPointProfiles()
         }
         try {
           const params = await getParamsInfo()
