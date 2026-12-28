@@ -384,6 +384,13 @@
     "screenText": "Task reset failed.",
     "suggestion": "检查货叉复位机构及急停状态，必要时切手动调整后再复位"
   },
+  "ERROR1035": {
+    "title": "货叉未完全缩回，无法启动栈板识别取货",
+    "category": "栈板取放",
+    "severity": "error",
+    "screenText": "Fork not retracted before pallet pickup.",
+    "suggestion": "请先将货叉完全缩回至 0mm 限位后再启动栈板识别取货"
+  },
   "E0011": {
     "title": "底层 EEPROM 参数未初始化",
     "category": "底层硬件",
