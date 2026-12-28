@@ -26,6 +26,8 @@ LLM_FAIL = "LLM_FAIL"
 _CONNECTOR_RE = re.compile(r"然后|接着|随后|之后|并且|而且|顺便|先|再|又|就|，|,")
 _FILLER_RE = re.compile(r"啊+|吧+|呀+|哦+|呃+|嗯+|哎+|一下")
 _NEGATION_RE = re.compile(r"不要|不是|(?<![识分特区级])别|不|改成|还是")
+# 「不要控制权/不需要控制权/不用控制权」属于正向释放控制权表达，不被否定门限拦截
+_SITE_LOCK_NEG_IDIOM_RE = re.compile(r"^(?:请|帮我|给我)?(?:不要|不需要|不用)(?:现场)?控制权$")
 # 分句标点（须夹在有效字符之间，避免 ASR 句尾孤立逗号误伤单句）或明确多步连接词：命中即交 LLM 拆解
 _COMPOUND_CLAUSE_RE = re.compile(
     r"(?<=[\w\u4e00-\u9fff])[，,、；;](?=[\w\u4e00-\u9fff])|然后|接着|随后|之后|并且|而且|顺便"
@@ -148,10 +150,13 @@ def rule_route(text: str, cfg: dict | None = None) -> tuple[str, list]:
         return "rule", [first]
     if not rules_enabled(cfg):
         return "need_llm", [first]
+    neg_blocked = has_negation(text) and not (
+        first["name"] == "SITE_LOCK" and bool(_SITE_LOCK_NEG_IDIOM_RE.fullmatch(norm(text)))
+    )
     if (
         first["name"] == "UNKNOWN"
         or not _slots_sane(first["name"], first.get("slots") or {})
-        or has_negation(text)
+        or neg_blocked
         or bool(_COMPOUND_CLAUSE_RE.search(text or ""))
         or _greedy_slot_polluted(first)
         or leftover_needs_llm(text, first)

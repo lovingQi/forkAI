@@ -17,9 +17,10 @@ CORE_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CORE_ROOT))
 
 from app.api import routes_voice  # noqa: E402
-from app.config import load_config  # noqa: E402
+from app.config import load_config, now_ms  # noqa: E402
 from app.events import EventBus  # noqa: E402
 from app.executor import IntentExecutor  # noqa: E402
+from app.jarvis.client import JarvisClient  # noqa: E402
 from app.nlu.router import parse_intent  # noqa: E402
 from app.session.manager import SessionManager  # noqa: E402
 from app.taskflow.engine import FlowEngine  # noqa: E402
@@ -56,6 +57,25 @@ class _FakeLLM:
 class _FakeJarvis:
     def __init__(self):
         self._state_cache = {"map_name": "warehouse.json"}
+        self.charing = False
+        self.battery = 90
+        self._charging_since_ms: int | None = None
+
+    def observe_charging_state(self, state: dict | None) -> None:
+        if not isinstance(state, dict) or "charing" not in state:
+            return
+        if bool(state.get("charing")):
+            if self._charging_since_ms is None:
+                self._charging_since_ms = now_ms()
+        else:
+            self._charging_since_ms = None
+
+    def charging_duration_ms(self, state: dict | None = None) -> int | None:
+        if isinstance(state, dict):
+            self.observe_charging_state(state)
+        if self._charging_since_ms is None:
+            return None
+        return max(0, now_ms() - self._charging_since_ms)
 
     async def path_point_names(self):
         return ["p1", "p4"]
@@ -64,15 +84,18 @@ class _FakeJarvis:
         return ["1号充电桩"]
 
     async def get_state(self):
-        return {
-            "battery": 90,
+        st = {
+            "battery": self.battery,
+            "charing": self.charing,
             "alarm": "normal",
-            "mode": "Idle",
+            "mode": "ModeCharge" if self.charing else "Idle",
             "map_name": "warehouse.json",
             "pose": "0,0,0",
             "fork_info": {"fork_height": 90, "fork_down": 75, "fork_up": 210, "fork_cur_dis": 0, "auto_mode": True},
             "current_routes": {"routes": "TEMP_DEFAULT", "status": "running"},
         }
+        self.observe_charging_state(st)
+        return st
 
     async def control(self, action, payload=None):
         return {"succeed": True}
@@ -256,6 +279,72 @@ def main() -> int:
             and r_cabin_empty.get("succeed") is True
             and r_cabin_empty.get("utterance") == "",
             f"ptt={r_ptt_empty.get('utterance')!r} neg={r_ptt_neg.get('utterance')!r} cabin={r_cabin_empty.get('utterance')!r}",
+        )
+
+        # 6. 确认超时（>30s）后说「确认」应回 timeout_cancel 而非 unknown_cmd
+        app.state.llm = _FakeLLM(
+            [
+                {"intent": "GOTO_GOAL", "slots": {"goal": "p1"}},
+                {"intent": "GOTO_GOAL", "slots": {"goal": "p4"}},
+            ],
+            '{"intents":[{"intent":"GOTO_GOAL","slots":{"goal":"p1"}},{"intent":"GOTO_GOAL","slots":{"goal":"p4"}}]}',
+        )
+        r_plan2 = client.post("/api/voice/text", headers=headers, json={"text": "去p1然后去p4"}).json()
+        assert cid in executor._dialogue._sessions
+        executor._dialogue._sessions[cid]["activity"] -= 35_000
+        r_late_confirm = client.post("/api/voice/text", headers=headers, json={"text": "确认"}).json()
+        check(
+            "6.确认超时(30s)后说确认回timeout_cancel而非未识别指令",
+            "确认执行" in (r_plan2.get("utterance") or "")
+            and r_late_confirm.get("succeed") is False
+            and r_late_confirm.get("errorCode") == "timeout"
+            and "已超时" in (r_late_confirm.get("utterance") or ""),
+            f"late={r_late_confirm.get('errorCode')} u={r_late_confirm.get('utterance')!r}",
+        )
+
+        # 7. 规则上下文回退字段 ruleFallbackReason / ruleFallbackMiss 写入审计日志
+        app.state.llm = _FakeLLM([], '{"intents":[]}')
+        client.post("/api/voice/text", headers=headers, json={"text": "去未知点99"})
+        qa_fb = client.get("/api/voice/audit", headers=headers).json()
+        fb_item = next((it for it in qa_fb.get("items", []) if it.get("rawInput") == "去未知点99"), None)
+        check(
+            "7.审计日志完整落盘ruleFallbackReason与ruleFallbackMiss",
+            fb_item is not None
+            and fb_item["nlu"].get("ruleFallbackReason") == "point_not_found"
+            and fb_item["nlu"].get("ruleFallbackMiss") is True,
+            f"nlu={fb_item.get('nlu') if fb_item else None}",
+        )
+
+        # 8. 充电态时间戳追踪与 QUERY_CHARGE_DURATION 问答 + 「不要控制权」释放现场锁
+        jc = JarvisClient(cfg)
+        jc.observe_charging_state({"charing": False})
+        d0 = jc.charging_duration_ms()
+        jc.observe_charging_state({"charing": True})
+        jc._charging_since_ms = now_ms() - 135_000
+        d1 = jc.charging_duration_ms()
+        jc.observe_charging_state({"charing": False})
+        d2 = jc.charging_duration_ms()
+
+        jarvis.charing = False
+        r_chg_off = client.post("/api/voice/text", headers=headers, json={"text": "充电多长时间了？"}).json()
+        jarvis.charing = True
+        jarvis._charging_since_ms = now_ms() - 135_000
+        r_chg_on = client.post("/api/voice/text", headers=headers, json={"text": "充电多长时间了？"}).json()
+        r_rel = client.post("/api/voice/text", headers=headers, json={"text": "不要控制权。"}).json()
+        check(
+            "8.充电时长追踪(未充/2分钟/退出清零)+不要控制权释放现场锁",
+            d0 is None
+            and d1 is not None and d1 >= 130_000
+            and d2 is None
+            and r_chg_off.get("succeed") is True
+            and "未在充电" in (r_chg_off.get("utterance") or "")
+            and r_chg_on.get("succeed") is True
+            and "已充电2分钟" in (r_chg_on.get("utterance") or "")
+            and "百分之90" in (r_chg_on.get("utterance") or "")
+            and r_rel.get("succeed") is True
+            and "已释放控制权" in (r_rel.get("utterance") or "")
+            and not sessions.has_site(cid),
+            f"off={r_chg_off.get('utterance')!r} on={r_chg_on.get('utterance')!r} rel={r_rel.get('utterance')!r}",
         )
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)

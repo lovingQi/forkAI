@@ -45,6 +45,7 @@ INTENT_CALLS = {
     "FORK_EXTEND_TO": ("fork.extend(pos={n})", "货叉伸缩到 {n}mm"),
     "FORK_EXTEND_DELTA": ("fork.extend_delta({delta}mm)", "叉尺微调 {delta}mm"),
     "QUERY_BATTERY": ("query.battery()", "查询电量"),
+    "QUERY_CHARGE_DURATION": ("query.charge_duration()", "查询充电时长"),
     "QUERY_MODE": ("query.mode()", "查询模式"),
     "QUERY_POSE": ("query.pose()", "查询位置"),
     "QUERY_FORK_HEIGHT": ("query.fork_height()", "查询叉高"),

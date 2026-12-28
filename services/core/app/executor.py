@@ -2054,6 +2054,35 @@ class IntentExecutor:
                 "speak_kind": "query",
                 "speak_style": "ok",
             }
+        if name == "QUERY_CHARGE_DURATION":
+            bat = state.get("battery")
+            bat_val = bat if bat is not None else 0
+            is_charging = bool(state.get("charing")) if "charing" in state else bool(state.get("charging"))
+            if not is_charging:
+                if hasattr(self._jarvis, "observe_charging_state"):
+                    self._jarvis.observe_charging_state(state)
+                return {
+                    "ok": True,
+                    "utterance_key": "query_charge_not_charging",
+                    "utterance_params": {"n": bat_val},
+                    "speak_kind": "query",
+                    "speak_style": "ok",
+                }
+            dur_ms = (
+                self._jarvis.charging_duration_ms(state)
+                if hasattr(self._jarvis, "charging_duration_ms")
+                else 0
+            )
+            return {
+                "ok": True,
+                "utterance_key": "query_charge_duration",
+                "utterance_params": {
+                    "duration": _format_charge_duration(int(dur_ms or 0)),
+                    "n": bat_val,
+                },
+                "speak_kind": "query",
+                "speak_style": "ok",
+            }
         if name == "QUERY_MODE":
             # 真车 mode 为 JMode 名（Idle/ModeFocklift...），status 为 "mode,子状态" 组合串
             # （JWebService.cpp:137,154）——播 Mode 名的中文映射
@@ -2200,6 +2229,19 @@ class IntentExecutor:
                 "speak_style": "ok",
             }
         return _fail("unknown", "fail_unknown")
+
+
+def _format_charge_duration(dur_ms: int) -> str:
+    """将连续充电毫秒数格式化为自然口语中文时长。"""
+    sec = max(0, int(dur_ms) // 1000)
+    if sec < 60:
+        return "不足1分钟" if sec == 0 else f"{sec}秒"
+    mins = sec // 60
+    if mins < 60:
+        return f"{mins}分钟"
+    hours = mins // 60
+    rem_mins = mins % 60
+    return f"{hours}小时{rem_mins}分钟" if rem_mins > 0 else f"{hours}小时"
 
 
 def _num(v) -> float:

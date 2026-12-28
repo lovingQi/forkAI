@@ -30,6 +30,8 @@
   "timeout_cancel": "已超时，任务取消",
   "goto": "好的，前往{goal}",
   "query_battery": "电量百分之{n}",
+  "query_charge_duration": "当前正在充电，已充电{duration}，电量百分之{n}",
+  "query_charge_not_charging": "当前未在充电，电量百分之{n}",
   "query_mode": "当前模式{mode}",
   "query_pose": "位置 X{x} Y{y}",
   "query_fork": "叉高{n}毫米",

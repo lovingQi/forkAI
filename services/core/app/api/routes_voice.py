@@ -335,6 +335,8 @@ def _record_utterance_audit(
             "via": via,
             "ruleMatched": nlu_meta.get("ruleMatched"),
             "ruleCandidate": nlu_meta.get("ruleCandidate"),
+            "ruleFallbackReason": nlu_meta.get("ruleFallbackReason"),
+            "ruleFallbackMiss": nlu_meta.get("ruleFallbackMiss"),
             "model": nlu_meta.get("model"),
             "ms": nlu_meta.get("ms") if nlu_meta.get("ms") is not None else nlu_meta.get("dur_ms"),
             "thinking": nlu_meta.get("thinking"),
@@ -461,7 +463,8 @@ async def run_utterance(
         )
 
     # 离线 KWS 快捷指令：直接走本地规则（0ms，不走云端 LLM）
-    dlg_session = executor._dialogue.current(client_id)
+    # 用 peek 避免在 executor.handle 的 check_timeout 前提前清除过期会话，保证超时后说「确认」准确播报 timeout_cancel
+    dlg_session = executor._dialogue.peek(client_id)
     dlg_before = dlg_session.get("stage") if isinstance(dlg_session, dict) else None
     map_ctx: dict | None = None
     if force_rule:
@@ -1716,7 +1719,7 @@ async def ws_wake(ws: WebSocket):
                 # 聆听态离线快捷指令（仅无挂起追问/确认时启用，仅含只读查询与交互/流程控制，零运动风险）
                 if cmd_spotter is not None and cmd_stream is not None:
                     executor = ws.app.state.executor
-                    if executor._dialogue.current(client_id) is None:
+                    if executor._dialogue.peek(client_id) is None:
                         cmd_hit = await asyncio.to_thread(kws.feed, cmd_spotter, cmd_stream, data_bytes, sr)
                         if cmd_hit:
                             await _trigger_offline_quick_command(cmd_hit, cont_s)

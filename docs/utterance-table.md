@@ -24,6 +24,8 @@
 | plan_started | 好的，开始按顺序执行{count}步任务 | 多步语音内联任务流启动 |
 | goto | 好的，前往{goal} | 任务 |
 | query_battery | 电量百分之{n} | 问答 |
+| query_charge_duration | 当前正在充电，已充电{duration}，电量百分之{n} | 问答（已充电时长，由 forkai-core 记录进入充电态时间戳） |
+| query_charge_not_charging | 当前未在充电，电量百分之{n} | 问答（查询充电时长时当前未在充电） |
 | query_mode | 当前模式{mode} | 问答 |
 | query_pose | 位置 X{x} Y{y} | 问答 |
 | query_fork | 叉高{n}毫米 | 问答 |

@@ -39,13 +39,14 @@ TASK_INTENTS = ["TASK_HEAD", "TASK_FOLLOW_BACK", "TASK_GET_PALLET", "TASK_CHARGE
 ASR_CORRECTIONS = {
     # 货叉
     "身体或差": "升起货叉", "身体货叉": "升起货叉", "方侠或差": "放下货叉",
-    "方侠货叉": "放下货叉", "灯下锅菜": "放下货叉", "或差": "货叉", "锅菜": "货叉",
+    "方侠货叉": "放下货叉", "灯下锅菜": "放下货叉", "或差": "货叉", "货差": "货叉", "锅菜": "货叉",
+    "差池": "叉尺",
     # 数字单位
     "号米": "毫米", "万毫米": "毫米", "一百五十": "150", "九十": "90", "就十": "90", "就时": "90",
     # 点动
     "掂量": "电量", "前经": "前进", "作战": "左转", "高晨": "后退", "夫妻": "后退",
     # 任务
-    "同类点": "A点", "低点": "B点", "地点": "B点", "站板": "栈板", "站吧": "栈板",
+    "同类点": "A点", "低点": "B点", "地点": "B点", "站板": "栈板", "站吧": "栈板", "暂板": "栈板",
     # 唤醒（玖物 同音字组已在 match_wake_word 等价组覆盖，此处兜底）
     "九屋": "玖物", "九乌": "玖物", "九五": "玖物",
     # 任务流
@@ -59,6 +60,9 @@ _CN_DIGITS = {
 }
 _P_HOMOPHONE_RE = re.compile(r"(?<![A-Za-z0-9])[批皮劈匹屁]\s*([0-9]+|[一二三四五六七八九十零两]+)")
 _P_CN_NUM_RE = re.compile(r"(?<![A-Za-z])([Pp])\s*([一二三四五六七八九十零两]+)")
+# 动词上下文下的高频点位同音纠偏（仅在导航/运送动词后生效，避免误伤普通词）
+_CTX_P1_BIYAO_RE = re.compile(r"(去|到|前往|运往|运回|送到|回到|往|望)辟谣")
+_CTX_P6_PILIAO_RE = re.compile(r"(去|到|前往|运往|运回|送到|回到|往)批料")
 
 
 def _cn_num_to_digits(token: str) -> str:
@@ -81,7 +85,12 @@ def correct_asr(text: str) -> str:
     # 长词优先替换，避免短词先命中破坏长词（如"或差"先于"身体或差"）
     for wrong in sorted(ASR_CORRECTIONS, key=len, reverse=True):
         text = text.replace(wrong, ASR_CORRECTIONS[wrong])
-    # 站点编号同音纠偏：星辰等 ASR 常把「P6/P4」听成「批6/皮4」或「P六」
+    # 站点编号同音纠偏：星辰等 ASR 常把「P6/P4」听成「批6/皮4」或「P六」；动词上下文下「辟谣→P1」「批料→P6」
+    text = _CTX_P1_BIYAO_RE.sub(
+        lambda m: f"{'前往' if m.group(1) == '望' else m.group(1)}P1",
+        text,
+    )
+    text = _CTX_P6_PILIAO_RE.sub(lambda m: f"{m.group(1)}P6", text)
     text = _P_HOMOPHONE_RE.sub(lambda m: f"P{_cn_num_to_digits(m.group(1))}", text)
     text = _P_CN_NUM_RE.sub(lambda m: f"{m.group(1)}{_cn_num_to_digits(m.group(2))}", text)
     return text
@@ -229,7 +238,7 @@ RULES = [
         "name": "SITE_UNLOCK",
         "patterns": [
             r"^(?:请|帮我|给我)?(?:现场)?解锁(?:现场)?$",
-            r"^(?:请|帮我|给我)?(?:获取|接管|拿回|抢占)(?:现场)?控制权$",
+            r"^(?:请|帮我|给我)?(?:获取|取得|接管|拿回|抢占)(?:现场)?控制权$",
         ],
     },
     {
@@ -237,12 +246,12 @@ RULES = [
         "patterns": [
             r"^(?:请|帮我|给我)?(?:锁定|锁上|锁住)(?:现场)?$",
             r"^(?:请|帮我|给我)?(?:结束|退出|关闭)现场$",
-            r"^(?:请|帮我|给我)?(?:释放|交出|归还|放弃)(?:现场)?控制权$",
+            r"^(?:请|帮我|给我)?(?:释放|交出|归还|放弃|不要|不需要|不用)(?:现场)?控制权$",
         ],
     },
     # FLOW_* 流控意图：CANCEL 为全匹配不吞"取消任务"；"执行"单字归 CONFIRM（全匹配），
-    # "执行XX" 才归 FLOW_START，互不冲突
-    {"name": "FLOW_START", "patterns": [r"^(执行|开始|运行)(.+)$"], "slot": _slot_flow_name},
+    # "执行XX" 才归 FLOW_START；排除「运行到/至/往/去」以免吞噬导航指令 GOTO_GOAL
+    {"name": "FLOW_START", "patterns": [r"^(执行|开始|运行(?!到|至|往|去))(.+)$"], "slot": _slot_flow_name},
     {"name": "FLOW_PAUSE", "patterns": [r"^暂停(任务|任务流)$"]},
     {"name": "FLOW_RESUME", "patterns": [r"^继续(任务|任务流)$"]},
     {"name": "FLOW_CANCEL", "patterns": [r"^取消(任务|任务流)$"]},
@@ -357,8 +366,17 @@ RULES = [
             r"复位(?:货叉|叉尺)",
             r"复位任务",
             r"任务复位",
+            r"^复位$",
         ],
         "slot": _slot_reset,
+    },
+    # 充电时长查询必须在 TASK_CHARGE 之前（避免"充电多长时间了/充电时间"被 TASK_CHARGE 的 r"充电" 误触发去充电）
+    {
+        "name": "QUERY_CHARGE_DURATION",
+        "patterns": [
+            r"(?:已经?)?充电(?:了)?(?:多长时间|多久|时间|时长|几分钟|几小时|几个小时)了?",
+            r"(?:已经?)?充了?(?:多长时间|多久|几分钟|几小时|几个小时)了?",
+        ],
     },
     # 语音「回充/去充电/充电」统一收口到 TASK_CHARGE（无桩名默认 goal=auto，弃用老 dock）
     {
@@ -379,7 +397,7 @@ RULES = [
     },
     {
         "name": "GOTO_GOAL",
-        "patterns": [r"去(?:往|到)?(.+?)(?:站点|点)?$", r"前往(.+)$"],
+        "patterns": [r"去(?:往|到)?(.+?)(?:站点|点)?$", r"前往(.+)$", r"运行(?:到|至|往)(.+)$"],
         "slot": _slot_goto,
     },
     # 定位查询必须在 QUERY_MODE / QUERY_STATUS 之前（"定位模式/定位状态/定位怎么样"）
@@ -397,7 +415,7 @@ RULES = [
     # QUERY_SPEED：必须带"多少|多快"等疑问词，与 SPEED_UP/DOWN/SET 零冲突
     {"name": "QUERY_SPEED", "patterns": [r"速度多少", r"当前速度", r"多快", r"跑多快"]},
     {"name": "QUERY_TASK", "patterns": [r"什么任务", r"当前任务", r"在干(嘛|什么)", r"任务进度", r"执行到哪"]},
-    {"name": "QUERY_STATUS", "patterns": [r"车况", r"车辆状态", r"车怎么样", r"状态怎么样"]},
+    {"name": "QUERY_STATUS", "patterns": [r"车况", r"车辆状态", r"车怎么样", r"状态怎么样", r"^状态$"]},
     # QUERY_ALARM_EXPLAIN 必须在 QUERY_ALARM 之前："怎么了/为什么停"归解释类；
     # QUERY_ALARM 只保留 告警/报警 的状态播报
     {"name": "QUERY_ALARM_EXPLAIN",

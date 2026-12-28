@@ -11,7 +11,7 @@ INTENT_NAMES = {
     "STOP", "IDLE", "GOTO_GOAL", "PICK_AT", "PLACE_AT",
     "FORK_LIFT_UP", "FORK_LIFT_DOWN", "FORK_LIFT_TO", "FORK_LIFT_DELTA",
     "FORK_EXTEND_OUT", "FORK_EXTEND_IN", "FORK_EXTEND_TO", "FORK_EXTEND_DELTA",
-    "QUERY_BATTERY", "QUERY_MODE", "QUERY_POSE",
+    "QUERY_BATTERY", "QUERY_CHARGE_DURATION", "QUERY_MODE", "QUERY_POSE",
     "QUERY_FORK_HEIGHT", "QUERY_FORK_EXTEND", "QUERY_MOTOR", "QUERY_ALARM",
     "QUERY_SPEED", "QUERY_TASK", "QUERY_ALARM_EXPLAIN", "QUERY_STATUS",
     "QUERY_MAP_POINTS", "QUERY_LOCALIZATION",
@@ -89,7 +89,7 @@ def system_prompt(max_intents: int, map_context: dict | None = None) -> str:
 - FORK_EXTEND_OUT 伸出/前移货叉到最远 / FORK_EXTEND_IN 收回/缩回货叉到零位
 - FORK_EXTEND_TO 货叉伸出或缩回到指定绝对距离，slots: {{"n": 毫米}}（米×1000，厘米×10，默认毫米）
 - FORK_EXTEND_DELTA 叉尺相对微调（伸一点/缩一点/再伸50毫米/收回5厘米），slots: {{"delta": 毫米增量, 伸正缩负, 默认±50}}
-- QUERY_BATTERY 查电量 / QUERY_MODE 查模式 / QUERY_POSE 查位置
+- QUERY_BATTERY 查电量 / QUERY_CHARGE_DURATION 查已充电时长（充电多长时间了/充电时间/充电多久了/充了多久，严禁判成 TASK_CHARGE） / QUERY_MODE 查模式 / QUERY_POSE 查位置
 - QUERY_FORK_HEIGHT 查叉高 / QUERY_FORK_EXTEND 查叉尺伸出距离 / QUERY_MOTOR 查电机 / QUERY_ALARM 查告警
 - QUERY_SPEED 查当前速度 / QUERY_TASK 查当前任务
 - QUERY_MAP_POINTS 查当前地图有哪些点位 / QUERY_LOCALIZATION 查定位分数与状态
@@ -100,7 +100,7 @@ def system_prompt(max_intents: int, map_context: dict | None = None) -> str:
 - TASK_GET_PALLET 仅用于未指定点位的原地相机识别栈板取货（如「栈板识别取货」「相机取货」；只要指定了取货点位必须用 PICK_AT），slots 可选含 {{"observe_height": 毫米, "get_pallet_height": 毫米, "post_lift": true或false, "post_lift_height": 毫米, "post_retract": true或false}}（用户未提及的参数一律留空，不要编造数字） / TASK_CHARGE 回充或去充电桩充电，slots: {{"goal": "充电桩名,可省略"}}
 - TASK_RESET 复位任务/货叉复位，slots: {{"needforkreset": true或false}}（提及货叉/叉尺复位时为 true，纯任务复位可省略）
 - CONFIRM 确认 / CANCEL 取消 / ACK_FAILURE 知道了、确认/清除报错弹窗
-- SITE_UNLOCK 解锁、解锁现场、获取控制权（仅车前语音生效） / SITE_LOCK 锁定、结束现场、释放控制权
+- SITE_UNLOCK 解锁、解锁现场、获取/取得控制权（仅车前语音生效） / SITE_LOCK 锁定、结束现场、释放/交出/放弃/不要控制权（注意：「不要控制权/不需要控制权/不用控制权」属于释放控制权指令 SITE_LOCK，不得按否定句丢弃）
 - FLOW_START 执行已保存任务流（用户说「执行XX」或直接口述与上下文「当前已保存的任务流」高度匹配的任务内容时均使用，支持多条 FLOW_START 顺序串联或与其他动作混编），slots: {{"name": "流程名"}}
 - FLOW_PAUSE 暂停任务流 / FLOW_RESUME 继续任务流 / FLOW_CANCEL 取消任务流{ctx_block}
 

@@ -146,6 +146,13 @@ class ParamDialogue:
             now - session["created"] > self._ttl_ms
         )
 
+    def peek(self, client_id: str):
+        """只读当前未过期挂起会话，不清理过期会话（供前置判断使用，保留过期态给 check_timeout 报 timeout_cancel）。"""
+        session = self._sessions.get(client_id)
+        if not session or self._expired(session):
+            return None
+        return session
+
     def current(self, client_id: str):
         """取会话；过期则清除并返回 None（超时惰性清理）。"""
         session = self._sessions.get(client_id)

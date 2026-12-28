@@ -97,6 +97,8 @@ CORPUS: list[tuple[str, str, dict | None]] = [
     ("从p1到p4", "TASK_FOLLOW_BACK", {"start_name": "p1", "target_name": "p4"}),
     ("从1号区去2号区", "TASK_FOLLOW_BACK", {"start_name": "1号区", "target_name": "2号区"}),
     ("去P4点", "GOTO_GOAL", {"goal": "P4"}),
+    ("运行到P1", "GOTO_GOAL", {"goal": "P1"}),
+    ("运行至P4点", "GOTO_GOAL", {"goal": "P4"}),
     ("盲叉取货", "TASK_FOLLOW_BACK", {"get_pallet": True}),
     ("识别栈板", "TASK_GET_PALLET", None),
     ("自动取货", "TASK_GET_PALLET", None),
@@ -106,6 +108,7 @@ CORPUS: list[tuple[str, str, dict | None]] = [
     ("去1号充电桩充电", "TASK_CHARGE", {"goal": "1号充电桩"}),
     ("复位任务", "TASK_RESET", None),
     ("任务复位", "TASK_RESET", None),
+    ("复位", "TASK_RESET", None),
     ("货叉复位", "TASK_RESET", {"needforkreset": True}),
     ("任务复位并货叉复位", "TASK_RESET", {"needforkreset": True}),
     ("空闲", "IDLE", None),
@@ -113,6 +116,10 @@ CORPUS: list[tuple[str, str, dict | None]] = [
     # ---- 问答 ----
     ("电量多少", "QUERY_BATTERY", None),
     ("还有多少电", "QUERY_BATTERY", None),
+    ("充电多长时间了？", "QUERY_CHARGE_DURATION", None),
+    ("充电时间", "QUERY_CHARGE_DURATION", None),
+    ("充了多久", "QUERY_CHARGE_DURATION", None),
+    ("已经充电多久了", "QUERY_CHARGE_DURATION", None),
     ("当前模式", "QUERY_MODE", None),
     ("什么模式", "QUERY_MODE", None),
     ("位置", "QUERY_POSE", None),
@@ -133,6 +140,7 @@ CORPUS: list[tuple[str, str, dict | None]] = [
     ("当前任务", "QUERY_TASK", None),
     ("在干什么", "QUERY_TASK", None),
     ("车况", "QUERY_STATUS", None),
+    ("状态", "QUERY_STATUS", None),
     ("告警", "QUERY_ALARM", None),
     ("报警", "QUERY_ALARM", None),
     ("为什么停", "QUERY_ALARM_EXPLAIN", None),
@@ -157,22 +165,33 @@ CORPUS: list[tuple[str, str, dict | None]] = [
     ("解锁现场", "SITE_UNLOCK", None),
     ("现场解锁", "SITE_UNLOCK", None),
     ("获取控制权", "SITE_UNLOCK", None),
+    ("取得控制权", "SITE_UNLOCK", None),
     ("接管控制权", "SITE_UNLOCK", None),
     ("锁定", "SITE_LOCK", None),
     ("锁定现场", "SITE_LOCK", None),
     ("结束现场", "SITE_LOCK", None),
     ("释放控制权", "SITE_LOCK", None),
+    ("不要控制权", "SITE_LOCK", None),
+    ("不需要控制权", "SITE_LOCK", None),
     # ---- 纠偏表覆盖（ASR 误识别 → 纠偏后命中）----
     ("掂量多少", "QUERY_BATTERY", None),       # 掂量→电量
     ("前经", "MOVE_FWD", None),                # 前经→前进
     ("作战", "TURN_LEFT", None),               # 作战→左转
     ("识别站板", "TASK_GET_PALLET", None),     # 站板→栈板
+    ("暂板识别", "TASK_GET_PALLET", None),     # 暂板→栈板
+    ("收回货差", "FORK_EXTEND_IN", None),      # 货差→货叉
+    ("伸出差池", "FORK_EXTEND_OUT", None),     # 差池→叉尺
     # ---- P+数字同音纠偏、FLOW_START 首尾剥词与故障追问 ----
     ("执行任务P1到批6。", "FLOW_START", {"name": "P1到P6"}),
     ("执行流程演示流程", "FLOW_START", {"name": "演示"}),
     ("前往批四", "GOTO_GOAL", {"goal": "P4"}),
     ("去皮12点", "GOTO_GOAL", {"goal": "P12"}),
     ("去P六", "GOTO_GOAL", {"goal": "P6"}),
+    ("去辟谣。", "GOTO_GOAL", {"goal": "P1"}),
+    ("前往辟谣。", "GOTO_GOAL", {"goal": "P1"}),
+    ("望辟谣。", "GOTO_GOAL", {"goal": "P1"}),
+    ("去批料。", "GOTO_GOAL", {"goal": "P6"}),
+    ("不要辟谣", "UNKNOWN", None),             # 非导航动词上下文不误纠
     ("怎么不走了", "QUERY_ALARM_EXPLAIN", None),
     ("啥原因", "QUERY_ALARM_EXPLAIN", None),
     # ---- 未识别（应为 UNKNOWN）----
@@ -229,6 +248,15 @@ def run() -> int:
         ("从p1到p2，然后去p3点", "need_llm", False),
         ("前往p1点取货，取完货之后送到p2点，再回到p0点", "need_llm", False),
         ("执行取货演示流程", "rule", False),
+        ("运行演示流程", "rule", False),
+        ("运行到P1", "rule", False),
+        ("取得控制权", "rule", False),
+        ("不要控制权", "rule", False),
+        ("不要释放控制权", "need_llm", False),
+        ("复位", "rule", False),
+        ("状态", "rule", False),
+        ("充电多长时间了？", "rule", False),
+        ("充电时间", "rule", False),
         ("执行任务", "need_llm", False),
         ("开始回充流程", "rule", False),
         ("前进，", "rule", False),

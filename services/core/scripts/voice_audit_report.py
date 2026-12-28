@@ -79,7 +79,8 @@ def format_report(rows: list[dict], source_label: str) -> str:
         lines.append(f"- 原文：{r.get('rawInput')!r} → 纠偏后：{r.get('correctedText')!r}")
         if r.get("userDecision") == "cancelled":
             lines.append(f"- 取消对象（trace={r.get('replyToTraceId')}）：原句={r.get('replyToText')!r} ｜ 原确认={r.get('replyToUtterance')!r}")
-        lines.append(f"- NLU：via={nlu.get('via')} model={nlu.get('model')} ms={nlu.get('ms')} error={nlu.get('error')}")
+        fb = f" fallback={nlu.get('ruleFallbackReason')}(miss={nlu.get('ruleFallbackMiss')})" if nlu.get("ruleFallbackReason") else ""
+        lines.append(f"- NLU：via={nlu.get('via')} model={nlu.get('model')} ms={nlu.get('ms')} error={nlu.get('error')}{fb}")
         if nlu.get("rawContent"):
             lines.append(f"- LLM 原始输出：{nlu.get('rawContent')}")
         if nlu.get("droppedIntents"):

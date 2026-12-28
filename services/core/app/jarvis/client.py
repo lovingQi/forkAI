@@ -8,6 +8,7 @@ import time
 
 import httpx
 
+from ..config import now_ms
 from .station_names import extract_dock_names, extract_path_point_names, extract_path_point_poses
 
 _MAP_NAMES_TTL_S = 60.0
@@ -41,6 +42,31 @@ class JarvisClient:
         self._state_cache: dict | None = None
         self._state_cache_at = 0.0
         self._state_inflight: asyncio.Future | None = None
+        self._charging_since_ms: int | None = None
+
+    def observe_charging_state(self, state: dict | None) -> None:
+        """记录进入/退出充电态的时间戳（由 StateObserver 轮询与 get_state 共同驱动）。"""
+        if not isinstance(state, dict):
+            return
+        if "charing" in state:
+            charging = bool(state.get("charing"))
+        elif "charging" in state:
+            charging = bool(state.get("charging"))
+        else:
+            return
+        if charging:
+            if self._charging_since_ms is None:
+                self._charging_since_ms = now_ms()
+        else:
+            self._charging_since_ms = None
+
+    def charging_duration_ms(self, state: dict | None = None) -> int | None:
+        """返回当前连续充电时长（ms）；未在充电时返回 None。"""
+        if isinstance(state, dict):
+            self.observe_charging_state(state)
+        if self._charging_since_ms is None:
+            return None
+        return max(0, now_ms() - self._charging_since_ms)
 
     def _url(self, path: str) -> str:
         return f"{self._base}{path}"
@@ -69,6 +95,7 @@ class JarvisClient:
             if isinstance(state, dict):
                 self._state_cache = state
                 self._state_cache_at = time.monotonic()
+                self.observe_charging_state(state)
                 fi = state.get("fork_info")
                 if isinstance(fi, dict):
                     self.last_fork_info = dict(fi)
