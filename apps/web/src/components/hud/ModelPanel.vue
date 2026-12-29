@@ -1,5 +1,15 @@
 <template>
   <HudFrame title="COMPUTE" sub="算力与模型" class="model-frame">
+    <template #actions>
+      <button
+        type="button"
+        class="cfg-btn"
+        data-testid="compute-model-settings-btn"
+        @click="openModelSettings"
+      >
+        配置 / 测速
+      </button>
+    </template>
     <div class="cards">
       <article v-for="card in cards" :key="card.key" class="card">
         <header>
@@ -165,6 +175,10 @@ function onProviders() {
   void load()
 }
 
+function openModelSettings() {
+  window.dispatchEvent(new Event('forkai-open-model-settings'))
+}
+
 onMounted(() => {
   void load()
   if (!trace.metrics.length && !trace.entries.length) {
@@ -184,6 +198,18 @@ onBeforeUnmount(() => {
 <style scoped>
 .model-frame { height: 100%; }
 .model-frame :deep(.hud-frame-b) { display: flex; flex-direction: column; gap: 8px; }
+.cfg-btn {
+  font-size: 11px;
+  color: var(--hud-accent);
+  background: rgba(182, 255, 59, 0.08);
+  border: 1px solid var(--hud-line);
+  padding: 1px 8px;
+  cursor: pointer;
+}
+.cfg-btn:hover {
+  border-color: var(--hud-accent);
+  background: rgba(182, 255, 59, 0.16);
+}
 .cards {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
