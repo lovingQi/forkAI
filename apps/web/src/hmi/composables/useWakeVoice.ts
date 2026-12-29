@@ -10,7 +10,7 @@ import { MicCapture } from '@/api/audio'
 import { getPairToken } from '@/api/http'
 import { config } from '@/config'
 import { useConsoleStore } from '@/stores/console'
-import { playTtsReply, useSessionStore } from '@/stores/session'
+import { playTtsReply, stopCurrentAudio, useSessionStore } from '@/stores/session'
 import { useHmiStore } from '@/hmi/stores/hmi'
 
 const ECHO_GUARD_MS = 320
@@ -94,7 +94,10 @@ export function useWakeVoice() {
   }
 
   function onPcm(pcm: ArrayBuffer) {
-    if (pausedForPtt || echoBlocked || session.speaking) return
+    // 仅 PTT 按键录音期间暂停唤醒推流；TTS 播报期与回声保护期继续推流给服务端，
+    // 由服务端按 tts_state 严格隔离（只喂离线急停词 spotter，不喂唤醒词与 VAD），
+    // 消除车辆起步/长播报期间喊「停/停止/急停」的失聪窗口。
+    if (pausedForPtt) return
     if (ws && ws.readyState === WebSocket.OPEN) {
       // 背压保护：发送队列积压超过 64KB 时丢弃新帧，防止语音通道拥塞导致浏览器内存持续增长
       if (ws.bufferedAmount > 65536) return
@@ -237,6 +240,9 @@ export function useWakeVoice() {
         return
       }
       if (type === 'wake_result') {
+        if (msg.offlineStop) {
+          stopCurrentAudio()
+        }
         if (msg.text) session.pushLog(`我说: ${msg.text}`)
         if (msg.utterance) {
           session.lastUtterance = String(msg.utterance)

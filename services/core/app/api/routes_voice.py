@@ -1412,6 +1412,89 @@ def is_wake_sleep_phrase(text: str) -> bool:
     return bool(trimmed and trimmed in _SLEEP_PHRASES)
 
 
+_IDLE_VEHICLE_MODES = frozenset({"", "Idle", "Stop", "Stopped", "Wait", "ModeWait"})
+_ACTIVE_STOP_HANGOVER_S = 1.5
+
+
+def is_vehicle_motion_or_task_active(app) -> bool:
+    """判断车辆当前是否处于运动或任务运行中（用于动态启用单字「停」急停词）。
+
+    全程 O(1) 内存态读取、零网络 I/O：
+    1. watchdog 点动行驶中；
+    2. FlowEngine 正在运行任务流/内联多步计划（不含 paused）；
+    3. Tracer 存在运行中的 route / external 任务（填补 StateObserver 1s 轮询空窗）；
+    4. Jarvis 缓存状态显示非空闲/非停止模式、线/角速度非零，或存在运行中的非 TEMP_DEFAULT 路线。
+    """
+    state = getattr(app, "state", None)
+    if state is None:
+        return False
+
+    watchdog = getattr(state, "watchdog", None)
+    if watchdog is not None:
+        try:
+            if watchdog.is_moving():
+                return True
+        except Exception:
+            pass
+
+    engine = getattr(state, "flow_engine", None)
+    if engine is not None:
+        try:
+            st = engine.status() if hasattr(engine, "status") else {}
+            if isinstance(st, dict) and st.get("flowStatus") == "running":
+                return True
+        except Exception:
+            pass
+
+    tracer = getattr(state, "tracer", None)
+    if tracer is not None:
+        try:
+            mission = tracer.current_mission()
+            if (
+                isinstance(mission, dict)
+                and mission.get("source") in ("route", "external")
+                and mission.get("status") == "running"
+            ):
+                return True
+        except Exception:
+            pass
+
+    jarvis = getattr(state, "jarvis", None)
+    cached = getattr(jarvis, "_state_cache", None) if jarvis is not None else None
+    if isinstance(cached, dict):
+        mode = str(cached.get("mode") or "").strip()
+        if mode and mode not in _IDLE_VEHICLE_MODES:
+            return True
+        vel_raw = cached.get("vel")
+        if isinstance(vel_raw, str) and vel_raw.strip():
+            for part in vel_raw.split(","):
+                try:
+                    if abs(float(part.strip())) > 0.02:
+                        return True
+                except (TypeError, ValueError):
+                    continue
+        cur_routes = cached.get("current_routes")
+        if isinstance(cur_routes, dict):
+            rname = str(cur_routes.get("routes") or "").strip()
+            rstatus = str(cur_routes.get("status") or "").strip().lower()
+            if rname and rname not in ("TEMP_DEFAULT", "ActiveMode") and rstatus in ("", "running"):
+                return True
+
+    return False
+
+
+def _has_unacked_flow_failure(app) -> bool:
+    """判断当前是否存在未确认的任务流报错（供离线快捷指令静默保护使用）。"""
+    state = getattr(app, "state", None)
+    engine = getattr(state, "flow_engine", None) if state is not None else None
+    if engine is None:
+        return False
+    try:
+        return engine.last_failure() is not None and not engine.is_failure_acked()
+    except Exception:
+        return False
+
+
 @router.get("/api/voice/wake-status")
 async def wake_status(request: Request, _client_id: str = Depends(auth)):
     kws = getattr(request.app.state, "kws", None)
@@ -1485,6 +1568,7 @@ async def ws_wake(ws: WebSocket):
         silence_end_s=float(kws_cfg.get("silence_end_s", 0.8)),
         max_utterance_s=float(kws_cfg.get("max_utterance_s", 12.0)),
         min_speech_rms=float(kws_cfg.get("min_speech_rms", 350.0)),
+        onset_ms=float(kws_cfg.get("onset_ms", 100.0)),
     )
     silence_gate = StandbySilenceGate(
         sample_rate=sr,
@@ -1494,6 +1578,8 @@ async def ws_wake(ws: WebSocket):
     )
 
     kws_ver, spotter, kws_stream = kws.create_stream()
+    stop_ver, stop_spotter, stop_stream = kws.create_stop_stream()
+    act_ver, act_spotter, act_stream = kws.create_active_stop_stream()
     cmd_ver, cmd_spotter, cmd_stream = kws.create_command_stream()
     state = "standby"  # standby | wait_tts | listening | recognizing
     next_after_tts = "listening"
@@ -1501,19 +1587,87 @@ async def ws_wake(ws: WebSocket):
     paused = False
     tts_speaking = False
     empty_streak = 0
+    ws_closed = False
+    ws_send_lock = asyncio.Lock()
+    recog_gen = 0
+    recog_task: asyncio.Task | None = None
+    active_until_mono = 0.0
+    was_motion_active = False
+
+    async def _safe_send(obj: dict) -> None:
+        if ws_closed:
+            return
+        async with ws_send_lock:
+            if ws_closed:
+                return
+            try:
+                await _ws_send_json(ws, obj)
+            except Exception:
+                pass
 
     def _ensure_kws_stream() -> None:
-        nonlocal kws_ver, spotter, kws_stream, cmd_ver, cmd_spotter, cmd_stream
+        nonlocal kws_ver, spotter, kws_stream
+        nonlocal stop_ver, stop_spotter, stop_stream
+        nonlocal act_ver, act_spotter, act_stream
+        nonlocal cmd_ver, cmd_spotter, cmd_stream
         if kws.version != kws_ver or kws_stream is None:
             kws_ver, spotter, kws_stream = kws.create_stream()
+        if kws.version != stop_ver:
+            stop_ver, stop_spotter, stop_stream = kws.create_stop_stream()
+        if kws.version != act_ver:
+            act_ver, act_spotter, act_stream = kws.create_active_stop_stream()
         if kws.version != cmd_ver:
             cmd_ver, cmd_spotter, cmd_stream = kws.create_command_stream()
 
     def _reset_kws_streams() -> None:
         if spotter is not None and kws_stream is not None:
             spotter.reset_stream(kws_stream)
+        if stop_spotter is not None and stop_stream is not None:
+            stop_spotter.reset_stream(stop_stream)
+        if act_spotter is not None and act_stream is not None:
+            act_spotter.reset_stream(act_stream)
         if cmd_spotter is not None and cmd_stream is not None:
             cmd_spotter.reset_stream(cmd_stream)
+
+    def _cancel_recog_task() -> None:
+        nonlocal recog_gen, recog_task
+        recog_gen += 1
+        if recog_task is not None and not recog_task.done():
+            recog_task.cancel()
+        recog_task = None
+
+    def _refresh_motion_active() -> bool:
+        nonlocal active_until_mono, was_motion_active
+        now_m = time.monotonic()
+        if is_vehicle_motion_or_task_active(ws.app):
+            active_until_mono = now_m + _ACTIVE_STOP_HANGOVER_S
+            was_motion_active = True
+            return True
+        if now_m < active_until_mono:
+            was_motion_active = True
+            return True
+        if was_motion_active:
+            was_motion_active = False
+            if act_spotter is not None and act_stream is not None:
+                act_spotter.reset_stream(act_stream)
+        return False
+
+    async def _check_preemptive_stop(
+        pcm16: bytes,
+        *,
+        include_double_word: bool,
+        motion_active: bool,
+    ) -> str:
+        """全时离线急停抢占：运动态优先检测单字「停」，播报/识别期并行检测双字急停词（零唤醒误触）。"""
+        if motion_active and act_spotter is not None and act_stream is not None:
+            hit_one = await asyncio.to_thread(kws.feed, act_spotter, act_stream, pcm16, sr)
+            if hit_one and kws.is_stop_keyword(hit_one):
+                return hit_one
+        if include_double_word and stop_spotter is not None and stop_stream is not None:
+            hit_two = await asyncio.to_thread(kws.feed, stop_spotter, stop_stream, pcm16, sr)
+            if hit_two and kws.is_stop_keyword(hit_two):
+                return hit_two
+        return ""
 
     def _arm_for_dialog(timeout_s: int) -> None:
         sessions.arm_wake(client_id)
@@ -1533,12 +1687,15 @@ async def ws_wake(ws: WebSocket):
         payload: dict = {"type": "wake_state", "state": "listening", "timeoutMs": timeout_s * 1000}
         if hint:
             payload["hint"] = hint
-        await _ws_send_json(ws, payload)
+        await _safe_send(payload)
 
     async def _trigger_offline_stop(hit: str) -> None:
-        """离线 KWS 命中免唤醒急停词：跳过句尾静音与云端 ASR，本地立即触发 STOP。"""
-        nonlocal state, next_after_tts, wait_tts_deadline, empty_streak
+        """离线 KWS 命中免唤醒急停词：跳过句尾静音与云端 ASR，打断识别/播报并立即触发 STOP。"""
+        nonlocal state, next_after_tts, wait_tts_deadline, empty_streak, active_until_mono, was_motion_active
+        _cancel_recog_task()
         empty_streak = 0
+        active_until_mono = 0.0
+        was_motion_active = False
         vad.reset()
         silence_gate.reset()
         _reset_kws_streams()
@@ -1547,15 +1704,14 @@ async def ws_wake(ws: WebSocket):
         _emit(tr, "HEAR", f"离线急停词（免唤醒）：{hit}", status="warn", trace_id=tid)
         bus.broadcast("asr_final", {"clientId": client_id, "channel": "cabin", "text": hit})
         out = await run_utterance(ws, client_id, "cabin", hit, tid, force_rule=True)
-        await _ws_send_json(
-            ws,
+        await _safe_send(
             {
                 "type": "wake_result",
                 "text": hit,
                 "utterance": str(out.get("utterance") or ""),
                 "succeed": bool(out.get("succeed", True)),
                 "offlineStop": True,
-            },
+            }
         )
         state = "wait_tts"
         next_after_tts = "standby"
@@ -1564,6 +1720,10 @@ async def ws_wake(ws: WebSocket):
     async def _trigger_offline_quick_command(hit: str, cont_s: int) -> None:
         """聆听态离线 KWS 命中快捷短指令（只读查询/交互/流程控）：跳过静音与云端 ASR 本地直达。"""
         nonlocal state, next_after_tts, wait_tts_deadline, empty_streak
+        # 无待确认报错时静默忽略「清除报错/确认报错/知道了」离线快捷指令，避免闲聊/噪声误触打断
+        parsed_quick = parse_intent_rule(hit)
+        if parsed_quick.get("name") == "ACK_FAILURE" and not _has_unacked_flow_failure(ws.app):
+            return
         empty_streak = 0
         vad.reset()
         silence_gate.reset()
@@ -1574,15 +1734,14 @@ async def ws_wake(ws: WebSocket):
         bus.broadcast("asr_final", {"clientId": client_id, "channel": "cabin", "text": hit})
         _arm_for_dialog(cont_s if cont_s > 0 else 10)
         out = await run_utterance(ws, client_id, "cabin", hit, tid, force_rule=True)
-        await _ws_send_json(
-            ws,
+        await _safe_send(
             {
                 "type": "wake_result",
                 "text": hit,
                 "utterance": str(out.get("utterance") or ""),
                 "succeed": bool(out.get("succeed", True)),
                 "offlineQuick": True,
-            },
+            }
         )
         next_after_tts = "listening" if cont_s > 0 else "standby"
         if out.get("utterance"):
@@ -1595,6 +1754,7 @@ async def ws_wake(ws: WebSocket):
 
     async def _enter_standby(reason: str = "") -> None:
         nonlocal state, empty_streak
+        _cancel_recog_task()
         empty_streak = 0
         vad.reset()
         silence_gate.reset()
@@ -1603,10 +1763,138 @@ async def ws_wake(ws: WebSocket):
         payload: dict = {"type": "wake_state", "state": "standby"}
         if reason:
             payload["reason"] = reason
-        await _ws_send_json(ws, payload)
+        await _safe_send(payload)
 
-    await _ws_send_json(ws, {"type": "wake_ready", "status": kws.status()})
-    await _ws_send_json(ws, {"type": "wake_state", "state": "standby"})
+    async def _run_cloud_asr_and_utterance(pcm: bytes, gen: int, cont_s: int) -> None:
+        """后台协程执行云端 ASR + NLU/执行，主接收循环保持畅通以支持毫秒级离线急停抢占。"""
+        nonlocal state, next_after_tts, wait_tts_deadline, empty_streak
+        try:
+            stats = pcm16_stats(pcm, sr)
+            model = current_asr_model(cfg)
+            tr = _tracer_of(ws)
+            tid = tr.begin("utterance", "语音唤醒指令") if tr is not None else None
+            t_asr = time.perf_counter()
+            print(
+                f"[forkai-core] wake ASR submit model={model} pcm_ms={stats['ms']} "
+                f"pcm_bytes={stats['bytes']} peak={stats['peak']}",
+                flush=True,
+            )
+            wav = pcm16_to_wav(pcm, sr)
+            heard = ""
+            asr_called = False
+            asr_err = ""
+            if stats["bytes"] > 0 and cloud_asr_enabled(cfg):
+                asr_called = True
+                try:
+                    heard = (await transcribe(cfg, wav) or "").strip()
+                except ASRError as e:
+                    asr_err = str(e)
+                    print(f"[forkai-core] wake ASR fail reason={asr_err}", flush=True)
+                    heard = ""
+
+            if gen != recog_gen or ws_closed:
+                return
+
+            if not heard:
+                asr_ms = int((time.perf_counter() - t_asr) * 1000)
+                is_fail = bool(asr_err and asr_err not in ("empty_audio", "empty_transcription"))
+                _emit(
+                    tr,
+                    "HEAR",
+                    f"识别失败（唤醒聆听）：{asr_err}" if is_fail else "识别结果为空（唤醒聆听）",
+                    status="fail" if is_fail else "warn",
+                    dur_ms=asr_ms,
+                    trace_id=tid,
+                    data=(
+                        {"metric": {"kind": "asr", "model": model, "where": "cloud", "ok": False, "ms": asr_ms}}
+                        if asr_called
+                        else None
+                    ),
+                )
+                empty_streak += 1
+                if empty_streak >= 2:
+                    await _enter_standby("timeout")
+                    return
+                await _enter_listening(hint="没听清，请继续说，或说「退出」回到待命")
+                return
+
+            asr_ms = int((time.perf_counter() - t_asr) * 1000)
+            _emit(
+                tr,
+                "HEAR",
+                f"语音识别：{heard}",
+                status="ok",
+                dur_ms=asr_ms,
+                trace_id=tid,
+                data={"metric": {"kind": "asr", "model": model, "where": "cloud", "ok": True, "ms": asr_ms}},
+            )
+            empty_streak = 0
+            if is_wake_sleep_phrase(heard):
+                bye_spoken = await synthesize("好的，有需要随时叫我", "ok", cfg)
+                if gen != recog_gen or ws_closed:
+                    return
+                _emit_tts(tr, bye_spoken, trace_id=tid)
+                state = "wait_tts"
+                next_after_tts = "standby"
+                wait_tts_deadline = time.monotonic() + 8.0
+                await _safe_send(
+                    {
+                        "type": "wake_sleep_ack",
+                        "text": heard,
+                        "utterance": bye_spoken["text"],
+                        "audioBase64": bye_spoken["audio_base64"],
+                        "ttsEngine": bye_spoken["engine"],
+                    }
+                )
+                return
+
+            bus.broadcast("asr_final", {"clientId": client_id, "channel": "cabin", "text": heard})
+            _arm_for_dialog(cont_s if cont_s > 0 else 10)
+            out = await run_utterance(
+                ws,
+                client_id,
+                "cabin",
+                heard,
+                tid,
+                asr_info={
+                    "source": "asr_wake",
+                    "model": model,
+                    "ms": asr_ms,
+                    "audioMs": stats["ms"],
+                    "peak": stats["peak"],
+                    "rawText": heard,
+                    "error": None,
+                },
+            )
+            if gen != recog_gen or ws_closed:
+                return
+            await _safe_send(
+                {
+                    "type": "wake_result",
+                    "text": heard,
+                    "utterance": str(out.get("utterance") or ""),
+                    "succeed": bool(out.get("succeed", True)),
+                }
+            )
+            next_after_tts = "listening" if cont_s > 0 else "standby"
+            utt_str = str(out.get("utterance") or "")
+            if utt_str:
+                state = "wait_tts"
+                # 长确认话术按字数动态放宽 TTS 兜底等待上限，防止播报未结束提前切回聆听引起自收音
+                wait_tts_deadline = time.monotonic() + min(45.0, max(12.0, len(utt_str) * 0.35 + 4.0))
+            elif next_after_tts == "listening":
+                await _enter_listening()
+            else:
+                await _enter_standby("done")
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:
+            print(f"[forkai-core] wake ASR task error: {exc}", flush=True)
+            if gen == recog_gen and not ws_closed:
+                await _enter_listening(hint="识别异常，请重新说指令")
+
+    await _safe_send({"type": "wake_ready", "status": kws.status()})
+    await _safe_send({"type": "wake_state", "state": "standby"})
 
     try:
         while True:
@@ -1641,6 +1929,10 @@ async def ws_wake(ws: WebSocket):
                         _reset_kws_streams()
                 elif kind == "tts_done":
                     tts_speaking = False
+                    # 确认/追问话术刚播完，刷新挂起对话超时基准，防止长播报吞掉操作员确认窗口
+                    executor = getattr(ws.app.state, "executor", None)
+                    if executor is not None:
+                        executor._dialogue.touch(client_id)
                     if state == "wait_tts":
                         if next_after_tts == "listening":
                             await _enter_listening()
@@ -1658,25 +1950,59 @@ async def ws_wake(ws: WebSocket):
             if not enabled or paused:
                 continue
 
+            _ensure_kws_stream()
+            motion_active = _refresh_motion_active()
+
             # 等待 TTS 播完的超时兜底，防止前端未回传 tts_done 卡死
             if state == "wait_tts":
                 if time.monotonic() >= wait_tts_deadline:
+                    tts_speaking = False
                     if next_after_tts == "listening":
                         await _enter_listening()
                     else:
                         await _enter_standby("done")
-                continue
+                else:
+                    # TTS 播报期仍持续监测急停词（双字常开 + 运动态单字「停」），零唤醒误触
+                    pre_hit = await _check_preemptive_stop(
+                        data_bytes, include_double_word=True, motion_active=motion_active
+                    )
+                    if pre_hit:
+                        await _trigger_offline_stop(pre_hit)
+                    continue
 
             if tts_speaking:
+                pre_hit = await _check_preemptive_stop(
+                    data_bytes, include_double_word=True, motion_active=motion_active
+                )
+                if pre_hit:
+                    await _trigger_offline_stop(pre_hit)
+                continue
+
+            if state == "recognizing":
+                # 云端 ASR/LLM 后台识别期间保持毫秒级离线急停抢占能力
+                pre_hit = await _check_preemptive_stop(
+                    data_bytes, include_double_word=True, motion_active=motion_active
+                )
+                if pre_hit:
+                    await _trigger_offline_stop(pre_hit)
                 continue
 
             if state == "standby":
-                _ensure_kws_stream()
-                feed_pcm, went_idle = silence_gate.filter(data_bytes)
-                if went_idle and spotter is not None and kws_stream is not None:
-                    spotter.reset_stream(kws_stream)
-                if not feed_pcm:
-                    continue
+                # 运动/任务运行中优先运行单字「停」急停检测，并绕过静音门控休眠以消除首字延迟
+                if motion_active:
+                    act_hit = await _check_preemptive_stop(
+                        data_bytes, include_double_word=False, motion_active=True
+                    )
+                    if act_hit:
+                        await _trigger_offline_stop(act_hit)
+                        continue
+                    feed_pcm = data_bytes
+                else:
+                    feed_pcm, went_idle = silence_gate.filter(data_bytes)
+                    if went_idle and spotter is not None and kws_stream is not None:
+                        spotter.reset_stream(kws_stream)
+                    if not feed_pcm:
+                        continue
                 hit = await asyncio.to_thread(kws.feed, spotter, kws_stream, feed_pcm, sr)
                 if hit:
                     if kws.is_stop_keyword(hit):
@@ -1697,21 +2023,26 @@ async def ws_wake(ws: WebSocket):
                     state = "wait_tts"
                     next_after_tts = "listening"
                     wait_tts_deadline = time.monotonic() + 8.0
-                    await _ws_send_json(
-                        ws,
+                    await _safe_send(
                         {
                             "type": "wake_detected",
                             "keyword": hit,
                             "utterance": spoken["text"],
                             "audioBase64": spoken["audio_base64"],
                             "ttsEngine": spoken["engine"],
-                        },
+                        }
                     )
                 continue
 
             if state == "listening":
-                # 聆听态并行跑离线急停词检测（最高优先）：命中立刻停，不等静音与云端 ASR
-                _ensure_kws_stream()
+                # 聆听态并行跑离线急停词检测（最高优先）：运动态单字「停」+ 常驻双字急停词
+                if motion_active:
+                    act_hit = await _check_preemptive_stop(
+                        data_bytes, include_double_word=False, motion_active=True
+                    )
+                    if act_hit:
+                        await _trigger_offline_stop(act_hit)
+                        continue
                 stop_hit = await asyncio.to_thread(kws.feed, spotter, kws_stream, data_bytes, sr)
                 if stop_hit and kws.is_stop_keyword(stop_hit):
                     await _trigger_offline_stop(stop_hit)
@@ -1726,7 +2057,7 @@ async def ws_wake(ws: WebSocket):
                             continue
                 vad_ev, pcm = vad.feed(data_bytes)
                 if vad_ev == "speech_start":
-                    await _ws_send_json(ws, {"type": "wake_vad", "speaking": True})
+                    await _safe_send({"type": "wake_vad", "speaking": True})
                     continue
                 if vad_ev == "timeout":
                     await _enter_standby("timeout")
@@ -1734,121 +2065,17 @@ async def ws_wake(ws: WebSocket):
                 if vad_ev != "speech_end":
                     continue
 
-                # 说话结束 → 提交云端高精度 ASR + NLU/LLM
+                # 说话结束 → 切换 recognizing 并交由后台任务提交云端高精度 ASR + NLU/LLM，
+                # 主循环立即恢复接收音频帧以保障识别期间的离线急停抢占
                 state = "recognizing"
-                await _ws_send_json(ws, {"type": "wake_state", "state": "recognizing"})
-                stats = pcm16_stats(pcm, sr)
-                model = current_asr_model(cfg)
-                tr = _tracer_of(ws)
-                tid = tr.begin("utterance", "语音唤醒指令") if tr is not None else None
-                t_asr = time.perf_counter()
-                print(
-                    f"[forkai-core] wake ASR submit model={model} pcm_ms={stats['ms']} "
-                    f"pcm_bytes={stats['bytes']} peak={stats['peak']}",
-                    flush=True,
-                )
-                wav = pcm16_to_wav(pcm, sr)
-                heard = ""
-                asr_called = False
-                asr_err = ""
-                if stats["bytes"] > 0 and cloud_asr_enabled(cfg):
-                    asr_called = True
-                    try:
-                        heard = (await transcribe(cfg, wav) or "").strip()
-                    except ASRError as e:
-                        asr_err = str(e)
-                        print(f"[forkai-core] wake ASR fail reason={asr_err}", flush=True)
-                        heard = ""
-
-                if not heard:
-                    asr_ms = int((time.perf_counter() - t_asr) * 1000)
-                    is_fail = bool(asr_err and asr_err not in ("empty_audio", "empty_transcription"))
-                    _emit(
-                        tr,
-                        "HEAR",
-                        f"识别失败（唤醒聆听）：{asr_err}" if is_fail else "识别结果为空（唤醒聆听）",
-                        status="fail" if is_fail else "warn",
-                        dur_ms=asr_ms,
-                        trace_id=tid,
-                        data=(
-                            {"metric": {"kind": "asr", "model": model, "where": "cloud", "ok": False, "ms": asr_ms}}
-                            if asr_called
-                            else None
-                        ),
-                    )
-                    empty_streak += 1
-                    if empty_streak >= 2:
-                        await _enter_standby("timeout")
-                        continue
-                    # 单次短噪/空识别继续等待，连续 2 次空识别自动回待命防止一直卡在聆听
-                    await _enter_listening(hint="没听清，请继续说，或说「退出」回到待命")
-                    continue
-
-                asr_ms = int((time.perf_counter() - t_asr) * 1000)
-                _emit(
-                    tr,
-                    "HEAR",
-                    f"语音识别：{heard}",
-                    status="ok",
-                    dur_ms=asr_ms,
-                    trace_id=tid,
-                    data={"metric": {"kind": "asr", "model": model, "where": "cloud", "ok": True, "ms": asr_ms}},
-                )
-                empty_streak = 0
-                if is_wake_sleep_phrase(heard):
-                    bye_spoken = await synthesize("好的，有需要随时叫我", "ok", cfg)
-                    _emit_tts(tr, bye_spoken, trace_id=tid)
-                    state = "wait_tts"
-                    next_after_tts = "standby"
-                    wait_tts_deadline = time.monotonic() + 8.0
-                    await _ws_send_json(
-                        ws,
-                        {
-                            "type": "wake_sleep_ack",
-                            "text": heard,
-                            "utterance": bye_spoken["text"],
-                            "audioBase64": bye_spoken["audio_base64"],
-                            "ttsEngine": bye_spoken["engine"],
-                        },
-                    )
-                    continue
-
-                bus.broadcast("asr_final", {"clientId": client_id, "channel": "cabin", "text": heard})
-                _arm_for_dialog(cont_s if cont_s > 0 else 10)
-                out = await run_utterance(
-                    ws,
-                    client_id,
-                    "cabin",
-                    heard,
-                    tid,
-                    asr_info={
-                        "source": "asr_wake",
-                        "model": model,
-                        "ms": asr_ms,
-                        "audioMs": stats["ms"],
-                        "peak": stats["peak"],
-                        "rawText": heard,
-                        "error": None,
-                    },
-                )
-                await _ws_send_json(
-                    ws,
-                    {
-                        "type": "wake_result",
-                        "text": heard,
-                        "utterance": str(out.get("utterance") or ""),
-                        "succeed": bool(out.get("succeed", True)),
-                    },
-                )
-                next_after_tts = "listening" if cont_s > 0 else "standby"
-                if out.get("utterance"):
-                    state = "wait_tts"
-                    wait_tts_deadline = time.monotonic() + 12.0
-                elif next_after_tts == "listening":
-                    await _enter_listening()
-                else:
-                    await _enter_standby("done")
+                await _safe_send({"type": "wake_state", "state": "recognizing"})
+                _cancel_recog_task()
+                cur_gen = recog_gen
+                recog_task = asyncio.create_task(_run_cloud_asr_and_utterance(pcm, cur_gen, cont_s))
     except WebSocketDisconnect:
         pass
     except RuntimeError:
         pass
+    finally:
+        ws_closed = True
+        _cancel_recog_task()

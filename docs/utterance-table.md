@@ -19,6 +19,8 @@
 | fork_extend_in | 好的，收回货叉 | 货叉伸缩 |
 | fork_extend_to | 好的，货叉伸缩到{n}毫米 | 货叉伸缩 |
 | confirm_fork_extend | 当前叉尺{current}毫米，确认{direction}到{n}毫米吗 | 货叉伸缩超阈值安全确认 |
+| cancel_ok | 好的，已取消 | 交互（取消待确认/追问任务） |
+| cancel_none | 当前没有待取消的操作 | 交互（无待取消操作时说「取消」） |
 | task_reset | 好的，开始任务复位 | 任务（复位任务） |
 | confirm_plan | 确认执行以下{count}步任务吗：{summary} | 多步语音复合指令整链确认 |
 | plan_started | 好的，开始按顺序执行{count}步任务 | 多步语音内联任务流启动 |

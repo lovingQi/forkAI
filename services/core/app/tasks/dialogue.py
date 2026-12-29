@@ -17,6 +17,8 @@ import time
 from ..nlu.rules import norm
 
 IDLE_TIMEOUT_MS = 30_000
+MAX_CONFIRM_IDLE_TIMEOUT_MS = 75_000
+CONFIRM_SPEECH_MS_PER_CHAR = 280
 HARD_TTL_MS = 120_000
 
 
@@ -81,6 +83,11 @@ class ParamDialogue:
         self._ttl_ms = ttl_ms
         self._sessions: dict[str, dict] = {}
 
+    def _confirm_timeout_ms(self, text: str = "") -> int:
+        """按确认话术字数动态放宽确认超时（基础 30s + 预计播报时长），避免长确认话术播完即超时。"""
+        extra = len(str(text or "")) * CONFIRM_SPEECH_MS_PER_CHAR
+        return min(MAX_CONFIRM_IDLE_TIMEOUT_MS, max(self._idle_ms, self._idle_ms + extra))
+
     # ---- 会话生命周期 ----
     def _put(self, client_id: str, session: dict) -> None:
         session["activity"] = _now_ms()
@@ -98,6 +105,7 @@ class ParamDialogue:
         self._put(client_id, {
             "kind": "task", "stage": "confirm", "intent": intent,
             "slots": dict(slots), "missing": [], "summary": summary,
+            "idle_timeout_ms": self._confirm_timeout_ms(summary),
             "exec": {"kind": "task", "intent": intent, "slots": dict(slots)},
         })
 
@@ -117,6 +125,7 @@ class ParamDialogue:
         """任务流启动确认（步骤48）：CONFIRM 后由 executor._dispatch_exec 执行 engine.start。"""
         self._put(client_id, {
             "kind": "flow", "stage": "confirm",
+            "idle_timeout_ms": self._confirm_timeout_ms(name),
             "exec": {"kind": "flow", "flow_id": flow_id, "name": name},
         })
 
@@ -132,6 +141,7 @@ class ParamDialogue:
             "kind": "inline_flow",
             "stage": "confirm",
             "summary": summary,
+            "idle_timeout_ms": self._confirm_timeout_ms(summary),
             "exec": {
                 "kind": "inline_flow",
                 "flow": flow,
@@ -142,7 +152,8 @@ class ParamDialogue:
 
     def _expired(self, session: dict) -> bool:
         now = _now_ms()
-        return (now - session["activity"] > self._idle_ms) or (
+        idle_limit = int(session.get("idle_timeout_ms") or self._idle_ms)
+        return (now - session["activity"] > idle_limit) or (
             now - session["created"] > self._ttl_ms
         )
 
@@ -234,4 +245,5 @@ class ParamDialogue:
         }
         summary = summary_for(session["intent"], session["slots"])
         session["summary"] = summary
+        session["idle_timeout_ms"] = self._confirm_timeout_ms(summary)
         return {"action": "confirm", "summary": summary}

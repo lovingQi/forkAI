@@ -193,8 +193,8 @@ export function playTtsReply(audioBase64: string | null | undefined, text: strin
   return Promise.resolve()
 }
 
-/** TTS 打断：停止当前 piper 音频与浏览器朗读（收到 asr_final 时调用）。 */
-function stopCurrentAudio() {
+/** TTS 打断：停止当前 piper 音频与浏览器朗读（收到 asr_final 或离线急停时调用）。 */
+export function stopCurrentAudio() {
   if (currentSrc) {
     try {
       currentSrc.stop()

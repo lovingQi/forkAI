@@ -19,6 +19,7 @@
   "fork_extend_to": "好的，货叉伸缩到{n}毫米",
   "confirm_fork_extend": "当前叉尺{current}毫米，确认{direction}到{n}毫米吗",
   "cancel_ok": "好的，已取消",
+  "cancel_none": "当前没有待取消的操作",
   "task_head": "好的，原地转{n}度",
   "task_follow_back": "好的，从{start}到{goal}",
   "task_get_pallet": "好的，开始栈板识别取货",

@@ -32,9 +32,12 @@ SENSITIVITY_PRESETS: dict[str, tuple[float, float]] = {
 DEFAULT_WAKE_WORD = "你好玖物"
 DEFAULT_WAKE_SENSITIVITY = "medium"
 DEFAULT_WAKE_CONTINUOUS_S = 15
-DEFAULT_STOP_WORDS: tuple[str, ...] = ("停止", "停下", "停车", "急停")
-DEFAULT_STOP_SCORE = 1.2
-DEFAULT_STOP_THRESHOLD = 0.35
+DEFAULT_STOP_WORDS: tuple[str, ...] = ("停止", "停下", "停车", "急停", "停住", "别动", "快停")
+DEFAULT_STOP_SCORE = 1.6
+DEFAULT_STOP_THRESHOLD = 0.22
+DEFAULT_ACTIVE_STOP_WORDS: tuple[str, ...] = ("停",)
+DEFAULT_ACTIVE_STOP_SCORE = 1.5
+DEFAULT_ACTIVE_STOP_THRESHOLD = 0.28
 DEFAULT_QUICK_COMMANDS: tuple[str, ...] = (
     "电量多少",
     "叉高多少",
@@ -48,7 +51,6 @@ DEFAULT_QUICK_COMMANDS: tuple[str, ...] = (
     "获取控制权",
     "释放控制权",
     "结束现场",
-    "知道了",
     "清除报错",
     "确认报错",
     "暂停任务",
@@ -73,7 +75,12 @@ def load_valid_tokens(tokens_path: Path) -> set[str]:
     return out
 
 
-def zh_phrase_to_kws_tokens(phrase: str, valid_tokens: set[str] | None = None) -> list[str]:
+def zh_phrase_to_kws_tokens(
+    phrase: str,
+    valid_tokens: set[str] | None = None,
+    *,
+    min_len: int = 2,
+) -> list[str]:
     """将中文唤醒词转为 sherpa-onnx WenetSpeech 拼音声韵母 token 列表。"""
     cleaned = sanitize_wake_word(phrase)
     if not cleaned:
@@ -81,8 +88,8 @@ def zh_phrase_to_kws_tokens(phrase: str, valid_tokens: set[str] | None = None) -
     hans = _HAN_RE.findall(cleaned)
     if len(hans) != len(cleaned):
         raise ValueError("唤醒词目前仅支持中文汉字（可含逗号/空格）")
-    if not (2 <= len(hans) <= 12):
-        raise ValueError("唤醒词长度需为 2 到 12 个汉字")
+    if not (min_len <= len(hans) <= 12):
+        raise ValueError(f"唤醒词长度需为 {min_len} 到 12 个汉字")
 
     from pypinyin import Style, lazy_pinyin
 
@@ -160,8 +167,10 @@ def build_command_keywords_content(
     valid_tokens: set[str] | None = None,
     score: float | None = None,
     threshold: float | None = None,
+    *,
+    min_len: int = 2,
 ) -> tuple[str, list[str]]:
-    """生成聆听态独立快捷指令 keywords.txt 内容，返回 (文件内容, 有效词列表)。"""
+    """生成独立 keywords.txt 内容，返回 (文件内容, 有效词列表)。"""
     lines: list[str] = []
     accepted: list[str] = []
     seen: set[str] = set()
@@ -176,7 +185,7 @@ def build_command_keywords_content(
         if not cleaned or cleaned in seen:
             continue
         try:
-            toks = zh_phrase_to_kws_tokens(cleaned, valid_tokens)
+            toks = zh_phrase_to_kws_tokens(cleaned, valid_tokens, min_len=min_len)
         except Exception:
             continue
         seen.add(cleaned)
@@ -222,6 +231,8 @@ class KwsManager:
         self._data_root = data_root
         self._lock = threading.RLock()
         self._spotter: Any = None
+        self._stop_only_spotter: Any = None
+        self._active_stop_spotter: Any = None
         self._cmd_spotter: Any = None
         self._version = 0
         self._available = False
@@ -239,6 +250,8 @@ class KwsManager:
         self._model_dir = model_dir
         self._num_threads = int(kws_cfg.get("num_threads", 1))
         self._keywords_file = data_root / "kws_keywords.txt"
+        self._stop_only_keywords_file = data_root / "kws_stop_only.txt"
+        self._active_stop_keywords_file = data_root / "kws_active_stop.txt"
         self._cmd_keywords_file = data_root / "kws_quick_commands.txt"
         raw_stops = kws_cfg.get("stop_words", DEFAULT_STOP_WORDS)
         self._stop_words: list[str] = [
@@ -247,6 +260,13 @@ class KwsManager:
         self._stop_score = float(kws_cfg.get("stop_score", DEFAULT_STOP_SCORE))
         self._stop_threshold = float(kws_cfg.get("stop_threshold", DEFAULT_STOP_THRESHOLD))
         self._active_stop_words: set[str] = set()
+        raw_active_stops = kws_cfg.get("active_stop_words", DEFAULT_ACTIVE_STOP_WORDS)
+        self._motion_stop_words: list[str] = [
+            sanitize_wake_word(w) for w in (raw_active_stops or []) if sanitize_wake_word(w)
+        ]
+        self._motion_stop_score = float(kws_cfg.get("active_stop_score", DEFAULT_ACTIVE_STOP_SCORE))
+        self._motion_stop_threshold = float(kws_cfg.get("active_stop_threshold", DEFAULT_ACTIVE_STOP_THRESHOLD))
+        self._active_motion_stop_words: list[str] = []
         raw_quick = kws_cfg.get("quick_commands", DEFAULT_QUICK_COMMANDS)
         self._quick_commands: list[str] = [
             sanitize_wake_word(w) for w in (raw_quick or []) if sanitize_wake_word(w)
@@ -339,8 +359,63 @@ class KwsManager:
                 self._spotter = spotter
                 self._active_stop_words = set(active_stops)
 
-                # 第二套独立 Spotter：仅在已唤醒聆听态运行，隔离待命态零额外 CPU/误触
-                exclude = {cleaned, *active_stops}
+                # 独立纯急停 Spotter（仅含双字急停词，不含唤醒词）：供 TTS 播报期与 ASR 识别期零误唤抢占急停
+                stop_only_content, accepted_stop_only = build_command_keywords_content(
+                    active_stops,
+                    self._valid_tokens,
+                    score=self._stop_score,
+                    threshold=self._stop_threshold,
+                    min_len=2,
+                )
+                if stop_only_content and accepted_stop_only:
+                    tmp_stop = self._stop_only_keywords_file.with_suffix(".txt.tmp")
+                    tmp_stop.write_text(stop_only_content, encoding="utf-8")
+                    os.replace(tmp_stop, self._stop_only_keywords_file)
+                    self._stop_only_spotter = sherpa_onnx.KeywordSpotter(
+                        tokens=str(self._files["tokens"]),
+                        encoder=str(self._files["encoder"]),
+                        decoder=str(self._files["decoder"]),
+                        joiner=str(self._files["joiner"]),
+                        num_threads=self._num_threads,
+                        keywords_file=str(self._stop_only_keywords_file),
+                        keywords_score=self._stop_score,
+                        keywords_threshold=self._stop_threshold,
+                    )
+                else:
+                    self._stop_only_spotter = None
+
+                # 运动/任务运行态专属单字急停 Spotter（默认仅「停」）：静止态完全关闭，运动中动态启用
+                motion_candidates = [
+                    w for w in self._motion_stop_words if w and w != cleaned and w not in self._active_stop_words
+                ]
+                motion_content, accepted_motion = build_command_keywords_content(
+                    motion_candidates,
+                    self._valid_tokens,
+                    score=self._motion_stop_score,
+                    threshold=self._motion_stop_threshold,
+                    min_len=1,
+                )
+                if motion_content and accepted_motion:
+                    tmp_act = self._active_stop_keywords_file.with_suffix(".txt.tmp")
+                    tmp_act.write_text(motion_content, encoding="utf-8")
+                    os.replace(tmp_act, self._active_stop_keywords_file)
+                    self._active_stop_spotter = sherpa_onnx.KeywordSpotter(
+                        tokens=str(self._files["tokens"]),
+                        encoder=str(self._files["encoder"]),
+                        decoder=str(self._files["decoder"]),
+                        joiner=str(self._files["joiner"]),
+                        num_threads=self._num_threads,
+                        keywords_file=str(self._active_stop_keywords_file),
+                        keywords_score=self._motion_stop_score,
+                        keywords_threshold=self._motion_stop_threshold,
+                    )
+                    self._active_motion_stop_words = accepted_motion
+                else:
+                    self._active_stop_spotter = None
+                    self._active_motion_stop_words = []
+
+                # 独立快捷指令 Spotter：仅在已唤醒聆听态运行，隔离待命态零额外 CPU/误触
+                exclude = {cleaned, *active_stops, *self._active_motion_stop_words}
                 quick_candidates = [w for w in self._quick_commands if w not in exclude]
                 cmd_content, accepted_quick = build_command_keywords_content(
                     quick_candidates,
@@ -373,6 +448,7 @@ class KwsManager:
                 print(
                     f"[forkai-core] KWS 已就绪 wakeWord='{cleaned}' sensitivity={sens} "
                     f"(score={score}, threshold={threshold}) stopWords={active_stops} "
+                    f"activeStopWords={self._active_motion_stop_words} "
                     f"quickCommands={len(self._active_quick_commands)}",
                     flush=True,
                 )
@@ -393,7 +469,10 @@ class KwsManager:
 
     def is_stop_keyword(self, hit: str) -> bool:
         cleaned = sanitize_wake_word(hit)
-        return bool(cleaned and cleaned in self._active_stop_words)
+        return bool(
+            cleaned
+            and (cleaned in self._active_stop_words or cleaned in self._active_motion_stop_words)
+        )
 
     def status(self) -> dict:
         pub = self._hmi_store.get_public()
@@ -403,6 +482,7 @@ class KwsManager:
             "enabled": bool(pub.get("wakeEnabled", True)),
             "wakeWord": str(pub.get("wakeWord") or self._wake_word),
             "stopWords": [w for w in self._stop_words if w in self._active_stop_words],
+            "activeStopWords": list(self._active_motion_stop_words),
             "quickCommands": list(self._active_quick_commands),
             "sensitivity": str(pub.get("wakeSensitivity") or self._sensitivity),
             "continuousSeconds": int(pub.get("wakeContinuousSeconds", DEFAULT_WAKE_CONTINUOUS_S)),
@@ -414,6 +494,18 @@ class KwsManager:
             if not self._available or self._spotter is None:
                 return 0, None, None
             return self._version, self._spotter, self._spotter.create_stream()
+
+    def create_stop_stream(self) -> tuple[int, Any, Any]:
+        with self._lock:
+            if not self._available or self._stop_only_spotter is None:
+                return 0, None, None
+            return self._version, self._stop_only_spotter, self._stop_only_spotter.create_stream()
+
+    def create_active_stop_stream(self) -> tuple[int, Any, Any]:
+        with self._lock:
+            if not self._available or self._active_stop_spotter is None:
+                return 0, None, None
+            return self._version, self._active_stop_spotter, self._active_stop_spotter.create_stream()
 
     def create_command_stream(self) -> tuple[int, Any, Any]:
         with self._lock:
@@ -527,6 +619,7 @@ class AdaptiveSpeechVad:
         max_utterance_s: float = 12.0,
         min_speech_rms: float = 350.0,
         pre_roll_s: float = 0.6,
+        onset_ms: float = 100.0,
     ):
         self.sample_rate = sample_rate
         self.timeout_s = max(3.0, float(timeout_s))
@@ -534,6 +627,7 @@ class AdaptiveSpeechVad:
         self.max_utterance_s = max(3.0, float(max_utterance_s))
         self.min_speech_rms = max(120.0, float(min_speech_rms))
         self.pre_roll_bytes = int(sample_rate * 2 * pre_roll_s)
+        self.onset_ms = max(60.0, float(onset_ms))
 
         self._noise_floor = 180.0
         self._pre_roll: collections.deque[bytes] = collections.deque()
@@ -544,6 +638,7 @@ class AdaptiveSpeechVad:
         self._silence_ms = 0.0
         self._wait_ms = 0.0
         self._speech_ms = 0.0
+        self._speech_peak_rms = 0.0
 
     def reset(self, timeout_s: float | None = None) -> None:
         if timeout_s is not None:
@@ -556,6 +651,7 @@ class AdaptiveSpeechVad:
         self._silence_ms = 0.0
         self._wait_ms = 0.0
         self._speech_ms = 0.0
+        self._speech_peak_rms = 0.0
 
     def _push_preroll(self, chunk: bytes) -> None:
         self._pre_roll.append(chunk)
@@ -576,17 +672,17 @@ class AdaptiveSpeechVad:
         dur_ms = (len(pcm16) // 2) * 1000.0 / self.sample_rate
         rms = pcm16_rms(pcm16)
         start_thresh = max(self.min_speech_rms, self._noise_floor * 2.2)
-        keep_thresh = max(self.min_speech_rms * 0.65, self._noise_floor * 1.55)
 
         if not self._speaking:
             self._wait_ms += dur_ms
             self._push_preroll(pcm16)
             if rms >= start_thresh:
                 self._onset_ms += dur_ms
-                if self._onset_ms >= 180.0:
+                if self._onset_ms >= self.onset_ms:
                     self._speaking = True
                     self._silence_ms = 0.0
                     self._speech_ms = self._onset_ms
+                    self._speech_peak_rms = rms
                     self._speech_buf.clear()
                     for seg in self._pre_roll:
                         self._speech_buf.extend(seg)
@@ -606,9 +702,20 @@ class AdaptiveSpeechVad:
                 return "timeout", b""
             return "idle", b""
 
-        # 已处于说话中
+        # 已处于说话中：追踪峰值并在低谷帧缓慢跟进上升底噪，防止车端电机噪声导致拖满 max_utterance_s
         self._speech_buf.extend(pcm16)
         self._speech_ms += dur_ms
+        if rms > self._speech_peak_rms:
+            self._speech_peak_rms = rms
+        elif rms < self._speech_peak_rms * 0.45:
+            # 说话间隙的低谷帧如果持续高于原底噪（如车刚启动），缓慢抬升底噪估计使句尾能正常收尾
+            if rms > self._noise_floor:
+                self._noise_floor = min(1200.0, self._noise_floor * 0.94 + rms * 0.06)
+            else:
+                self._noise_floor = max(80.0, self._noise_floor * 0.97 + rms * 0.03)
+
+        peak_rel = min(self._speech_peak_rms * 0.22, max(1200.0, self._noise_floor * 2.8))
+        keep_thresh = max(self.min_speech_rms * 0.65, self._noise_floor * 1.55, peak_rel)
         if rms >= keep_thresh:
             self._silence_ms = 0.0
         else:

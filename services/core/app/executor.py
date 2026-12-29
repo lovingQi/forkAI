@@ -421,7 +421,7 @@ class IntentExecutor:
         if name == "CONFIRM":
             return _fail("unknown", "fail_unknown")
         if name == "CANCEL":
-            return _fail("unknown", "fail_unknown")
+            return _ok("cancel_none", "query")
 
         if name == "STOP":
             t0 = time.perf_counter()

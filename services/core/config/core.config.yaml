@@ -92,14 +92,22 @@ kws:
   num_threads: 1
   keywords_score: 1.5
   keywords_threshold: 0.25
-  # 免唤醒本地离线急停词（待命/聆听态均直达 STOP，不经句尾静音与云端 ASR；不替代物理急停）
+  # 免唤醒本地离线急停词（待命/聆听/播报/识别期均直达 STOP，不经句尾静音与云端 ASR；不替代物理急停）
   stop_words:
     - 停止
     - 停下
     - 停车
     - 急停
-  stop_score: 1.2
-  stop_threshold: 0.35
+    - 停住
+    - 别动
+    - 快停
+  stop_score: 1.6
+  stop_threshold: 0.22
+  # 仅车辆运动/任务运行中动态启用的单字急停词（静止待命时关闭，零误触；运动中喊单字「停」立即急停）
+  active_stop_words:
+    - 停
+  active_stop_score: 1.5
+  active_stop_threshold: 0.28
   # 仅聆听态（已唤醒 15s 内）生效的本地离线快捷指令：仅含只读查询与明确交互/流程控制，零主动移动风险
   quick_commands:
     - 电量多少
@@ -114,7 +122,6 @@ kws:
     - 获取控制权
     - 释放控制权
     - 结束现场
-    - 知道了
     - 清除报错
     - 确认报错
     - 暂停任务
@@ -130,6 +137,7 @@ kws:
   silence_end_s: 0.8
   max_utterance_s: 12.0
   min_speech_rms: 350
+  onset_ms: 100
 # 车载常听已停用（CabinListener 不再启动）
 cabin_listen:
   enabled: false

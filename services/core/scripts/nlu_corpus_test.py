@@ -153,6 +153,8 @@ CORPUS: list[tuple[str, str, dict | None]] = [
     ("取消任务", "FLOW_CANCEL", None),
     # ---- 对话控制 ----
     ("确认", "CONFIRM", None),
+    ("确认。确认。确认。", "CONFIRM", None),
+    ("好的", "CONFIRM", None),
     ("是的", "CONFIRM", None),
     ("取消", "CANCEL", None),
     ("算了", "CANCEL", None),
@@ -179,6 +181,9 @@ CORPUS: list[tuple[str, str, dict | None]] = [
     ("作战", "TURN_LEFT", None),               # 作战→左转
     ("识别站板", "TASK_GET_PALLET", None),     # 站板→栈板
     ("暂板识别", "TASK_GET_PALLET", None),     # 暂板→栈板
+    ("占板识别取货", "TASK_GET_PALLET", None), # 占板→栈板
+    ("自动举过。", "TASK_GET_PALLET", None),   # 自动举过→自动取货
+    ("到P7点。", "GOTO_GOAL", {"goal": "P7"}), # 「到X点」直走规则
     ("收回货差", "FORK_EXTEND_IN", None),      # 货差→货叉
     ("伸出差池", "FORK_EXTEND_OUT", None),     # 差池→叉尺
     # ---- P+数字同音纠偏、FLOW_START 首尾剥词与故障追问 ----
@@ -262,6 +267,10 @@ def run() -> int:
         ("前进，", "rule", False),
         ("顺时针转90度", "rule", False),
         ("逆时针转90度", "rule", False),
+        ("确认。确认。确认。", "rule", False),
+        ("到P7点。", "rule", False),
+        ("到P6点取货，运到P7后再回到P6点放货。", "need_llm", False),
+        ("到P6点取货，并运回P1放火。", "need_llm", False),
     ]
     for text, want_via, want_stop in gate:
         via, _ = rule_route(text)
