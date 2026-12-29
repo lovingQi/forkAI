@@ -1738,7 +1738,8 @@ async def ws_wake(ws: WebSocket):
         tid = tr.begin("utterance", f"离线急停：{hit}") if tr is not None else None
         _emit(tr, "HEAR", f"离线急停词（免唤醒）：{hit}", status="warn", trace_id=tid)
         bus.broadcast("asr_final", {"clientId": client_id, "channel": "cabin", "text": hit})
-        out = await run_utterance(ws, client_id, "cabin", hit, tid, force_rule=True)
+        # 离线急停命中后固定以标准词「停止」直达 STOP，避免自定义 stop_words 漏配规则时落空
+        out = await run_utterance(ws, client_id, "cabin", "停止", tid, force_rule=True)
         await _safe_send(
             {
                 "type": "wake_result",

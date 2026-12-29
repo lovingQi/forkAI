@@ -256,7 +256,7 @@ RULES = [
     {"name": "FLOW_PAUSE", "patterns": [r"^暂停(任务|任务流)$"]},
     {"name": "FLOW_RESUME", "patterns": [r"^继续(任务|任务流)$"]},
     {"name": "FLOW_CANCEL", "patterns": [r"^取消(任务|任务流)$"]},
-    {"name": "STOP", "patterns": [r"停止", r"停下", r"停车", r"急停", r"^停$"]},
+    {"name": "STOP", "patterns": [r"停止", r"停下", r"停车", r"急停", r"停住", r"快停", r"^停$"]},
     # TASK_HEAD 必须在 TURN_LEFT/RIGHT 之前：带"度"的转向是原地旋转任务，
     # 无角度的连续转向仍走 TURN_*（点动），两者零冲突（有"度"才命中 TASK_HEAD）。
     # 顺/逆时针须整句命中，否则「转90度」命中后残余「顺时针」会逼走 LLM 误成 TURN_RIGHT。
