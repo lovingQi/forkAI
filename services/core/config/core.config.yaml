@@ -251,7 +251,7 @@ mapping:
 # 车载屏网络设置。jarvisParamsDir 指向车上 Jarvis 的 params/service；空则不能写优先和 5G 地址。
 # Ubuntu 服务器版不启用 NetworkManager，无线连接只写 wifiNetplanPath 这一份文件。
 network:
-  jarvisParamsDir: ""
+  jarvisParamsDir: /usr/local/urobot/params/service
   wifiNetplanPath: /etc/netplan/60-forkai-wifi.yaml
 # 车端正式地图目录（真车为 /usr/local/urobot/params/map；开发机可用 FORKAI_JARVIS_MAP_DIR 覆盖）
 # 2D 单文件 (*.json) 与 3D 运行地图包 (<asset-id>/project.json) 统一存放在同一目录，共用 map.json 与 map_mode.json
