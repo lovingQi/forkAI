@@ -27,6 +27,7 @@
   "task_reset": "好的，开始任务复位",
   "confirm_task": "确认执行：{summary}吗",
   "confirm_plan": "确认执行以下{count}步任务吗：{summary}",
+  "confirm_plan_tts": "确认执行以下{count}步任务吗",
   "plan_started": "好的，开始按顺序执行{count}步任务",
   "timeout_cancel": "已超时，任务取消",
   "goto": "好的，前往{goal}",

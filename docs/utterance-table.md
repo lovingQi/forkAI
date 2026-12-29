@@ -22,7 +22,8 @@
 | cancel_ok | 好的，已取消 | 交互（取消待确认/追问任务） |
 | cancel_none | 当前没有待取消的操作 | 交互（无待取消操作时说「取消」） |
 | task_reset | 好的，开始任务复位 | 任务（复位任务） |
-| confirm_plan | 确认执行以下{count}步任务吗：{summary} | 多步语音复合指令整链确认 |
+| confirm_plan | 确认执行以下{count}步任务吗：{summary} | 多步语音复合指令整链确认（屏幕与追问日志明细） |
+| confirm_plan_tts | 确认执行以下{count}步任务吗 | 多步语音复合指令整链确认语音播报（仅朗读步数，不展开各步详情） |
 | plan_started | 好的，开始按顺序执行{count}步任务 | 多步语音内联任务流启动 |
 | goto | 好的，前往{goal} | 任务 |
 | query_battery | 电量百分之{n} | 问答 |

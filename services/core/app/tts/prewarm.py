@@ -69,6 +69,8 @@ def build_prewarm_texts(cfg: dict, flow_names: list[str]) -> list[str]:
     for mag in (30, 45, 60, 90, 120, 135, 180, 270, 360):
         texts.append(render("task_head", {"n": mag}))
         texts.append(render("task_head", {"n": -mag}))
+    for n in range(2, 7):
+        texts.append(render("confirm_plan_tts", {"count": n}))
     for name in flow_names:
         if name:
             texts.append(render("flow_started", {"name": name}))

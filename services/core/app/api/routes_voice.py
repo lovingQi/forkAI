@@ -371,6 +371,19 @@ def _record_utterance_audit(
     audit.record(entry)
 
 
+def _resolve_tts_text(result: dict, utterance: str) -> str:
+    """支持展示话术（utterance）与语音播报话术（tts_text / tts_utterance_key）分离；未单独指定时沿用 utterance。"""
+    tts_text = result.get("tts_text")
+    if isinstance(tts_text, str) and tts_text.strip():
+        return tts_text
+    tts_key = result.get("tts_utterance_key")
+    if isinstance(tts_key, str) and tts_key:
+        rendered = render(tts_key, result.get("tts_utterance_params") or {})
+        if rendered:
+            return rendered
+    return utterance
+
+
 async def run_utterance(
     request: Request,
     client_id: str,
@@ -666,8 +679,9 @@ async def run_utterance(
         utterance = result.get("speak_text") or render(
             result.get("utterance_key") or "", result.get("utterance_params") or {}
         )
+        tts_text = _resolve_tts_text(result, utterance)
         target = resolve_target(channel, result["speak_kind"], cfg)
-        spoken = await synthesize(utterance, result["speak_style"], cfg)
+        spoken = await synthesize(tts_text, result["speak_style"], cfg)
         intent_evt = {
             "clientId": client_id,
             "channel": channel,
@@ -705,6 +719,8 @@ async def run_utterance(
             del out["errorCode"]
         if out["audioBase64"] is None:
             del out["audioBase64"]
+        if spoken["text"] and spoken["text"] != utterance:
+            out["ttsText"] = spoken["text"]
         if result.get("plan_nodes"):
             out["planNodes"] = result["plan_nodes"]
         utterance_text = utterance or ""
@@ -777,8 +793,9 @@ async def run_utterance(
         utterance = result.get("speak_text") or render(
             result.get("utterance_key") or "", result.get("utterance_params") or {}
         )
+        tts_text = _resolve_tts_text(result, utterance)
         target = resolve_target(channel, result["speak_kind"], cfg)
-        spoken = await synthesize(utterance, result["speak_style"], cfg)
+        spoken = await synthesize(tts_text, result["speak_style"], cfg)
         bus.broadcast(
             "intent",
             {
@@ -815,6 +832,8 @@ async def run_utterance(
             del out["errorCode"]
         if out["audioBase64"] is None:
             del out["audioBase64"]
+        if spoken["text"] and spoken["text"] != utterance:
+            out["ttsText"] = spoken["text"]
         if result.get("plan_nodes"):
             out["planNodes"] = result["plan_nodes"]
             last_plan_nodes = result["plan_nodes"]
@@ -1877,11 +1896,11 @@ async def ws_wake(ws: WebSocket):
                 }
             )
             next_after_tts = "listening" if cont_s > 0 else "standby"
-            utt_str = str(out.get("utterance") or "")
-            if utt_str:
+            tts_str = str(out.get("ttsText") or out.get("utterance") or "")
+            if tts_str:
                 state = "wait_tts"
-                # 长确认话术按字数动态放宽 TTS 兜底等待上限，防止播报未结束提前切回聆听引起自收音
-                wait_tts_deadline = time.monotonic() + min(45.0, max(12.0, len(utt_str) * 0.35 + 4.0))
+                # 长确认话术按实际播报字数动态放宽 TTS 兜底等待上限，防止播报未结束提前切回聆听引起自收音
+                wait_tts_deadline = time.monotonic() + min(45.0, max(12.0, len(tts_str) * 0.35 + 4.0))
             elif next_after_tts == "listening":
                 await _enter_listening()
             else:

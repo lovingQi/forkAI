@@ -328,17 +328,20 @@ async def run_unit_tests() -> None:
     check("4a.can_compile_compound_plan判定为True", ex.can_compile_compound_plan(intents))
     res = await ex.handle_compound_plan(intents, ctx)
     utt = render(res["utterance_key"], res.get("utterance_params") or {})
+    tts_utt = render(res.get("tts_utterance_key") or "", res.get("tts_utterance_params") or {})
     ok_confirm = (
         res["ok"]
         and res.get("awaiting") is True
         and res.get("utterance_key") == "confirm_plan"
+        and res.get("tts_utterance_key") == "confirm_plan_tts"
+        and tts_utt == "确认执行以下4步任务吗"
         and len(jarvis.routes_started) == 0
         and "第1步前往p1" in utt
         and "第2步栈板识别取货（观察95毫米，入叉95毫米）" in utt
         and "第3步前往p2" in utt
         and "第4步前往p0" in utt
     )
-    check("4b.4步计划预检通过并挂起整链确认（含取货安全高度复述，发车前0下发）", ok_confirm, f"utt={utt!r}")
+    check("4b.4步计划预检通过并挂起整链确认（屏幕含安全高度复述，语音仅播报步数，发车前0下发）", ok_confirm, f"utt={utt!r} tts={tts_utt!r}")
 
     res2 = await ex.handle({"name": "CONFIRM", "slots": {}, "raw_text": "确认"}, {**ctx, "text": "确认"})
     st = await wait_engine_terminal(engine)
@@ -631,16 +634,19 @@ async def run_unit_tests() -> None:
     ]
     r14 = await ex14.handle_compound_plan(intents14, ctx14)
     utt14 = render(r14["utterance_key"], r14.get("utterance_params") or {})
+    tts14 = render(r14.get("tts_utterance_key") or "", r14.get("tts_utterance_params") or {})
     ok_14a = (
         r14["ok"]
         and r14.get("awaiting") is True
         and r14.get("plan_steps") == 11
         and r14.get("plan_segments") == 2
+        and r14.get("tts_utterance_key") == "confirm_plan_tts"
+        and tts14 == "确认执行以下2步任务吗"
         and "确认执行以下2步任务吗" in utt14
         and "第1步在p4盲叉取货（前置点p4_pre，入叉95毫米，抬升180毫米，缩回）" in utt14
         and "第2步运回p1放货（前置点p1_pre，对位180毫米，放货95毫米，缩回）" in utt14
     )
-    check("14a.盲叉取货+放货按业务段确认且编译为11个底层节点", ok_14a, f"utt={utt14!r} steps={r14.get('plan_steps')}")
+    check("14a.盲叉取货+放货按业务段确认且编译为11个底层节点（语音仅播报步数）", ok_14a, f"utt={utt14!r} tts={tts14!r} steps={r14.get('plan_steps')}")
 
     await ex14.handle({"name": "CONFIRM", "slots": {}, "raw_text": "确认"}, {**ctx14, "text": "确认"})
     st14 = await wait_engine_terminal(engine14)
@@ -692,6 +698,7 @@ async def run_unit_tests() -> None:
     gp_node15 = jarvis15.routes_started[1]["node"] if len(jarvis15.routes_started) > 1 else {}
     ok_15b = (
         r15.get("utterance_key") == "confirm_task"
+        and not r15.get("tts_utterance_key")
         and "在p5栈板识别取货（前置点p5_pre，观察110毫米，入叉95毫米，抬升175毫米，缩回）" in utt15
         and st15["flowStatus"] == "succeeded"
         and cmds15 == ["auto_drive", "get_pallet", "focklift", "forkextend"]
@@ -699,7 +706,7 @@ async def run_unit_tests() -> None:
         and gp_node15.get("observe_height") == 110
         and gp_node15.get("get_pallet_height") == 95
     )
-    check("15b.栈板识别点位4步展开执行成功", ok_15b, f"utt={utt15!r} cmds={cmds15}")
+    check("15b.栈板识别点位4步展开执行成功（单步确认语音不精简）", ok_15b, f"utt={utt15!r} cmds={cmds15}")
 
     # 16. 无伸叉车型自动跳过 forkextend 步骤
     _cfg, _sessions, jarvis16, engine16, ex16, cid16 = make_env(
@@ -965,6 +972,120 @@ async def run_unit_tests() -> None:
     )
     check("20b.说点位别名直通单步导航+复合取放货+点位列表播报", ok_20b, f"goto={r20_goto} q={r20_q} st={st20['flowStatus']}")
 
+    # 21. run_utterance 端到端验证：多步确认仅播报步数（SAY/tts），界面保留明细（ASK/utterance）；单步不精简
+    from types import SimpleNamespace
+    import app.api.routes_voice as rv
+    from app.tracer import Tracer
+
+    profiles21 = {
+        "p6": {
+            "pick": {
+                "enabled": True,
+                "mode": "vision",
+                "approach_point": "p4",
+                "observe_height": 85,
+                "entry_height": 85,
+                "post_lift_height": 500,
+            },
+            "place": {
+                "enabled": True,
+                "approach_point": "p4",
+                "pre_drop_height": 500,
+                "drop_height": 85,
+            },
+        }
+    }
+    cfg21, sessions21, jarvis21, engine21, ex21, cid21 = make_env(
+        ["p1", "p4", "p6"], point_profiles_data=profiles21
+    )
+    cfg21.setdefault("fork", {})["max_pos"] = 1000
+    jarvis21.last_fork_info["fork_up"] = 1000
+    bus21 = EventBus()
+    tracer21 = Tracer(bus21)
+    bus21.add_listener(tracer21.on_bus_event)
+    tts_events21: list[dict] = []
+    bus21.add_listener(lambda t, p: tts_events21.append(p) if t == "tts" else None)
+
+    orig_synth = rv.synthesize
+
+    async def fake_synth(text: str, style: str, cfg: dict) -> dict:
+        return {"text": text, "audio_base64": None, "engine": "browser", "ms": 1}
+
+    rv.synthesize = fake_synth
+    try:
+        # 21a: 多步 3 段任务（取货 -> 前往p1 -> 放货）
+        req21a = SimpleNamespace(
+            app=SimpleNamespace(
+                state=SimpleNamespace(
+                    cfg=cfg21,
+                    bus=bus21,
+                    sessions=sessions21,
+                    executor=ex21,
+                    llm=FakeLLM([
+                        {"intent": "PICK_AT", "slots": {"goal": "p6"}},
+                        {"intent": "GOTO_GOAL", "slots": {"goal": "p1"}},
+                        {"intent": "PLACE_AT", "slots": {"goal": "p6"}},
+                    ]),
+                    tracer=tracer21,
+                    jarvis=jarvis21,
+                    flow_store=None,
+                    point_profiles=None,
+                    vehicle_maps=None,
+                    auto_localize=None,
+                    voice_audit=None,
+                )
+            )
+        )
+        out21a = await rv.run_utterance(req21a, cid21, "ptt", "去p6取货到p1再回p6放货")
+        says21a = [e["msg"] for e in tracer21.history(50) if e["cat"] == "SAY"]
+        asks21a = [e["msg"] for e in tracer21.history(50) if e["cat"] == "ASK"]
+        ok_21a = (
+            out21a.get("succeed") is True
+            and out21a.get("ttsText") == "确认执行以下3步任务吗"
+            and "确认执行以下3步任务吗：第1步在p6栈板识别取货（前置点p4，观察85毫米，入叉85毫米，抬升500毫米，缩回）" in (out21a.get("utterance") or "")
+            and "第2步前往p1" in (out21a.get("utterance") or "")
+            and "第3步运回p6放货（前置点p4，对位500毫米，放货85毫米，缩回）" in (out21a.get("utterance") or "")
+            and bool(tts_events21) and tts_events21[-1].get("text") == "确认执行以下3步任务吗"
+            and bool(says21a) and says21a[-1] == "确认执行以下3步任务吗"
+            and bool(asks21a) and asks21a[-1] == out21a.get("utterance")
+        )
+        check("21a.run_utterance多步确认仅播报步数且ASK/utterance保留完整明细", ok_21a, f"tts={out21a.get('ttsText')!r} say={says21a[-1:]!r}")
+
+        # 21b: 单步点位取货不精简语音
+        req21b = SimpleNamespace(
+            app=SimpleNamespace(
+                state=SimpleNamespace(
+                    cfg=cfg21,
+                    bus=bus21,
+                    sessions=sessions21,
+                    executor=ex21,
+                    llm=FakeLLM([{"intent": "PICK_AT", "slots": {"goal": "p6"}}]),
+                    tracer=tracer21,
+                    jarvis=jarvis21,
+                    flow_store=None,
+                    point_profiles=None,
+                    vehicle_maps=None,
+                    auto_localize=None,
+                    voice_audit=None,
+                )
+            )
+        )
+        out21b = await rv.run_utterance(req21b, cid21, "ptt", "去p6取货")
+        says21b = [e["msg"] for e in tracer21.history(50) if e["cat"] == "SAY"]
+        asks21b = [e["msg"] for e in tracer21.history(50) if e["cat"] == "ASK"]
+        expected_21b = "确认执行：在p6栈板识别取货（前置点p4，观察85毫米，入叉85毫米，抬升500毫米，缩回）吗"
+        ok_21b = (
+            out21b.get("succeed") is True
+            and "ttsText" not in out21b
+            and out21b.get("utterance") == expected_21b
+            and tts_events21[-1].get("text") == expected_21b
+            and says21b[-1] == expected_21b
+            and asks21b[-1] == expected_21b
+        )
+        check("21b.run_utterance单步点位取货确认语音与界面均保留完整参数", ok_21b, f"utt={out21b.get('utterance')!r} say={says21b[-1:]!r}")
+    finally:
+        rv.synthesize = orig_synth
+
 
 async def run_mock_e2e() -> None:
     """对接运行中的 mock-jarvis(:8080) + forkai-core(:19000) 做 HTTP/FlowEngine 闭环验证。"""
@@ -986,9 +1107,10 @@ async def run_mock_e2e() -> None:
         ok_ask = (
             r1.get("succeed")
             and names == ["FORK_LIFT_TO", "GOTO_GOAL"]
-            and "确认执行以下2步任务吗" in (r1.get("utterance") or "")
+            and "确认执行以下2步任务吗：" in (r1.get("utterance") or "")
+            and r1.get("ttsText") == "确认执行以下2步任务吗"
         )
-        check("E2E-2.复合指令挂起整链确认", ok_ask, f"utt={r1.get('utterance')!r} intents={names}")
+        check("E2E-2.复合指令挂起整链确认（界面含明细，语音仅播报步数）", ok_ask, f"utt={r1.get('utterance')!r} tts={r1.get('ttsText')!r} intents={names}")
 
         r2 = (await c.post(f"{base}/api/voice/text", headers=h, json={"text": "确认"})).json()
         ok_start = r2.get("succeed") and "按顺序执行2步任务" in (r2.get("utterance") or "")

@@ -1750,10 +1750,14 @@ class IntentExecutor:
             summary = step_labels[0]
             confirm_key = "confirm_task"
             confirm_params = {"summary": summary}
+            tts_confirm_key = None
+            tts_confirm_params = None
         else:
             summary = "，".join(f"第{i + 1}步{lbl}" for i, lbl in enumerate(step_labels))
             confirm_key = "confirm_plan"
             confirm_params = {"count": len(step_labels), "summary": summary}
+            tts_confirm_key = "confirm_plan_tts"
+            tts_confirm_params = {"count": len(step_labels)}
         title = " → ".join(step_labels)
         voice_tid = self._tracer.current_id() if self._tracer is not None else None
         flow = {
@@ -1770,7 +1774,7 @@ class IntentExecutor:
             return _fail_reason("任务编排无效：" + "；".join(errs))
 
         self._dialogue.start_inline_flow_confirm(client_id, flow, summary, len(step_labels))
-        return {
+        res = {
             "ok": True,
             "utterance_key": confirm_key,
             "utterance_params": confirm_params,
@@ -1781,6 +1785,10 @@ class IntentExecutor:
             "plan_segments": len(step_labels),
             "plan_nodes": nodes,
         }
+        if tts_confirm_key:
+            res["tts_utterance_key"] = tts_confirm_key
+            res["tts_utterance_params"] = tts_confirm_params
+        return res
 
     async def _dispatch_exec(self, exec_payload: dict, ctx: dict) -> dict:
         """CONFIRM 后统一执行入口；fork/fork_extend/task/inline_flow 执行时仍要求持有现场锁（运动级约束）。
