@@ -1086,6 +1086,123 @@ async def run_unit_tests() -> None:
     finally:
         rv.synthesize = orig_synth
 
+    # 22. 单托物理载货守恒：Prompt 消歧示例 + 编译期硬拦截连续放货/连续取货，允许多轮取放与单步放货
+    p22 = system_prompt(5)
+    ok_22a = (
+        "物理载货守恒" in p22
+        and "去p6取货，运回p1，再回p6放货" in p22
+        and '{"intent": "GOTO_GOAL", "slots": {"goal": "p1"}}' in p22
+    )
+    check("22a.Prompt含「运回中转vs最终放货」消歧规则与单托守恒约束", ok_22a)
+
+    profiles22 = {
+        "p6": {
+            "pick": {
+                "enabled": True,
+                "mode": "vision",
+                "approach_point": "p4",
+                "observe_height": 85,
+                "entry_height": 85,
+                "post_lift_height": 500,
+            },
+            "place": {
+                "enabled": True,
+                "approach_point": "p4",
+                "pre_drop_height": 500,
+                "drop_height": 85,
+            },
+        },
+        "p1": {
+            "pick": {
+                "enabled": True,
+                "mode": "blind",
+                "approach_point": "p7",
+                "entry_height": 85,
+                "post_lift_height": 500,
+            },
+            "place": {
+                "enabled": True,
+                "approach_point": "p7",
+                "pre_drop_height": 500,
+                "drop_height": 85,
+            },
+        },
+    }
+    cfg22, _sessions22, jarvis22, _engine22, ex22, cid22 = make_env(
+        ["p1", "p4", "p6", "p7"], point_profiles_data=profiles22
+    )
+    cfg22.setdefault("fork", {})["max_pos"] = 1000
+    jarvis22.last_fork_info["fork_up"] = 1000
+    ctx22 = {"client_id": cid22, "channel": "ptt", "wake_ok": True, "text": ""}
+
+    # p1 和 p6 均配置了放货点时，PICK(p6) -> PLACE(p1) -> PLACE(p6) 必须被编译期拦截
+    r22_dbl_place = await ex22.handle_compound_plan(
+        [
+            {"name": "PICK_AT", "slots": {"goal": "p6"}, "raw_text": ""},
+            {"name": "PLACE_AT", "slots": {"goal": "p1"}, "raw_text": ""},
+            {"name": "PLACE_AT", "slots": {"goal": "p6"}, "raw_text": ""},
+        ],
+        ctx22,
+    )
+    # 连续两个 PLACE_AT 也必须拦截
+    r22_two_place = await ex22.handle_compound_plan(
+        [
+            {"name": "PLACE_AT", "slots": {"goal": "p1"}, "raw_text": ""},
+            {"name": "PLACE_AT", "slots": {"goal": "p6"}, "raw_text": ""},
+        ],
+        ctx22,
+    )
+    # 连续两个取货（PICK_AT -> PICK_AT 与 PICK_AT -> TASK_GET_PALLET）也必须拦截
+    r22_dbl_pick = await ex22.handle_compound_plan(
+        [
+            {"name": "PICK_AT", "slots": {"goal": "p6"}, "raw_text": ""},
+            {"name": "PICK_AT", "slots": {"goal": "p1"}, "raw_text": ""},
+        ],
+        ctx22,
+    )
+    r22_pick_gp = await ex22.handle_compound_plan(
+        [
+            {"name": "PICK_AT", "slots": {"goal": "p6"}, "raw_text": ""},
+            {"name": "TASK_GET_PALLET", "slots": {"observe_height": 85, "get_pallet_height": 85}, "raw_text": ""},
+        ],
+        ctx22,
+    )
+    ok_22b = (
+        not r22_dbl_place["ok"]
+        and "连续放货" in (r22_dbl_place.get("utterance_params") or {}).get("reason", "")
+        and "p1" in (r22_dbl_place.get("utterance_params") or {}).get("reason", "")
+        and not r22_two_place["ok"]
+        and "连续放货" in (r22_two_place.get("utterance_params") or {}).get("reason", "")
+        and not r22_dbl_pick["ok"]
+        and "连续取货" in (r22_dbl_pick.get("utterance_params") or {}).get("reason", "")
+        and not r22_pick_gp["ok"]
+        and "连续取货" in (r22_pick_gp.get("utterance_params") or {}).get("reason", "")
+        and len(jarvis22.routes_started) == 0
+    )
+    check("22b.编译期硬拦截连续放货与连续取货（即使p1也配了放货点）", ok_22b, f"dbl_place={r22_dbl_place} dbl_pick={r22_dbl_pick}")
+
+    # 合法序列：两轮完整取放（PICK->PLACE->PICK->PLACE）与单步放货（初始未知）均放行
+    r22_two_rounds = await ex22.handle_compound_plan(
+        [
+            {"name": "PICK_AT", "slots": {"goal": "p6"}, "raw_text": ""},
+            {"name": "PLACE_AT", "slots": {"goal": "p1"}, "raw_text": ""},
+            {"name": "PICK_AT", "slots": {"goal": "p1"}, "raw_text": ""},
+            {"name": "PLACE_AT", "slots": {"goal": "p6"}, "raw_text": ""},
+        ],
+        ctx22,
+    )
+    r22_single_place = await ex22.handle_compound_plan(
+        [{"name": "PLACE_AT", "slots": {"goal": "p1"}, "raw_text": ""}],
+        ctx22,
+    )
+    ok_22c = (
+        r22_two_rounds["ok"]
+        and r22_two_rounds.get("plan_segments") == 4
+        and r22_single_place["ok"]
+        and r22_single_place.get("utterance_key") == "confirm_task"
+    )
+    check("22c.多轮取放（PICK→PLACE→PICK→PLACE）与单步PLACE_AT正常放行", ok_22c, f"two={r22_two_rounds.get('ok')} single={r22_single_place.get('ok')}")
+
 
 async def run_mock_e2e() -> None:
     """对接运行中的 mock-jarvis(:8080) + forkai-core(:19000) 做 HTTP/FlowEngine 闭环验证。"""

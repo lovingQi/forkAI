@@ -1176,6 +1176,10 @@ class IntentExecutor:
         cur_lift: float | None = None
         cur_extend: float | None = None
         extend_unknown_after_pallet = False
+        # 计划内部虚拟载货状态（None=初始未知，True=计划内已取货，False=计划内已放货）：
+        # 用于拦截物理上不可能的连续放货（PICK→PLACE→PLACE / PLACE→PLACE）与连续取货（PICK→PICK）
+        sim_loaded: bool | None = None
+        last_place_goal: str | None = None
         if isinstance(fork_info, dict):
             h = fork_info.get("fork_height")
             if isinstance(h, (int, float)) and not isinstance(h, bool) and math.isfinite(float(h)):
@@ -1223,6 +1227,10 @@ class IntentExecutor:
                 goal = resolve_goal_point_name(raw_goal, map_names, standby_cfg, aliases=point_aliases)
                 if not goal:
                     return self._fail_point_named(raw_goal, "pick_at", "goal_name")
+                if sim_loaded is True:
+                    return _fail_reason(
+                        f"多步任务中存在连续取货（取货后未放货又在{goal}取货），单车一次只能承载一托货物，请确认指令"
+                    )
                 profile = self._resolve_point_profile(goal, state_now)
                 pick = (profile or {}).get("pick") if isinstance(profile, dict) else None
                 if not isinstance(pick, dict) or not pick.get("enabled"):
@@ -1353,6 +1361,7 @@ class IntentExecutor:
                 if supports_extend:
                     cur_extend = 0.0
                     extend_unknown_after_pallet = False
+                sim_loaded = True
 
             elif iname == "PLACE_AT":
                 raw_goal = str(slots.get("goal") or "").strip()
@@ -1361,6 +1370,11 @@ class IntentExecutor:
                 goal = resolve_goal_point_name(raw_goal, map_names, standby_cfg, aliases=point_aliases)
                 if not goal:
                     return self._fail_point_named(raw_goal, "place_at", "goal_name")
+                if sim_loaded is False:
+                    prev_hint = f"在{last_place_goal}放货后" if last_place_goal else "放货后"
+                    return _fail_reason(
+                        f"多步任务中存在连续放货（{prev_hint}未再次取货又要在{goal}放货），若前一点只是途经请说前往或经过"
+                    )
                 profile = self._resolve_point_profile(goal, state_now)
                 place = (profile or {}).get("place") if isinstance(profile, dict) else None
                 if not isinstance(place, dict) or not place.get("enabled"):
@@ -1432,8 +1446,14 @@ class IntentExecutor:
                 if supports_extend:
                     cur_extend = 0.0
                     extend_unknown_after_pallet = False
+                sim_loaded = False
+                last_place_goal = goal
 
             elif iname == "TASK_GET_PALLET":
+                if sim_loaded is True:
+                    return _fail_reason(
+                        "多步任务中存在连续取货（取货后未放货又执行栈板识别取货），单车一次只能承载一托货物，请确认指令"
+                    )
                 # 复合指令中不再静默填充 95mm 默认值：缺观察/取货高度时拦截提示先配置点位或单步语音执行
                 raw_obs = slots.get("observe_height")
                 raw_get = slots.get("get_pallet_height")
@@ -1512,6 +1532,7 @@ class IntentExecutor:
                     cur_extend = 0.0
                     extend_unknown_after_pallet = False
                 step_labels.append(f"栈板识别取货（{'，'.join(step_parts)}）")
+                sim_loaded = True
 
             elif iname == "TASK_FOLLOW_BACK":
                 raw_s = str(slots.get("start_name") or "").strip()
@@ -1525,11 +1546,17 @@ class IntentExecutor:
                 if not target_pt:
                     return self._fail_point_named(raw_t, "follow_back", "target_name")
                 gp = bool(slots.get("get_pallet", False))
+                if gp and sim_loaded is True:
+                    return _fail_reason(
+                        f"多步任务中存在连续取货（取货后未放货又从{start_pt}到{target_pt}取货），单车一次只能承载一托货物，请确认指令"
+                    )
                 node_specs.append({
                     "type": "follow_back",
                     "params": {"start_name": start_pt, "target_name": target_pt, "get_pallet": gp},
                 })
                 step_labels.append(f"从{start_pt}到{target_pt}并取货" if gp else f"从{start_pt}到{target_pt}")
+                if gp:
+                    sim_loaded = True
 
             elif iname == "TASK_HEAD":
                 angle_num = _finite_number(slots.get("angle"))
@@ -1736,6 +1763,8 @@ class IntentExecutor:
                 cur_lift = None
                 cur_extend = None
                 extend_unknown_after_pallet = True
+                sim_loaded = None
+                last_place_goal = None
                 step_labels.append(f"执行任务流{matched_name}")
 
             else:

@@ -82,7 +82,7 @@ def system_prompt(max_intents: int, map_context: dict | None = None) -> str:
 - STOP 停止 / IDLE 仅用于「空闲/进入待机/切空闲模式」（原地切模式，不移动；严禁把「回待机点/去待机点」判成 IDLE）
 - GOTO_GOAL 仅导航前往某点/去某地/回到某点（含「回待机点/去待机点」，不动货叉），slots: {{"goal": "站点名"}}
 - PICK_AT 去指定点位取货/叉货（系统按地图该点位配置的取货工艺自动展开执行），slots: {{"goal": "站点名"}}；仅当用户明确说出「盲叉」时额外带 "mode": "blind"，明确说出「栈板识别/相机」时额外带 "mode": "vision"，未指定方式时不要填 mode
-- PLACE_AT 运回/送到/放到/卸到指定点位放货（系统按地图该点位配置的放货工艺自动展开执行），slots: {{"goal": "站点名"}}
+- PLACE_AT 去指定点位放货/卸货，或在后文没有更明确放货点时将「运回X/送到X」视为放货（系统按地图该点位配置的放货工艺自动展开执行），slots: {{"goal": "站点名"}}
 - FORK_LIFT_UP 升起货叉到最高 / FORK_LIFT_DOWN 放下货叉到最低
 - FORK_LIFT_TO 货叉调到指定绝对高度，slots: {{"n": 毫米}}（米×1000，厘米×10，默认毫米；2米=2000）
 - FORK_LIFT_DELTA 货叉相对微调（升一点/降一点/再升50毫米/降低5厘米），slots: {{"delta": 毫米增量, 升正降负, 默认±50}}
@@ -114,7 +114,8 @@ def system_prompt(max_intents: int, map_context: dict | None = None) -> str:
 - 区分「纯导航」「点位取货」「点位放货」「原地栈板识别」「从A到B跟车」：
   * 明确说「从A到B / 从A去B / 从P1点去P4点」或无点位的「盲叉 / 盲叉取货」用 TASK_FOLLOW_BACK
   * 说「去P4取货」「前往P4点盲叉取货」「到P4栈板识别取货」这类带点位的取货指令，输出 PICK_AT(goal)（不要拆成 GOTO_GOAL + TASK_GET_PALLET）
-  * 说「运回P1」「送到P2点」「放到P2」「去P1放货/卸货」这类运送/放货指令，输出 PLACE_AT(goal)
+  * 说「放到P2」「去P1放货/卸货」输出 PLACE_AT(goal)；说「运回P1」「送到P2点」且后文没有更明确的放货/卸货点时也输出 PLACE_AT(goal)；但若同一句后文已明确指定了最终放货点（如「去P6取货，运回P1，再回P6放货」），前面仅表示带货途经/中转的「运回P1/拉到P1」必须输出 GOTO_GOAL(p1)，只在最终放货点输出 PLACE_AT
+  * 物理载货守恒：单台叉车一次只能承载一托货物，严禁在未再次取货前连续输出两次 PLACE_AT，也严禁在未放货前连续输出两次取货（PICK_AT / TASK_GET_PALLET）
   * 说「去P1」「前往P1」「回到P1」「回待机点」这类不涉及取放货的移动指令，输出 GOTO_GOAL(goal)
   * 未指定目标点位、直接说「栈板识别取货」「相机取货」时，输出 TASK_GET_PALLET（由后端原地逐项追问高度参数）
   * 优先匹配已保存任务流：若上下文提供了「当前已保存的任务流」，用户口述的内容与其中一个或多个任务流高度一致（如「从一号厂区A库位拿料」「先从一号厂区A库位拿料，再去二号厂区B库位拿料」），即使没有说「执行/运行」，也要按执行顺序输出对应的 FLOW_START（name 填列表中的精确名称），不要强行拆成不存在的地图点位 PICK_AT
@@ -140,6 +141,9 @@ def system_prompt(max_intents: int, map_context: dict | None = None) -> str:
 
 输入：去p4点取货并运回p1
 输出：{{"intents": [{{"intent": "PICK_AT", "slots": {{"goal": "p4"}}}}, {{"intent": "PLACE_AT", "slots": {{"goal": "p1"}}}}]}}
+
+输入：去p6取货，运回p1，再回p6放货
+输出：{{"intents": [{{"intent": "PICK_AT", "slots": {{"goal": "p6"}}}}, {{"intent": "GOTO_GOAL", "slots": {{"goal": "p1"}}}}, {{"intent": "PLACE_AT", "slots": {{"goal": "p6"}}}}]}}
 
 输入：前往p1点取货，取完货之后送到p2点，再回到待机点
 输出：{{"intents": [{{"intent": "PICK_AT", "slots": {{"goal": "p1"}}}}, {{"intent": "PLACE_AT", "slots": {{"goal": "p2"}}}}, {{"intent": "GOTO_GOAL", "slots": {{"goal": "待机点"}}}}]}}
