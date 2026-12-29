@@ -5,6 +5,8 @@ import { AudioWs, MicCapture, type AudioFinalMessage } from '@/api/audio'
 import { getPairToken } from '@/api/http'
 import { useSessionStore } from '@/stores/session'
 
+const PTT_TAIL_MS = 250
+
 export function useVoicePtt() {
   const session = useSessionStore()
   const holding = ref(false)
@@ -18,7 +20,15 @@ export function useVoicePtt() {
   let streaming = false
   let ready = false
   let finishing = false
+  let tailTimer: number | null = null
   const prebuf: ArrayBuffer[] = []
+
+  function clearTailTimer() {
+    if (tailTimer !== null) {
+      window.clearTimeout(tailTimer)
+      tailTimer = null
+    }
+  }
 
   function onPcm(pcm: ArrayBuffer) {
     if (streaming && audioWs) {
@@ -28,8 +38,7 @@ export function useVoicePtt() {
     if (holding.value || finishing) prebuf.push(pcm)
   }
 
-  function flush() {
-    capture?.flush()
+  function flushPrebuf() {
     if (audioWs) {
       for (const chunk of prebuf) audioWs.sendPcm(chunk)
     }
@@ -95,26 +104,51 @@ export function useVoicePtt() {
   function finish() {
     if (finishing) return
     finishing = true
-    streaming = false
     ready = false
     session.listening = false
-    flush()
-    if (!audioWs) return
-    recognizing.value = true
-    audioWs.end()
     const ws = audioWs
-    window.setTimeout(() => {
-      if (audioWs === ws && recognizing.value) {
-        recognizing.value = false
-        ws.close()
-        if (audioWs === ws) audioWs = null
-      }
-    }, 20000)
+    if (!ws) {
+      streaming = false
+      return
+    }
+    const gen = generation
+    recognizing.value = true
+    // 松手后继续保留 250ms 尾音收音，再异步 flush AudioWorklet 最后一帧，防止末尾数字/汉字被截断
+    streaming = true
+    clearTailTimer()
+    tailTimer = window.setTimeout(() => {
+      tailTimer = null
+      void (async () => {
+        if (gen !== generation || audioWs !== ws) return
+        if (capture) await capture.flushAsync()
+        if (gen !== generation || audioWs !== ws) return
+        flushPrebuf()
+        streaming = false
+        ws.end()
+        window.setTimeout(() => {
+          if (audioWs === ws && recognizing.value) {
+            recognizing.value = false
+            ws.close()
+            if (audioWs === ws) audioWs = null
+          }
+        }, 20000)
+      })()
+    }, PTT_TAIL_MS)
+  }
+
+  function closeAudioWs() {
+    if (audioWs) {
+      audioWs.close()
+      audioWs = null
+    }
   }
 
   async function start() {
     if (holding.value || micBroken.value) return
     const gen = ++generation
+    clearTailTimer()
+    closeAudioWs()
+    recognizing.value = false
     finishing = false
     ready = false
     streaming = false
@@ -128,11 +162,10 @@ export function useVoicePtt() {
       holding.value = false
       session.listening = false
       prebuf.length = 0
-      audioWs?.close()
-      audioWs = null
+      closeAudioWs()
       return
     }
-    flush()
+    flushPrebuf()
     ready = true
     if (!holding.value) {
       finish()
@@ -150,6 +183,7 @@ export function useVoicePtt() {
 
   function cancel() {
     generation += 1
+    clearTailTimer()
     holding.value = false
     recognizing.value = false
     session.listening = false

@@ -57,10 +57,15 @@ class PcmTapProcessor extends AudioWorkletProcessor {
     this.out = new Int16Array(this.chunkSamples)
     this.outPos = 0
     this.port.onmessage = (e) => {
-      if (e.data && e.data.type === 'flush' && this.outPos > 1) {
-        const tail = this.out.slice(0, this.outPos)
-        this.outPos = 0
-        this.port.postMessage(tail.buffer, [tail.buffer])
+      if (e.data && e.data.type === 'flush') {
+        if (this.outPos > 1) {
+          const tail = this.out.slice(0, this.outPos)
+          this.outPos = 0
+          this.port.postMessage(tail.buffer, [tail.buffer])
+        }
+        if (typeof e.data.seq === 'number') {
+          this.port.postMessage({ type: 'flushed', seq: e.data.seq })
+        }
       }
     }
   }
@@ -111,6 +116,8 @@ export class MicCapture {
   private pending: number[] = []
   private srcRate = TARGET_RATE
   private onPcm: PcmHandler | null = null
+  private flushSeq = 0
+  private flushResolvers = new Map<number, () => void>()
 
   get running(): boolean {
     return this.stream != null
@@ -152,6 +159,13 @@ export class MicCapture {
           const buf = e.data
           if (buf instanceof ArrayBuffer && buf.byteLength && this.onPcm) {
             this.onPcm(buf)
+          } else if (buf && typeof buf === 'object' && buf.type === 'flushed') {
+            const seq = Number(buf.seq)
+            const done = this.flushResolvers.get(seq)
+            if (done) {
+              this.flushResolvers.delete(seq)
+              done()
+            }
           }
         }
         source.connect(node)
@@ -182,7 +196,7 @@ export class MicCapture {
     this.workletNode = null
   }
 
-  /** 松手时把不足 100ms 的尾巴也发出去。 */
+  /** 松手时把不足 100ms 的尾巴也发出去（同步触发，AudioWorklet 下为异步回传）。 */
   flush() {
     if (this.workletNode) {
       try {
@@ -198,6 +212,32 @@ export class MicCapture {
     }
     const seg = this.pending.splice(0)
     this.emitPcm(seg)
+  }
+
+  /** 松手时触发 flush 并等待 AudioWorklet 将尾帧回传投递完成，避免 audioWs.end() 抢跑截断尾音。 */
+  flushAsync(timeoutMs = 150): Promise<void> {
+    if (!this.workletNode) {
+      this.flush()
+      return Promise.resolve()
+    }
+    const seq = ++this.flushSeq
+    return new Promise((resolve) => {
+      let settled = false
+      const done = () => {
+        if (settled) return
+        settled = true
+        window.clearTimeout(timer)
+        this.flushResolvers.delete(seq)
+        resolve()
+      }
+      const timer = window.setTimeout(done, timeoutMs)
+      this.flushResolvers.set(seq, done)
+      try {
+        this.workletNode!.port.postMessage({ type: 'flush', seq })
+      } catch {
+        done()
+      }
+    })
   }
 
   private emitPcm(seg: number[]) {
@@ -226,6 +266,8 @@ export class MicCapture {
 
   stop() {
     this.flush()
+    for (const done of this.flushResolvers.values()) done()
+    this.flushResolvers.clear()
     if (this.node) {
       this.node.disconnect()
       this.node = null

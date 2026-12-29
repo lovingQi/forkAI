@@ -152,11 +152,20 @@ let micBroken = false
 let ignoreChange = false
 let loadSeq = 0
 let loadAbort: AbortController | null = null
+const PTT_TAIL_MS = 250
 let pttGen = 0
 let pttStreaming = false
 let pttReady = false
 let pttFinishing = false
+let pttTailTimer: number | null = null
 const pttPrebuf: ArrayBuffer[] = []
+
+function clearPttTailTimer() {
+  if (pttTailTimer !== null) {
+    window.clearTimeout(pttTailTimer)
+    pttTailTimer = null
+  }
+}
 
 function notifyProviders() {
   window.dispatchEvent(new Event('forkai-providers-changed'))
@@ -337,8 +346,7 @@ function onMicPcm(pcm: ArrayBuffer) {
   if (pttDown.value || pttFinishing) pttPrebuf.push(pcm)
 }
 
-function flushPttToWs() {
-  capture?.flush()
+function flushPttPrebufToWs() {
   if (audioWs) {
     for (const chunk of pttPrebuf) audioWs.sendPcm(chunk)
   }
@@ -439,21 +447,42 @@ async function connectAudioWs(): Promise<boolean> {
 function finishPttUtterance() {
   if (pttFinishing) return
   pttFinishing = true
-  pttStreaming = false
   pttReady = false
   session.listening = false
-  flushPttToWs()
+  const ws = audioWs
+  if (!ws) {
+    pttStreaming = false
+    return
+  }
+  const gen = pttGen
+  recognizing.value = true
+  // 松手后继续保留 250ms 尾音收音，再异步 flush AudioWorklet 最后一帧，避免末尾数字/汉字被截断
+  pttStreaming = true
+  clearPttTailTimer()
+  pttTailTimer = window.setTimeout(() => {
+    pttTailTimer = null
+    void (async () => {
+      if (gen !== pttGen || audioWs !== ws) return
+      if (capture) await capture.flushAsync()
+      if (gen !== pttGen || audioWs !== ws) return
+      flushPttPrebufToWs()
+      pttStreaming = false
+      ws.end()
+      setTimeout(() => {
+        if (audioWs === ws && recognizing.value) {
+          recognizing.value = false
+          ws.close()
+          if (audioWs === ws) audioWs = null
+        }
+      }, 20000)
+    })()
+  }, PTT_TAIL_MS)
+}
+
+function closeAudioWs() {
   if (audioWs) {
-    recognizing.value = true
-    audioWs.end()
-    const ws = audioWs
-    setTimeout(() => {
-      if (audioWs === ws && recognizing.value) {
-        recognizing.value = false
-        ws.close()
-        if (audioWs === ws) audioWs = null
-      }
-    }, 20000)
+    audioWs.close()
+    audioWs = null
   }
 }
 
@@ -472,6 +501,9 @@ async function startPtt() {
     return
   }
   const gen = ++pttGen
+  clearPttTailTimer()
+  closeAudioWs()
+  recognizing.value = false
   pttFinishing = false
   pttReady = false
   pttStreaming = false
@@ -487,11 +519,10 @@ async function startPtt() {
     pttDown.value = false
     session.listening = false
     pttPrebuf.length = 0
-    audioWs?.close()
-    audioWs = null
+    closeAudioWs()
     return
   }
-  flushPttToWs()
+  flushPttPrebufToWs()
   pttReady = true
   if (!pttDown.value) {
     finishPttUtterance()
@@ -664,6 +695,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  pttGen += 1
+  clearPttTailTimer()
   loadAbort?.abort()
   stopCachePoll()
   window.removeEventListener('forkai-providers-changed', onProvidersChanged)

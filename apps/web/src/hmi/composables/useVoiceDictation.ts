@@ -13,6 +13,7 @@ export type DictationStatus = 'idle' | 'listening' | 'recognizing'
 
 const MAX_LISTEN_MS = 12_000
 const RECOGNIZE_TIMEOUT_MS = 20_000
+const DICTATE_TAIL_MS = 250
 
 export function useVoiceDictation(onResult: (text: string) => void) {
   const hmi = useHmiStore()
@@ -27,6 +28,7 @@ export function useVoiceDictation(onResult: (text: string) => void) {
   let finishing = false
   let maxTimer = 0
   let timeoutTimer = 0
+  let tailTimer = 0
   const prebuf: ArrayBuffer[] = []
 
   function clearTimers() {
@@ -37,6 +39,10 @@ export function useVoiceDictation(onResult: (text: string) => void) {
     if (timeoutTimer) {
       window.clearTimeout(timeoutTimer)
       timeoutTimer = 0
+    }
+    if (tailTimer) {
+      window.clearTimeout(tailTimer)
+      tailTimer = 0
     }
   }
 
@@ -58,8 +64,7 @@ export function useVoiceDictation(onResult: (text: string) => void) {
     }
   }
 
-  function flush() {
-    capture?.flush()
+  function flushPrebuf() {
     if (audioWs) {
       for (const chunk of prebuf) audioWs.sendPcm(chunk)
     }
@@ -162,7 +167,7 @@ export function useVoiceDictation(onResult: (text: string) => void) {
       return
     }
 
-    flush()
+    flushPrebuf()
     ready = true
     if (status.value !== 'listening') {
       finish()
@@ -177,32 +182,43 @@ export function useVoiceDictation(onResult: (text: string) => void) {
   function finish() {
     if (finishing) return
     finishing = true
-    streaming = false
     ready = false
     clearTimers()
-    flush()
-    if (capture) {
-      capture.stop()
-      capture = null
-    }
-    if (!audioWs) {
+    const ws = audioWs
+    if (!ws) {
+      streaming = false
       status.value = 'idle'
-      hmi.resumeWakeAfterPtt()
+      releaseMicAndWake()
       return
     }
+    const gen = generation
     status.value = 'recognizing'
     hint.value = '正在识别语音…'
-    const ws = audioWs
-    ws.end()
-    timeoutTimer = window.setTimeout(() => {
-      if (audioWs === ws && status.value === 'recognizing') {
-        status.value = 'idle'
-        hint.value = '语音识别超时，请改用离线拼音输入'
-        ws.close()
-        audioWs = null
-        hmi.resumeWakeAfterPtt()
-      }
-    }, RECOGNIZE_TIMEOUT_MS)
+    streaming = true
+    tailTimer = window.setTimeout(() => {
+      tailTimer = 0
+      void (async () => {
+        if (gen !== generation || audioWs !== ws) return
+        if (capture) await capture.flushAsync()
+        if (gen !== generation || audioWs !== ws) return
+        flushPrebuf()
+        streaming = false
+        if (capture) {
+          capture.stop()
+          capture = null
+        }
+        ws.end()
+        timeoutTimer = window.setTimeout(() => {
+          if (audioWs === ws && status.value === 'recognizing') {
+            status.value = 'idle'
+            hint.value = '语音识别超时，请改用离线拼音输入'
+            ws.close()
+            audioWs = null
+            hmi.resumeWakeAfterPtt()
+          }
+        }, RECOGNIZE_TIMEOUT_MS)
+      })()
+    }, DICTATE_TAIL_MS)
   }
 
   function stop() {
