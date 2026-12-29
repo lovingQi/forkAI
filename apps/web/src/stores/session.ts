@@ -271,7 +271,8 @@ export const useSessionStore = defineStore('session', {
       if (!msg || !msg.type) return
       if (msg.type === 'tts') {
         const text = msg.payload?.text || ''
-        this.lastUtterance = text
+        const displayText = msg.payload?.displayText || text
+        this.lastUtterance = displayText
         const audioBase64 = msg.payload?.audioBase64
         const engineLabel = ttsEngineLabel(String(msg.payload?.ttsEngine || ''), !!audioBase64)
         this.lastTtsEngine = engineLabel
@@ -300,6 +301,9 @@ export const useSessionStore = defineStore('session', {
       }
       if (msg.type === 'intent') {
         this.lastIntent = msg.payload?.intent?.name || ''
+        if (msg.payload?.utterance) {
+          this.lastUtterance = String(msg.payload.utterance)
+        }
         this.pushLog(`意图: ${this.lastIntent} ${msg.payload?.ok ? 'OK' : 'FAIL'}`)
       }
       if (msg.type === 'site_changed') {

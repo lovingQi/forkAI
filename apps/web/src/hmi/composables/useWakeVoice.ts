@@ -247,7 +247,7 @@ export function useWakeVoice() {
         if (msg.utterance) {
           session.lastUtterance = String(msg.utterance)
           hmi.wakeState = 'replying'
-          hmi.wakeHint = String(msg.utterance)
+          hmi.wakeHint = msg.awaiting ? '请核对以下任务明细' : String(msg.utterance)
           echoBlocked = true
           sendJson({ event: 'tts_state', speaking: true })
           armTtsWait(2500)

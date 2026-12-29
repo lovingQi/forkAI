@@ -13,6 +13,26 @@ export const useTraceStore = defineStore('trace', {
   }),
   getters: {
     caption(state): TraceEntry | null {
+      // 任务处于 waiting（等待确认/追问）期间，持续锁定当前任务的 ASK 明细，
+      // 防止被同毫秒的「唤醒窗口已武装」或其它状态通知一闪顶掉
+      if (state.mission?.status === 'waiting') {
+        const tid = state.mission.traceId
+        for (let i = state.entries.length - 1; i >= 0; i--) {
+          const e = state.entries[i]
+          if (e.cat === 'ASK' && (!tid || e.traceId === tid)) return e
+        }
+        const waitingStep = state.mission.steps?.find((s) => s.status === 'waiting' && s.note)
+        if (waitingStep?.note) {
+          return {
+            id: -1,
+            ts: state.mission.startedTs || Date.now(),
+            traceId: tid || null,
+            cat: 'ASK',
+            msg: waitingStep.note,
+            status: 'warn'
+          }
+        }
+      }
       for (let i = state.entries.length - 1; i >= 0; i--) {
         if (state.entries[i].cat !== 'OBS') return state.entries[i]
       }

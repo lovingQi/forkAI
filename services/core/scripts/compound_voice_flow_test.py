@@ -1041,11 +1041,14 @@ async def run_unit_tests() -> None:
         asks21a = [e["msg"] for e in tracer21.history(50) if e["cat"] == "ASK"]
         ok_21a = (
             out21a.get("succeed") is True
+            and out21a.get("awaiting") is True
             and out21a.get("ttsText") == "确认执行以下3步任务吗"
             and "确认执行以下3步任务吗：第1步在p6栈板识别取货（前置点p4，观察85毫米，入叉85毫米，抬升500毫米，缩回）" in (out21a.get("utterance") or "")
             and "第2步前往p1" in (out21a.get("utterance") or "")
             and "第3步运回p6放货（前置点p4，对位500毫米，放货85毫米，缩回）" in (out21a.get("utterance") or "")
-            and bool(tts_events21) and tts_events21[-1].get("text") == "确认执行以下3步任务吗"
+            and bool(tts_events21)
+            and tts_events21[-1].get("text") == "确认执行以下3步任务吗"
+            and tts_events21[-1].get("displayText") == out21a.get("utterance")
             and bool(says21a) and says21a[-1] == "确认执行以下3步任务吗"
             and bool(asks21a) and asks21a[-1] == out21a.get("utterance")
         )

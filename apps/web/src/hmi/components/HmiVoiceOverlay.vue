@@ -31,9 +31,11 @@
       </button>
     </div>
 
-    <div class="transcript">
+    <div class="transcript" :class="{ awaiting: isAwaiting }">
       <p class="partial">{{ statusText }}</p>
-      <p class="said">{{ session.lastUtterance }}</p>
+      <p v-if="displayUtterance" class="said" :class="{ detail: isAwaiting }">
+        {{ displayUtterance }}
+      </p>
     </div>
 
     <div class="ops">
@@ -58,11 +60,21 @@ import { ElMessage } from 'element-plus'
 import { useVoicePtt } from '@/composables/useVoicePtt'
 import { useHmiStore } from '@/hmi/stores/hmi'
 import { useSessionStore } from '@/stores/session'
+import { useTraceStore } from '@/stores/trace'
 import HmiIcon from '@/hmi/components/HmiIcon.vue'
 
 const hmi = useHmiStore()
 const session = useSessionStore()
+const trace = useTraceStore()
 const { holding, recognizing, partial, start, end } = useVoicePtt()
+
+const isAwaiting = computed(() => trace.mission?.status === 'waiting')
+const displayUtterance = computed(() => {
+  if (isAwaiting.value && trace.caption?.cat === 'ASK' && trace.caption.msg) {
+    return trace.caption.msg
+  }
+  return session.lastUtterance
+})
 
 const wakeActive = computed(() =>
   ['replying', 'listening', 'speaking', 'recognizing'].includes(hmi.wakeState)
@@ -84,7 +96,14 @@ const statusText = computed(() => {
   if (recognizing.value) return '识别中…'
   if (partial.value) return partial.value
   if (holding.value) return '正在聆听…'
-  if (wakeActive.value && hmi.wakeHint) return hmi.wakeHint
+  if (wakeActive.value && hmi.wakeHint) {
+    // 避免非追问短回复与下方 .said 显示完全相同的两行重复文本
+    if (!isAwaiting.value && hmi.wakeHint === displayUtterance.value) {
+      return hmi.wakeState === 'replying' ? '正在播报' : hmi.wakeHint
+    }
+    return hmi.wakeHint
+  }
+  if (isAwaiting.value) return '请核对任务，说「确认」或「取消」，也可点击下方按钮'
   return hmi.settings.wakeEnabled
     ? `按住说话，或直接喊「${hmi.settings.wakeWord}」`
     : '按下按钮说出指令'
@@ -250,7 +269,7 @@ async function say(text: string) {
 }
 
 .transcript {
-  width: min(740px, 92%);
+  width: min(860px, 94%);
   min-height: 98px;
   padding: 18px 28px;
   border-radius: 20px;
@@ -260,23 +279,48 @@ async function say(text: string) {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 10px;
   text-align: center;
+}
+
+.transcript.awaiting {
+  border-color: rgba(251, 191, 36, 0.65);
+  background: rgba(23, 34, 53, 0.92);
+  box-shadow: 0 0 24px rgba(251, 191, 36, 0.16);
 }
 
 .partial {
   margin: 0;
-  min-height: 30px;
-  font-size: 24px;
+  min-height: 28px;
+  font-size: 22px;
   font-weight: 700;
   color: #f8fafc;
+}
+
+.transcript.awaiting .partial {
+  font-size: 18px;
+  color: #fde68a;
 }
 
 .said {
   margin: 0;
   min-height: 24px;
   font-size: 18px;
+  line-height: 1.45;
   color: #93c5fd;
+  word-break: break-word;
+}
+
+.said.detail {
+  width: 100%;
+  max-height: 28vh;
+  overflow-y: auto;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.5;
+  color: #f8fafc;
+  text-align: left;
+  padding: 4px 2px;
 }
 
 .ops {

@@ -1,5 +1,5 @@
 <template>
-  <div v-if="entry" class="caption" :key="entry.id">
+  <div v-if="entry" class="caption" :class="{ asking: entry.cat === 'ASK' }" :key="entry.id">
     <div class="msg">{{ entry.msg }}</div>
     <div class="en">{{ meta.id }} · {{ meta.en }}</div>
   </div>
@@ -17,13 +17,19 @@ const meta = computed(() => catMeta(entry.value?.cat || ''))
 
 <style scoped>
 .caption {
-  background: rgba(5, 8, 6, 0.72);
+  background: rgba(5, 8, 6, 0.78);
   border: 1px solid var(--hud-line);
   padding: 8px 14px;
   backdrop-filter: blur(6px);
   animation: fade 0.35s ease;
+  max-height: 36vh;
+  overflow-y: auto;
 }
-.msg { font-size: 26px; font-weight: 700; line-height: 1.25; }
+.caption.asking {
+  border-color: rgba(255, 197, 61, 0.75);
+  box-shadow: 0 0 18px rgba(255, 197, 61, 0.18);
+}
+.msg { font-size: 24px; font-weight: 700; line-height: 1.3; word-break: break-word; }
 .en {
   margin-top: 2px;
   font-family: var(--hud-mono);

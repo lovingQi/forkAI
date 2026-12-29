@@ -700,6 +700,7 @@ async def run_utterance(
             "tts",
             {
                 "text": spoken["text"],
+                "displayText": utterance,
                 "style": result["speak_style"],
                 "target": target,
                 "audioBase64": spoken["audio_base64"],
@@ -716,6 +717,7 @@ async def run_utterance(
             "audioBase64": spoken["audio_base64"],
             "ttsEngine": spoken["engine"],
             "target": target,
+            "awaiting": bool(result.get("awaiting")),
         }
         if out["errorCode"] is None:
             del out["errorCode"]
@@ -813,6 +815,7 @@ async def run_utterance(
             "tts",
             {
                 "text": spoken["text"],
+                "displayText": utterance,
                 "style": result["speak_style"],
                 "target": target,
                 "audioBase64": spoken["audio_base64"],
@@ -829,6 +832,7 @@ async def run_utterance(
             "audioBase64": spoken["audio_base64"],
             "ttsEngine": spoken["engine"],
             "target": target,
+            "awaiting": bool(result.get("awaiting")),
         }
         if out["errorCode"] is None:
             del out["errorCode"]
@@ -1612,6 +1616,8 @@ async def ws_wake(ws: WebSocket):
     cmd_ver, cmd_spotter, cmd_stream = kws.create_command_stream()
     state = "standby"  # standby | wait_tts | listening | recognizing
     next_after_tts = "listening"
+    next_listening_hint = ""
+    next_listening_min_s = 0
     wait_tts_deadline = 0.0
     paused = False
     tts_speaking = False
@@ -1705,10 +1711,10 @@ async def ws_wake(ws: WebSocket):
         if getattr(sessions, "_wake_armed_until", 0) < min_until:
             sessions._wake_armed_until = min_until
 
-    async def _enter_listening(hint: str = "") -> None:
+    async def _enter_listening(hint: str = "", min_timeout_s: int = 0) -> None:
         nonlocal state
         _, cont_s = _wake_settings()
-        timeout_s = cont_s if cont_s > 0 else 10
+        timeout_s = max(cont_s if cont_s > 0 else 10, int(min_timeout_s or 0))
         vad.reset(timeout_s=float(timeout_s))
         _reset_kws_streams()
         _arm_for_dialog(timeout_s)
@@ -1720,7 +1726,7 @@ async def ws_wake(ws: WebSocket):
 
     async def _trigger_offline_stop(hit: str) -> None:
         """离线 KWS 命中免唤醒急停词：跳过句尾静音与云端 ASR，打断识别/播报并立即触发 STOP。"""
-        nonlocal state, next_after_tts, wait_tts_deadline, empty_streak, active_until_mono, was_motion_active
+        nonlocal state, next_after_tts, next_listening_hint, next_listening_min_s, wait_tts_deadline, empty_streak, active_until_mono, was_motion_active
         _cancel_recog_task()
         empty_streak = 0
         active_until_mono = 0.0
@@ -1744,11 +1750,13 @@ async def ws_wake(ws: WebSocket):
         )
         state = "wait_tts"
         next_after_tts = "standby"
+        next_listening_hint = ""
+        next_listening_min_s = 0
         wait_tts_deadline = time.monotonic() + 8.0
 
     async def _trigger_offline_quick_command(hit: str, cont_s: int) -> None:
         """聆听态离线 KWS 命中快捷短指令（只读查询/交互/流程控）：跳过静音与云端 ASR 本地直达。"""
-        nonlocal state, next_after_tts, wait_tts_deadline, empty_streak
+        nonlocal state, next_after_tts, next_listening_hint, next_listening_min_s, wait_tts_deadline, empty_streak
         # 无待确认报错时静默忽略「清除报错/确认报错/知道了」离线快捷指令，避免闲聊/噪声误触打断
         parsed_quick = parse_intent_rule(hit)
         if parsed_quick.get("name") == "ACK_FAILURE" and not _has_unacked_flow_failure(ws.app):
@@ -1773,6 +1781,8 @@ async def ws_wake(ws: WebSocket):
             }
         )
         next_after_tts = "listening" if cont_s > 0 else "standby"
+        next_listening_hint = ""
+        next_listening_min_s = 0
         if out.get("utterance"):
             state = "wait_tts"
             wait_tts_deadline = time.monotonic() + 12.0
@@ -1796,7 +1806,7 @@ async def ws_wake(ws: WebSocket):
 
     async def _run_cloud_asr_and_utterance(pcm: bytes, gen: int, cont_s: int) -> None:
         """后台协程执行云端 ASR + NLU/执行，主接收循环保持畅通以支持毫秒级离线急停抢占。"""
-        nonlocal state, next_after_tts, wait_tts_deadline, empty_streak
+        nonlocal state, next_after_tts, next_listening_hint, next_listening_min_s, wait_tts_deadline, empty_streak
         try:
             stats = pcm16_stats(pcm, sr)
             model = current_asr_model(cfg)
@@ -1865,6 +1875,8 @@ async def ws_wake(ws: WebSocket):
                 _emit_tts(tr, bye_spoken, trace_id=tid)
                 state = "wait_tts"
                 next_after_tts = "standby"
+                next_listening_hint = ""
+                next_listening_min_s = 0
                 wait_tts_deadline = time.monotonic() + 8.0
                 await _safe_send(
                     {
@@ -1902,17 +1914,23 @@ async def ws_wake(ws: WebSocket):
                     "type": "wake_result",
                     "text": heard,
                     "utterance": str(out.get("utterance") or ""),
+                    "awaiting": bool(out.get("awaiting")),
                     "succeed": bool(out.get("succeed", True)),
                 }
             )
-            next_after_tts = "listening" if cont_s > 0 else "standby"
+            is_awaiting = bool(out.get("awaiting"))
+            next_after_tts = "listening" if (cont_s > 0 or is_awaiting) else "standby"
+            next_listening_hint = (
+                "请核对任务，说「确认」或「取消」，也可点击下方按钮" if is_awaiting else ""
+            )
+            next_listening_min_s = 30 if is_awaiting else 0
             tts_str = str(out.get("ttsText") or out.get("utterance") or "")
             if tts_str:
                 state = "wait_tts"
                 # 长确认话术按实际播报字数动态放宽 TTS 兜底等待上限，防止播报未结束提前切回聆听引起自收音
                 wait_tts_deadline = time.monotonic() + min(45.0, max(12.0, len(tts_str) * 0.35 + 4.0))
             elif next_after_tts == "listening":
-                await _enter_listening()
+                await _enter_listening(hint=next_listening_hint, min_timeout_s=next_listening_min_s)
             else:
                 await _enter_standby("done")
         except asyncio.CancelledError:
@@ -1964,7 +1982,7 @@ async def ws_wake(ws: WebSocket):
                         executor._dialogue.touch(client_id)
                     if state == "wait_tts":
                         if next_after_tts == "listening":
-                            await _enter_listening()
+                            await _enter_listening(hint=next_listening_hint, min_timeout_s=next_listening_min_s)
                         else:
                             await _enter_standby("done")
                 elif kind == "sleep":
@@ -1987,7 +2005,7 @@ async def ws_wake(ws: WebSocket):
                 if time.monotonic() >= wait_tts_deadline:
                     tts_speaking = False
                     if next_after_tts == "listening":
-                        await _enter_listening()
+                        await _enter_listening(hint=next_listening_hint, min_timeout_s=next_listening_min_s)
                     else:
                         await _enter_standby("done")
                 else:
@@ -2051,6 +2069,8 @@ async def ws_wake(ws: WebSocket):
                     )
                     state = "wait_tts"
                     next_after_tts = "listening"
+                    next_listening_hint = ""
+                    next_listening_min_s = 0
                     wait_tts_deadline = time.monotonic() + 8.0
                     await _safe_send(
                         {
