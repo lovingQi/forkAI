@@ -99,7 +99,6 @@ kws:
     - 停车
     - 急停
     - 停住
-    - 别动
     - 快停
   stop_score: 1.6
   stop_threshold: 0.22
