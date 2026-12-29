@@ -27,7 +27,7 @@ from ..asr.kws import AdaptiveSpeechVad, StandbySilenceGate, sanitize_wake_word
 from ..asr.pcm_wav import pcm16_stats, pcm16_to_wav
 from ..config import now_ms, save_runtime_models
 from ..hmi.point_profiles import resolve_active_map_entry
-from ..nlu.llm import LLM_CATALOG, LLM_CATALOG_IDS, current_llm_model
+from ..nlu.llm import LLM_CATALOG, current_llm_model, is_valid_llm_model_id
 from ..nlu.router import LLM_FAIL, clamp_max_intents, has_negation, parse_intent
 from ..trace_labels import SENT_INTENTS, fmt_intents, intent_step
 from ..nlu.rules import correct_asr, match_wake_word, parse_intent_rule, wake_word_pattern
@@ -117,10 +117,12 @@ def _emit_nlu(tracer, trace_id, meta, intent_list, cfg) -> None:
             data={"metric": {"kind": "rules", "where": "local", "ok": True, "ms": ms}},
         )
     elif via == "llm":
+        fb_from = (meta or {}).get("fallbackFrom")
+        fb_tag = f"（由 {fb_from} 自动互备）" if fb_from else ""
         _emit(
             tracer,
             "NLU",
-            f"LLM {model} 理解为：{fmt_intents(shown)}",
+            f"LLM {model}{fb_tag} 理解为：{fmt_intents(shown)}",
             status="ok",
             dur_ms=ms,
             trace_id=trace_id,
@@ -983,6 +985,12 @@ async def voice_providers(request: Request, client_id: str = Depends(auth)):
         wav = load_probe_wav()
         tasks = [probe_asr_model(cfg, mid, wav) for mid in asr_ids]
         asr_items = list(await asyncio.gather(*tasks)) if tasks else []
+        asr_items.sort(
+            key=lambda it: (
+                0 if isinstance(it.get("latencyMs"), (int, float)) and not it.get("error") else 1,
+                float(it.get("latencyMs") or 0) if isinstance(it.get("latencyMs"), (int, float)) else 0.0,
+            )
+        )
     else:
         asr_items = [
             {"id": mid, "name": asr_display_name(mid), "latencyMs": None, "error": None}
@@ -997,10 +1005,12 @@ async def voice_providers(request: Request, client_id: str = Depends(auth)):
         for it in list_tts_voices(cfg)
     ]
     llm = getattr(request.app.state, "llm", None)
-    if probe and llm is not None:
-        llm_items = list(
-            await asyncio.gather(*(llm.probe_model(item["id"]) for item in LLM_CATALOG))
-        )
+    if llm is not None:
+        base_llm_items = await llm.list_models(force_refresh=probe)
+        if probe:
+            llm_items = await llm.probe_all_models(base_llm_items, selected=llm_selected)
+        else:
+            llm_items = base_llm_items
     else:
         llm_items = [
             {"id": item["id"], "name": item["name"], "latencyMs": None, "error": None}
@@ -1031,7 +1041,7 @@ async def voice_providers_put(request: Request, client_id: str = Depends(auth)):
     allowed_tts = set(list_tts_models(cfg))
     if tts_model not in allowed_tts:
         return JSONResponse(status_code=400, content={"succeed": False, "error": "bad_tts"})
-    if llm_model not in LLM_CATALOG_IDS:
+    if not is_valid_llm_model_id(llm_model):
         return JSONResponse(status_code=400, content={"succeed": False, "error": "bad_llm"})
     cfg.setdefault("asr", {}).setdefault("cloud", {})["model"] = asr_model
     tts_cfg = cfg.setdefault("tts", {})

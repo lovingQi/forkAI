@@ -400,6 +400,7 @@ async def parse_intent(
         "ruleCandidate": rule_candidate,
         "ruleFallbackReason": rule_fallback_reason,
         "model": info.get("model"),
+        "fallbackFrom": info.get("fallbackFrom"),
         "ms": info.get("ms", elapsed),
         "finish": info.get("finish"),
         "thinking": info.get("thinking"),

@@ -44,6 +44,7 @@ const thinking = ref(false)
 let timer = 0
 
 function short(id: string) {
+  if (id.startsWith('company:')) return `${id.slice('company:'.length)}·中转`
   return id.split('/').pop() || id
 }
 

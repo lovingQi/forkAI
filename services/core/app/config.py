@@ -5,8 +5,9 @@
 - JARVIS_BASE_URL     覆盖 jarvis.baseUrl
 - FORKAI_PORT         覆盖 server.port
 - VEHICLE_ID          覆盖 vehicleId
-- FORKAI_TTS_API_KEY  云端 TTS/ASR/SiliconFlow LLM Key（不在此处覆盖 yaml）
+- FORKAI_TTS_API_KEY  云端 TTS/ASR Key（不在此处覆盖 yaml）
 - FORKAI_DEEPSEEK_API_KEY  官方 DeepSeek Key（不在此处覆盖 yaml）
+- FORKAI_COMPANY_LLM_API_KEY  公司内部 LLM 中转站 Key（不在此处覆盖 yaml）
 - FORKAI_G2A_API_KEY  自建 Grok2API Key（不在此处覆盖 yaml）
 
 界面所选 ASR/TTS/LLM 模型与 NLU 快路径开关写在 config/runtime_models.yaml，启动时合并进 cfg。

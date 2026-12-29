@@ -50,7 +50,7 @@
           <el-select v-model="ttsVoice" class="voice-select" placeholder="音色" filterable @change="onTtsVoiceChange">
             <el-option v-for="it in ttsVoiceItems" :key="it.id" :label="it.name" :value="it.id" />
           </el-select>
-          <el-select v-model="llmModel" class="model-select" placeholder="LLM" @visible-change="onLlmVisible" @change="onLlmChange">
+          <el-select v-model="llmModel" class="model-select" placeholder="LLM" filterable @visible-change="onLlmVisible" @change="onLlmChange">
             <el-option v-for="it in llmItems" :key="it.id" :label="optionLabel(it)" :value="it.id" />
           </el-select>
           <el-switch v-model="nluRulesEnabled" size="small" inline-prompt active-text="规则" inactive-text="全LLM" @change="onNluRulesChange" />
@@ -178,6 +178,7 @@ function optionLabel(it: VoiceProviderItem) {
 }
 
 function shortName(id: string) {
+  if (id.startsWith('company:')) return `${id.slice('company:'.length)}（公司中转）`
   return id.split('/').pop() || id
 }
 
@@ -237,7 +238,8 @@ async function loadProviders(probe: boolean) {
         asrItems.value = ensureSelected(mergeLatencies(asrItems.value, data.asr.items || []), asrModel.value)
         ttsItems.value = ensureSelected(data.tts?.items || ttsItems.value, ttsModel.value)
         ttsVoiceItems.value = ensureSelected(data.ttsVoice?.items || ttsVoiceItems.value, ttsVoice.value)
-        llmItems.value = ensureSelected(mergeLatencies(llmItems.value, data.llm.items || []), llmModel.value)
+        // LLM 测速后直接采用后端按实测延迟升序排好的列表（延迟低的自动排最前）
+        llmItems.value = ensureSelected(data.llm.items || llmItems.value, llmModel.value)
       } else {
         asrItems.value = ensureSelected(data.asr.items || [], data.asr.selected || asrModel.value)
         ttsItems.value = ensureSelected(data.tts?.items || [], data.tts?.selected || ttsModel.value)

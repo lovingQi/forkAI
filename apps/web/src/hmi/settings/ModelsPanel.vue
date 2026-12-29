@@ -350,8 +350,9 @@ async function loadProviders(probe: boolean) {
       asrItems.value = ensureSelected(mergeLatencies(asrItems.value, data.asr.items || []), asrModel.value)
       ttsItems.value = ensureSelected(data.tts?.items || ttsItems.value, ttsModel.value)
       ttsVoiceItems.value = ensureSelected(data.ttsVoice?.items || ttsVoiceItems.value, ttsVoice.value)
-      llmItems.value = ensureSelected(mergeLatencies(llmItems.value, data.llm.items || []), llmModel.value)
-      ElMessage.success('模型延迟探测完成')
+      // LLM 测速后直接采用后端按实测延迟升序排好的列表（延迟低的自动排最前）
+      llmItems.value = ensureSelected(data.llm.items || llmItems.value, llmModel.value)
+      ElMessage.success('模型延迟探测完成，已按延迟从低到高排序')
     } else {
       asrItems.value = ensureSelected(data.asr.items || [], data.asr.selected || asrModel.value)
       ttsItems.value = ensureSelected(data.tts?.items || [], data.tts?.selected || ttsModel.value)
