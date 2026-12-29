@@ -291,22 +291,52 @@ def normalize_record(raw: dict, *, include_trace: bool = True) -> dict:
 _PALLET_NAME_KEYWORDS = ("get_pallet", "follow_back", "pallet", "栈板", "取货", "取板")
 
 
+_PALLET_STEP_TYPES = frozenset({"get_pallet", "follow_back"})
+_PALLET_POST_VISION_STAGES = frozenset(
+    {"ForkLift", "ForkExtend", "PalletReach", "FinalApproach", "ScanBarcode", "PalletActive", "Succeed"}
+)
+
+
+def _is_pallet_step(step: dict) -> bool:
+    st = str(step.get("type") or "").strip().lower()
+    sc = str(step.get("call") or "").strip().lower()
+    return st in _PALLET_STEP_TYPES or "get_pallet" in sc or "follow_back" in sc
+
+
 def _is_pallet_record(rec: dict) -> bool:
     if str(rec.get("category") or "").strip().lower() == "pallet":
         return True
     steps = rec.get("steps")
     if isinstance(steps, list):
         for s in steps:
-            if not isinstance(s, dict):
-                continue
-            st = str(s.get("type") or "").strip().lower()
-            sc = str(s.get("call") or "").strip().lower()
-            if st in ("get_pallet", "follow_back") or "get_pallet" in sc or "follow_back" in sc:
+            if isinstance(s, dict) and _is_pallet_step(s):
                 return True
     text = " ".join(
         str(rec.get(k) or "") for k in ("flowName", "flowId", "routeName")
     ).lower()
     return any(kw in text for kw in _PALLET_NAME_KEYWORDS)
+
+
+def _should_prefer_live_rgb_on_failure(rec: dict) -> bool:
+    """判断失败任务是否应以失败瞬间的 live_rgb 覆盖已有 YOLO 检测图。
+
+    仅当栈板识别步骤本身失败且终止在视觉识别/对准阶段（如 PalletObserve/PalletFocus/GotoForward）
+    时才优先使用 live_rgb 排查漏检/跟丢；若 get_pallet 步骤已成功（后续升降/回退步骤失败）或已进入
+    货叉伸出/入叉逼近/挡板压实等近距贴脸阶段，则保留标准 YOLO 检测图，避免拍到贴着托盘的过近画面。
+    """
+    if str(rec.get("status") or "").strip().lower() != "failed":
+        return False
+    steps = rec.get("steps")
+    if isinstance(steps, list):
+        pallet_steps = [s for s in steps if isinstance(s, dict) and _is_pallet_step(s)]
+        if pallet_steps and not any(str(s.get("status") or "").strip().lower() == "failed" for s in pallet_steps):
+            return False
+    diag = rec.get("palletDiag")
+    if isinstance(diag, dict):
+        stage = str(diag.get("lastActiveStage") or diag.get("finalStage") or "").strip()
+        if stage in _PALLET_POST_VISION_STAGES:
+            return False
+    return True
 
 
 class FlowHistory:
@@ -414,7 +444,6 @@ class FlowHistory:
         ended_ts = _to_int(rec.get("endedTs")) or started_ts
         win_start = max(0, started_ts - 3000)
         win_end = ended_ts + 5000
-        status = str(rec.get("status") or "").strip().lower()
 
         yolo_bytes: bytes | None = None
         yolo_ts = 0
@@ -446,7 +475,7 @@ class FlowHistory:
         use_live_rgb = False
         if yolo_bytes is None and rgb_frame is not None:
             use_live_rgb = True
-        elif status == "failed" and yolo_bytes is not None and rgb_frame is not None:
+        elif _should_prefer_live_rgb_on_failure(rec) and yolo_bytes is not None and rgb_frame is not None:
             if int(rgb_frame[1]) > yolo_ts + 1500:
                 use_live_rgb = True
 
@@ -691,14 +720,14 @@ class FlowHistory:
                 rec["traceSnapshot"] = snap[-self._trace_snapshot_cap :]
 
         day = _ts_to_date_str(started_ts)
-        if not isinstance(rec.get("palletSnapshot"), dict):
-            snap_meta = self._capture_pallet_snapshot(rec, day)
-            if snap_meta is not None:
-                rec["palletSnapshot"] = snap_meta
         if not isinstance(rec.get("palletDiag"), dict):
             diag_meta = self._capture_pallet_diag(rec)
             if diag_meta is not None:
                 rec["palletDiag"] = diag_meta
+        if not isinstance(rec.get("palletSnapshot"), dict):
+            snap_meta = self._capture_pallet_snapshot(rec, day)
+            if snap_meta is not None:
+                rec["palletSnapshot"] = snap_meta
         with self._lock:
             self._dir.mkdir(parents=True, exist_ok=True)
             fp = self._day_file(day)

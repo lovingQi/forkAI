@@ -458,7 +458,54 @@ def test_failure_live_rgb_fallback_and_stage_trail() -> None:
         assert rec_ok["palletSnapshot"]["imageKind"] == "yolo_detect"
         assert fh.get_pallet_snapshot_bytes(rec_ok["runId"])[0] == yolo_jpg
 
-    print("[PALLET-CAM-UNIT] PASS  7. 失败漏检/跟丢回退原图快照、标定外参与小阶段轨迹归档", flush=True)
+        # 场景 D：get_pallet 步骤本身已成功，但后续步骤（如升降/回退）失败 -> 必须保留标准 YOLO 检测图，不被贴脸 live_rgb 顶掉
+        rec_later_fail = fh.append(
+            {
+                "flowId": "flow_later_fail",
+                "flowName": "栈板识别取货",
+                "source": "backend",
+                "startedTs": now_ms - 8_000,
+                "endedTs": now_ms,
+                "status": "failed",
+                "steps": [
+                    {"id": "n1", "type": "get_pallet", "label": "栈板识别取货", "status": "succeeded"},
+                    {"id": "n2", "type": "focklift", "label": "货叉升降 500mm", "status": "failed"},
+                ],
+            }
+        )
+        assert rec_later_fail["palletSnapshot"]["imageKind"] == "yolo_detect"
+        assert fh.get_pallet_snapshot_bytes(rec_later_fail["runId"])[0] == yolo_jpg
+
+        # 场景 E：get_pallet 在入叉后的挡板压实阶段（PalletActive）失败 -> 同样保留标准 YOLO 检测图
+        obs.observe_pallet_state(
+            {
+                "mode": "ModeAutoGetPallet",
+                "pose": [-11696, -624, 90],
+                "pallet_detect": {"version": 2, "active": True, "stage": "PalletActive", "sample_count": 20, "need_frames": 10},
+            }
+        )
+        obs.observe_pallet_state(
+            {
+                "mode": "ModeIdle",
+                "pose": [-11696, -624, 90],
+                "pallet_detect": {"version": 2, "active": False, "stage": "Failed", "sample_count": 20, "need_frames": 10},
+            }
+        )
+        rec_active_fail = fh.append(
+            {
+                "flowId": "flow_active_fail",
+                "flowName": "挡板未触发失败",
+                "source": "backend",
+                "startedTs": now_ms - 8_000,
+                "endedTs": now_ms,
+                "status": "failed",
+                "steps": [{"id": "n1", "type": "get_pallet", "label": "栈板识别取货", "status": "failed"}],
+            }
+        )
+        assert rec_active_fail["palletSnapshot"]["imageKind"] == "yolo_detect"
+        assert fh.get_pallet_snapshot_bytes(rec_active_fail["runId"])[0] == yolo_jpg
+
+    print("[PALLET-CAM-UNIT] PASS  7. 失败漏检/跟丢回退原图快照、后段失败保留YOLO图、标定外参与小阶段轨迹归档", flush=True)
 
 
 def main() -> int:
