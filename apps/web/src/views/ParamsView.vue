@@ -228,14 +228,15 @@
         </div>
       </div>
 
-      <VehicleParamView
-        class="preview"
-        :sections="sections"
-        :drafts="drafts"
-        :file-drafts="fileDrafts"
-        :ros-lasers="rosLasers"
-        :focus="focus"
-      />
+      <div class="preview">
+        <VehicleParamView
+          :sections="sections"
+          :drafts="drafts"
+          :file-drafts="fileDrafts"
+          :ros-lasers="rosLasers"
+          :focus="focus"
+        />
+      </div>
     </div>
 
     <!-- 视图 2：现场实施/运维常用参数分组 + 右侧 3D 预览 -->
@@ -292,14 +293,15 @@
         </div>
       </div>
 
-      <VehicleParamView
-        class="preview"
-        :sections="sections"
-        :drafts="drafts"
-        :file-drafts="fileDrafts"
-        :ros-lasers="rosLasers"
-        :focus="focus"
-      />
+      <div class="preview">
+        <VehicleParamView
+          :sections="sections"
+          :drafts="drafts"
+          :file-drafts="fileDrafts"
+          :ros-lasers="rosLasers"
+          :focus="focus"
+        />
+      </div>
     </div>
 
     <!-- 视图 3：高级目录树 / JSON 视图（全宽） -->
@@ -939,6 +941,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .params {
   height: 100%;
+  box-sizing: border-box;
   overflow: auto;
   padding: 16px;
   display: flex;
@@ -1218,7 +1221,7 @@ onBeforeUnmount(() => {
 }
 .layout {
   display: grid;
-  grid-template-columns: minmax(420px, 1.25fr) minmax(340px, 0.95fr);
+  grid-template-columns: minmax(380px, 1.25fr) minmax(320px, 0.95fr);
   gap: 16px;
   align-items: start;
 }
@@ -1231,15 +1234,16 @@ onBeforeUnmount(() => {
 .preview {
   position: sticky;
   top: 0;
-  height: 580px;
+  height: clamp(380px, calc(100vh - 180px), 620px);
+  min-width: 0;
 }
-@media (max-width: 1020px) {
+@media (max-width: 1080px) {
   .layout {
     grid-template-columns: 1fr;
   }
   .preview {
     position: static;
-    height: 360px;
+    height: 380px;
   }
 }
 @media (max-width: 767px) {
@@ -1268,6 +1272,7 @@ onBeforeUnmount(() => {
   }
 }
 .quick-card {
+  min-width: 0;
   text-align: left;
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid rgba(255, 255, 255, 0.1);

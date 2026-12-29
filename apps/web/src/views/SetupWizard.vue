@@ -34,7 +34,9 @@
         @draft="(c) => onDraft('avoid', c)"
         @focus="(key) => (focus = { section: 'avoid', key })"
       />
-      <VehicleParamView :sections="sections" :drafts="drafts" :focus="focus" />
+      <div class="preview-box">
+        <VehicleParamView :sections="sections" :drafts="drafts" :ros-lasers="rosLasers" :focus="focus" />
+      </div>
       </div>
     </section>
     <section v-else-if="step === 2" class="panel">
@@ -51,7 +53,9 @@
           />
         </el-collapse-item>
       </el-collapse>
-      <VehicleParamView :sections="sections" :drafts="drafts" :focus="focus" />
+      <div class="preview-box">
+        <VehicleParamView :sections="sections" :drafts="drafts" :ros-lasers="rosLasers" :focus="focus" />
+      </div>
       </div>
     </section>
     <section v-else class="panel">
@@ -77,7 +81,8 @@ import {
   completeSetup,
   consoleErrorMessage,
   getConsoleParams,
-  type ParamSection
+  type ParamSection,
+  type RosLaserPreview
 } from '@/api/console'
 import { useConsoleStore } from '@/stores/console'
 import { useRobotStore } from '@/stores/robot'
@@ -91,6 +96,7 @@ const drafts = ref<Record<string, Record<string, any>>>({})
 const focus = ref<{ section: string; key: string } | null>(null)
 const openSensors = ref<string[]>([])
 const sections = ref<Record<string, ParamSection>>({})
+const rosLasers = ref<Record<string, RosLaserPreview>>({})
 const liveIp = ref('')
 const robot = useRobotStore()
 const session = useSessionStore()
@@ -108,6 +114,7 @@ function onDraft(section: string, changes: Record<string, any>) {
 async function load() {
   const data = await getConsoleParams()
   sections.value = data.sections || {}
+  rosLasers.value = data.rosLasers || {}
   drafts.value = {}
 }
 async function save(section: string, changes: Record<string, any>) {
@@ -148,7 +155,8 @@ onMounted(() => {
 .panel { flex: 1; min-height: 0; overflow: auto; }
 .panel.fit { overflow: hidden; display: flex; flex-direction: column; }
 .split { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(320px, 1fr); gap: 16px; align-items: start; }
-.split > :last-child { height: 420px; }
+.split > :last-child { height: 420px; min-width: 0; }
+.preview-box { height: 420px; min-width: 0; }
 .split.info {
   flex: 1;
   height: 100%;

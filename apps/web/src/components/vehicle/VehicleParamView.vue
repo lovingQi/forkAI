@@ -1,43 +1,46 @@
 <template>
   <div ref="hostEl" class="vehicle-view" data-testid="vehicle-param-view" :data-draft="drafting ? '1' : '0'">
     <div class="hud-top">
-      <div class="legend">
-        <span class="chip outer">
-          <i class="dot" />
-          外圈 &gt; {{ avoidSpeedText.fast }} mm/s
-        </span>
-        <span class="chip inner">
-          <i class="dot" />
-          内圈 &lt; {{ avoidSpeedText.slow }} mm/s
-        </span>
-        <span class="chip body">
-          <i class="dot" />
-          车体包络
-        </span>
-        <span v-if="drafting" class="chip draft">虚线：待保存草稿</span>
+      <div class="hud-row">
+        <div class="legend">
+          <span class="chip outer">
+            <i class="dot" />
+            外圈 &gt; {{ avoidSpeedText.fast }} mm/s
+          </span>
+          <span class="chip inner">
+            <i class="dot" />
+            内圈 &lt; {{ avoidSpeedText.slow }} mm/s
+          </span>
+          <span class="chip body">
+            <i class="dot" />
+            车体包络
+          </span>
+          <span v-if="drafting" class="chip draft">虚线：待保存草稿</span>
+        </div>
+        <div class="tools">
+          <el-button size="small" :type="showLasers ? 'primary' : 'default'" plain @click="toggleLasers">
+            {{ showLasers ? '激光:开' : '激光:关' }}
+          </el-button>
+          <el-button size="small" @click="showTop()">俯视</el-button>
+          <el-button size="small" @click="showPerspective()">三维</el-button>
+        </div>
       </div>
-      <div class="tools">
-        <el-button size="small" :type="showLasers ? 'primary' : 'default'" plain @click="toggleLasers">
-          {{ showLasers ? '激光:开' : '激光:关' }}
-        </el-button>
-        <el-button size="small" @click="showTop">俯视</el-button>
-        <el-button size="small" @click="showPerspective">三维</el-button>
+
+      <div v-if="showLasers && activeLaserBadges.length" class="laser-bar">
+        <span
+          v-for="item in activeLaserBadges"
+          :key="item.name"
+          class="laser-chip"
+          :style="{ borderColor: item.hex, color: item.hex }"
+        >
+          <i class="dot" :style="{ background: item.hex }" />
+          {{ item.label }}
+        </span>
       </div>
+
+      <p v-if="note" class="note">{{ note }}</p>
     </div>
 
-    <div v-if="showLasers && activeLaserBadges.length" class="laser-bar">
-      <span
-        v-for="item in activeLaserBadges"
-        :key="item.name"
-        class="laser-chip"
-        :style="{ borderColor: item.hex, color: item.hex }"
-      >
-        <i class="dot" :style="{ background: item.hex }" />
-        {{ item.label }}
-      </span>
-    </div>
-
-    <p v-if="note" class="note">{{ note }}</p>
     <div class="hints">
       <p>按已保存参数示意（虚线为未保存草稿），实际保护范围以车端为准</p>
       <p v-if="mismatch">参数车体 {{ mismatch.param }} mm，模型 {{ mismatch.model }} mm，避障框按参数绘制</p>
@@ -127,6 +130,10 @@ let vehicle: VehicleModel | null = null
 let content: THREE.Group | null = null
 let stopped = false
 let frame = 0
+let viewMode: 'top' | 'perspective' = 'top'
+let userMovedCamera = false
+let framedWithData = false
+let lastLaserFocus = false
 
 function read(section: string, key: string, source: 'saved' | 'draft'): number {
   const saved = Number(props.sections[section]?.items[key]?.default)
@@ -236,7 +243,11 @@ function sectionDirty(name: string): boolean {
 function toggleLasers() {
   showLasers.value = !showLasers.value
   drawOverlays()
-  render()
+  if (!userMovedCamera && isLaserFocus()) {
+    frameView(false)
+  } else {
+    render()
+  }
 }
 
 function disposeObject(object: THREE.Object3D) {
@@ -397,31 +408,80 @@ function updateMismatch() {
   mismatch.value = { param: `${Math.round(width)}×${Math.round(front + rear)}`, model: `${modelW}×${modelL}` }
 }
 
+function isLaserFocus(): boolean {
+  const sec = props.focus?.section || ''
+  return sec === 'laser' || sec.startsWith('laser') || sec.startsWith('midback_') || sec.startsWith('ros:')
+}
+
+function visibleBox(object: THREE.Object3D, includeLasers: boolean): THREE.Box3 {
+  const box = new THREE.Box3()
+  object.updateWorldMatrix(true, true)
+  const visit = (node: THREE.Object3D) => {
+    if (!node.visible) return
+    if (!includeLasers && node.userData.role === 'laser') return
+    const meshOrLine = node as THREE.Mesh | THREE.Line
+    if ((meshOrLine as THREE.Mesh).isMesh || (meshOrLine as THREE.Line).isLine) {
+      const geom = meshOrLine.geometry
+      if (geom) {
+        if (!geom.boundingBox) geom.computeBoundingBox()
+        if (geom.boundingBox && !geom.boundingBox.isEmpty()) {
+          box.union(geom.boundingBox.clone().applyMatrix4(node.matrixWorld))
+        }
+      }
+    }
+    for (const child of node.children) visit(child)
+  }
+  visit(object)
+  return box
+}
+
 function frameOf(object: THREE.Object3D) {
-  const box = new THREE.Box3().setFromObject(object)
+  const includeLasers = showLasers.value && isLaserFocus()
+  let box = visibleBox(object, includeLasers)
+  if (box.isEmpty()) box = visibleBox(object, true)
   if (box.isEmpty()) box.set(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 1, 1))
   return { box, center: box.getCenter(new THREE.Vector3()), size: box.getSize(new THREE.Vector3()) }
 }
 
-function showTop() {
+function showTop(resetUser = true) {
   if (!camera || !controls || !content) return
+  viewMode = 'top'
+  if (resetUser) userMovedCamera = false
   const { center, size } = frameOf(content)
-  const span = Math.max(size.x, size.z, 1)
+  const vHalf = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)
+  const hHalf = vHalf * Math.max(camera.aspect, 0.25)
+  const distZ = (Math.max(size.z, 1) / 2 / vHalf) * 1.48
+  const distX = (Math.max(size.x, 1) / 2 / hHalf) * 1.24
+  const groundDist = Math.max(distZ, distX)
+  const dist = groundDist + size.y * 0.5
+  const visibleZ = 2 * groundDist * vHalf
+  const targetZ = center.z + visibleZ * 0.055
   camera.up.set(0, 0, 1)
-  camera.position.set(center.x, center.y + span * 0.95, center.z)
+  camera.position.set(center.x, center.y + dist, targetZ)
+  controls.target.set(center.x, center.y, targetZ)
+  controls.update()
+  render()
+}
+
+function showPerspective(resetUser = true) {
+  if (!camera || !controls || !content) return
+  viewMode = 'perspective'
+  if (resetUser) userMovedCamera = false
+  const { center, size } = frameOf(content)
+  const radius = 0.5 * Math.hypot(Math.max(size.x, 1), Math.max(size.y, 1), Math.max(size.z, 1))
+  const vHalf = THREE.MathUtils.degToRad(camera.fov) / 2
+  const hHalf = Math.atan(Math.tan(vHalf) * Math.max(camera.aspect, 0.25))
+  const dist = (radius / Math.sin(Math.min(vHalf, hHalf))) * 1.22
+  camera.up.set(0, 1, 0)
+  camera.position.set(center.x + dist * 0.52, center.y + dist * 0.54, center.z + dist * 0.66)
   controls.target.copy(center)
   controls.update()
   render()
 }
 
-function showPerspective() {
-  if (!camera || !controls || !content) return
-  const { center, size } = frameOf(content)
-  camera.up.set(0, 1, 0)
-  camera.position.set(center.x + size.x * 0.8, center.y + Math.max(size.y, 1), center.z + size.z)
-  controls.target.copy(center)
-  controls.update()
-  render()
+function frameView(resetUser = false) {
+  if (viewMode === 'top') showTop(resetUser)
+  else showPerspective(resetUser)
 }
 
 function render() {
@@ -435,8 +495,9 @@ function resize() {
   const height = host.clientHeight || 360
   camera.aspect = width / Math.max(height, 1)
   camera.updateProjectionMatrix()
-  renderer.setSize(width, height)
-  render()
+  renderer.setSize(width, height, false)
+  if (!userMovedCamera) frameView(false)
+  else render()
 }
 
 async function boot() {
@@ -456,6 +517,9 @@ async function boot() {
   host.appendChild(renderer.domElement)
   controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = false
+  controls.addEventListener('start', () => {
+    userMovedCamera = true
+  })
   controls.addEventListener('change', render)
   scene.add(new THREE.AmbientLight(0xffffff, 0.7))
   const sun = new THREE.DirectionalLight(0xffffff, 1.3)
@@ -463,11 +527,12 @@ async function boot() {
   scene.add(sun)
   content = new THREE.Group()
   scene.add(content)
+  lastLaserFocus = isLaserFocus()
   drawOverlays()
   resize()
   observer = new ResizeObserver(resize)
   observer.observe(host)
-  showTop()
+  frameView(true)
   try {
     const model = await loadVehicleModel()
     if (stopped) {
@@ -482,9 +547,12 @@ async function boot() {
     content.add(model.root)
     if (placeVehicle()) {
       note.value = ''
-      showTop()
+      framedWithData = true
+      drawOverlays()
+      frameView(true)
     } else {
       note.value = '等待车体尺寸参数…'
+      frameView(true)
     }
   } catch {
     if (!stopped) note.value = '车辆模型加载失败'
@@ -496,12 +564,20 @@ watch(
   () => {
     const waiting = note.value === '等待车体尺寸参数…'
     const placed = placeVehicle()
-    if (placed && waiting) {
-      note.value = ''
-      showTop()
-    }
+    if (placed && waiting) note.value = ''
     drawOverlays()
-    render()
+    const laserFocus = isLaserFocus()
+    const focusChanged = laserFocus !== lastLaserFocus
+    lastLaserFocus = laserFocus
+    const hasData = placed || Object.keys(props.sections || {}).length > 0
+    if ((placed && waiting) || (!framedWithData && hasData)) {
+      framedWithData = true
+      frameView(false)
+    } else if (focusChanged && !userMovedCamera) {
+      frameView(false)
+    } else {
+      render()
+    }
   },
   { deep: true }
 )
@@ -527,11 +603,17 @@ onBeforeUnmount(() => {
   position: relative;
   width: 100%;
   height: 100%;
-  min-height: 360px;
+  min-height: 280px;
+  box-sizing: border-box;
   background: #0c120e;
   border: 1px solid rgba(182, 255, 59, 0.16);
   border-radius: 8px;
   overflow: hidden;
+}
+.vehicle-view :deep(canvas) {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 .hud-top {
   position: absolute;
@@ -540,15 +622,23 @@ onBeforeUnmount(() => {
   right: 8px;
   z-index: 3;
   display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+.hud-row {
+  display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: 8px;
-  pointer-events: none;
+  flex-wrap: wrap;
 }
 .legend {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  flex: 1 1 200px;
+  min-width: 0;
   pointer-events: auto;
 }
 .chip {
@@ -586,17 +676,13 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 6px;
   flex-shrink: 0;
+  margin-left: auto;
   pointer-events: auto;
 }
 .laser-bar {
-  position: absolute;
-  left: 8px;
-  top: 44px;
-  z-index: 3;
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  max-width: 72%;
   pointer-events: none;
 }
 .laser-chip {
@@ -615,10 +701,6 @@ onBeforeUnmount(() => {
   border-radius: 50%;
 }
 .note {
-  position: absolute;
-  left: 12px;
-  top: 80px;
-  z-index: 2;
   margin: 0;
   color: #fbbf24;
   font-size: 12px;

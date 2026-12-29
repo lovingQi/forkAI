@@ -73,12 +73,24 @@ html:not([data-hmi-theme]) body::before {
   );
 }
 
-html.dark:not([data-hmi-theme]) .el-button--primary {
+html.dark:not([data-hmi-theme]) .el-button--primary:not(.is-plain):not(.is-link):not(.is-text) {
   --el-button-text-color: #06100a;
   --el-button-hover-text-color: #06100a;
   --el-button-active-text-color: #06100a;
   color: #06100a;
   font-weight: 700;
+}
+
+html.dark:not([data-hmi-theme]) .el-button--primary.is-plain {
+  --el-button-text-color: var(--hud-accent);
+  --el-button-bg-color: rgba(182, 255, 59, 0.12);
+  --el-button-border-color: rgba(182, 255, 59, 0.45);
+  --el-button-hover-text-color: #06100a;
+  --el-button-hover-bg-color: var(--hud-accent);
+  --el-button-hover-border-color: var(--hud-accent);
+  --el-button-active-text-color: #06100a;
+  --el-button-active-bg-color: var(--el-color-primary-dark-2);
+  --el-button-active-border-color: var(--el-color-primary-dark-2);
 }
 
 html.dark:not([data-hmi-theme]) .el-button--danger {
