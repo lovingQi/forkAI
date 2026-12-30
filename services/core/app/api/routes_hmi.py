@@ -32,7 +32,7 @@ from ..jarvis.station_names import extract_path_point_names
 from ..speak import OVERRIDES, TEMPLATES, set_override
 from ..taskflow.engine import FlowBusyError, FlowManualModeError
 from ..taskflow.schema import validate
-from .deps import auth, read_body
+from .deps import auth, client_ip, read_body
 
 router = APIRouter()
 
@@ -221,7 +221,15 @@ async def hmi_fault_catalog(_client_id: str = Depends(auth)):
 
 
 @router.post("/api/hmi/run-adhoc")
-async def run_adhoc(request: Request, _client_id: str = Depends(auth)):
+async def run_adhoc(request: Request, client_id: str = Depends(auth)):
+    ip = client_ip(request)
+    sessions = getattr(request.app.state, "sessions", None)
+    if sessions is not None and not (sessions.is_local(client_id) or sessions.has_site(client_id)):
+        print(f"[forkai-core] 拒绝启动临时任务 (no_site) ip={ip} client={client_id}", flush=True)
+        return JSONResponse(
+            status_code=403,
+            content={"succeed": False, "error": "no_site", "message": "远程端请先点击右上角「现场解锁」后再启动任务"},
+        )
     cal = getattr(request.app.state, "calibration", None)
     if cal is not None and cal.is_busy:
         return JSONResponse(
@@ -240,8 +248,9 @@ async def run_adhoc(request: Request, _client_id: str = Depends(auth)):
     if errors:
         return JSONResponse(status_code=400, content={"succeed": False, "errors": errors})
     await request.app.state.flow_store.upsert(_ADHOC_ID, flow)
+    print(f"[forkai-core] 启动临时任务 name={flow.get('name') or _ADHOC_ID} ip={ip} client={client_id}", flush=True)
     try:
-        await request.app.state.flow_engine.start(_ADHOC_ID)
+        await request.app.state.flow_engine.start(_ADHOC_ID, client_ip=ip)
     except FlowBusyError:
         return JSONResponse(
             status_code=409,

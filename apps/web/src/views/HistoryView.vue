@@ -117,6 +117,7 @@
                   {{ item.categoryLabel }}
                 </span>
                 <span class="mini-tag">{{ item.sourceLabel }}</span>
+                <span v-if="item.clientIp" class="mini-tag mono">{{ item.clientIp }}</span>
                 <span v-if="item.mapName" class="mini-tag">{{ item.mapName }}</span>
                 <span v-if="item.loop?.isLoop" class="mini-tag loop">
                   ↻ {{ item.loop.completedRounds }}{{ item.loop.maxIterations ? `/${item.loop.maxIterations}` : '' }}轮
@@ -186,7 +187,14 @@
               </div>
               <div class="mg-cell">
                 <span class="mg-k">触发来源</span>
-                <span class="mg-v">{{ detail.sourceLabel }}</span>
+                <span class="mg-v">
+                  {{ detail.sourceLabel }}
+                  <span v-if="detail.clientIp" class="mono">（{{ detail.clientIp }}）</span>
+                </span>
+              </div>
+              <div v-if="detail.stopClientIp" class="mg-cell">
+                <span class="mg-k">停止来源 IP</span>
+                <span class="mg-v mono">{{ detail.stopClientIp }}</span>
               </div>
               <div class="mg-cell">
                 <span class="mg-k">起止时间</span>

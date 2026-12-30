@@ -14,7 +14,7 @@ from ..jarvis.auto_mode import MANUAL_MODE_ERROR, MANUAL_MODE_MESSAGE, check_man
 from ..jarvis.client import JarvisError
 from ..jarvis.localize import localize_block_reason, localize_pose_payload
 from ..jarvis.route_nav import autodrive_mission, route_nav_block_reason, route_nav_mission, route_nav_payload
-from .deps import auth, read_body
+from .deps import auth, client_ip, read_body
 
 router = APIRouter()
 
@@ -188,9 +188,10 @@ async def control(action: str, request: Request, client_id: str = Depends(auth))
         if not request.app.state.sessions.has_site(client_id):
             return JSONResponse(status_code=403, content={"succeed": False, "error": "no_site"})
     if action == "stop":
+        ip = client_ip(request)
         cal = getattr(request.app.state, "calibration", None)
         print(
-            f"[forkai-core] POST /api/control/stop (client={client_id}, cal_busy={bool(cal is not None and cal.is_busy)})",
+            f"[forkai-core] POST /api/control/stop (ip={ip}, client={client_id}, cal_busy={bool(cal is not None and cal.is_busy)})",
             flush=True,
         )
         if cal is not None and cal.is_busy:

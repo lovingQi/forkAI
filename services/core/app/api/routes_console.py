@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse
 
 from ..console.controller import OpResult
 from ..console.selfcheck import run_selfcheck
-from .deps import auth, read_body
+from .deps import auth, client_ip, read_body
 
 router = APIRouter()
 
@@ -86,6 +86,8 @@ async def console_drive(request: Request, client_id: str = Depends(auth)):
 
 @router.post("/api/console/drive/stop")
 async def console_drive_stop(request: Request, client_id: str = Depends(auth)):
+    ip = client_ip(request)
+    print(f"[forkai-core] POST /api/console/drive/stop ip={ip} client={client_id}", flush=True)
     return _respond(await request.app.state.console.drive_stop(client_id))
 
 
@@ -114,11 +116,15 @@ async def console_fork(request: Request, client_id: str = Depends(auth)):
 
 @router.post("/api/console/stop")
 async def console_stop(request: Request, client_id: str = Depends(auth)):
+    ip = client_ip(request)
+    print(f"[forkai-core] POST /api/console/stop ip={ip} client={client_id}", flush=True)
     return _respond(await request.app.state.console.soft_stop(client_id))
 
 
 @router.post("/api/console/estop")
 async def console_estop(request: Request, client_id: str = Depends(auth)):
+    ip = client_ip(request)
+    print(f"[forkai-core] POST /api/console/estop ip={ip} client={client_id}", flush=True)
     return _respond(await request.app.state.console.estop(client_id))
 
 

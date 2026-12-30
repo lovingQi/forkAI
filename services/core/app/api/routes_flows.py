@@ -1,8 +1,8 @@
 """任务流 API（步骤40，全部走 auth 依赖）。
 
-- POST /api/flows/{id}/start 需配对即可，不要求现场锁：任务流（TaskFlow）与
-  点动（MotionWatchdog）分级——点动是"人拿着遥控器在旁边"，任务流是预先编排的
-  自动流程；真车如需加强，可在此加 has_site 校验（一处改动）。
+- POST /api/flows/{id}/start 要求车载屏本机（is_local）或远程端持有现场锁（has_site），
+  防止局域网其他已配对终端在未获取现场锁时误下发任务流。
+- 启动、暂停、继续、取消均打印并传递请求来源 IP，便于日志与任务历史溯源。
 - 低电量/暂停/取消语义见 app/taskflow/engine.py。
 """
 from fastapi import APIRouter, Depends, Request
@@ -12,7 +12,7 @@ from ..jarvis.auto_mode import MANUAL_MODE_ERROR, MANUAL_MODE_MESSAGE
 from ..taskflow.engine import FlowBusyError, FlowManualModeError
 from ..taskflow.schema import validate
 from ..tasks.schemas import TASK_SCHEMAS
-from .deps import auth, read_body
+from .deps import auth, client_ip, read_body
 
 router = APIRouter()
 
@@ -120,8 +120,26 @@ async def delete_flow(flow_id: str, request: Request, _client_id: str = Depends(
     return {"succeed": True}
 
 
+def _require_flow_start_perm(request: Request, client_id: str) -> JSONResponse | None:
+    sessions = getattr(request.app.state, "sessions", None)
+    if sessions is None or sessions.is_local(client_id) or sessions.has_site(client_id):
+        return None
+    return JSONResponse(
+        status_code=403,
+        content={"succeed": False, "error": "no_site", "message": "远程端请先点击右上角「现场解锁」后再启动任务流"},
+    )
+
+
 @router.post("/api/flows/{flow_id}/start")
 async def start_flow(flow_id: str, request: Request, client_id: str = Depends(auth)):
+    ip = client_ip(request)
+    denied = _require_flow_start_perm(request, client_id)
+    if denied is not None:
+        print(
+            f"[forkai-core] 拒绝启动任务流 flow={flow_id} error=no_site ip={ip} client={client_id}",
+            flush=True,
+        )
+        return denied
     aloc = getattr(request.app.state, "auto_localize", None)
     if aloc is not None and aloc.is_busy:
         return JSONResponse(
@@ -137,8 +155,12 @@ async def start_flow(flow_id: str, request: Request, client_id: str = Depends(au
     engine = _engine(request)
     sessions = getattr(request.app.state, "sessions", None)
     source_override = "hmi" if (sessions and sessions.is_local(client_id)) else None
+    print(
+        f"[forkai-core] 启动任务流 flow={flow_id} source={source_override or 'backend'} ip={ip} client={client_id}",
+        flush=True,
+    )
     try:
-        await engine.start(flow_id, source_override=source_override)
+        await engine.start(flow_id, source_override=source_override, client_ip=ip)
     except FlowBusyError:
         return JSONResponse(
             status_code=409,
@@ -159,17 +181,25 @@ async def start_flow(flow_id: str, request: Request, client_id: str = Depends(au
 
 
 @router.post("/api/flow-engine/pause")
-async def pause_flow(request: Request, _client_id: str = Depends(auth)):
-    ok = await _engine(request).pause()
+async def pause_flow(request: Request, client_id: str = Depends(auth)):
+    ip = client_ip(request)
+    engine = _engine(request)
+    fid = engine.status().get("flowId")
+    print(f"[forkai-core] 暂停任务流 flow={fid} ip={ip} client={client_id}", flush=True)
+    ok = await engine.pause(client_ip=ip)
     if not ok:
         return JSONResponse(status_code=409, content={"succeed": False, "error": "not_running"})
     return {"succeed": True}
 
 
 @router.post("/api/flow-engine/resume")
-async def resume_flow(request: Request, _client_id: str = Depends(auth)):
+async def resume_flow(request: Request, client_id: str = Depends(auth)):
+    ip = client_ip(request)
+    engine = _engine(request)
+    fid = engine.status().get("flowId")
+    print(f"[forkai-core] 继续任务流 flow={fid} ip={ip} client={client_id}", flush=True)
     try:
-        ok = await _engine(request).resume()
+        ok = await engine.resume()
     except FlowManualModeError:
         return JSONResponse(
             status_code=409,
@@ -181,8 +211,12 @@ async def resume_flow(request: Request, _client_id: str = Depends(auth)):
 
 
 @router.post("/api/flow-engine/cancel")
-async def cancel_flow(request: Request, _client_id: str = Depends(auth)):
-    ok = await _engine(request).cancel()
+async def cancel_flow(request: Request, client_id: str = Depends(auth)):
+    ip = client_ip(request)
+    engine = _engine(request)
+    fid = engine.status().get("flowId")
+    print(f"[forkai-core] 停止/取消任务流 flow={fid} ip={ip} client={client_id}", flush=True)
+    ok = await engine.cancel(reason="user_cancel", client_ip=ip)
     if not ok:
         return JSONResponse(status_code=409, content={"succeed": False, "error": "not_running"})
     return {"succeed": True}

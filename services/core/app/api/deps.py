@@ -14,6 +14,18 @@ class LocalOnlyError(Exception):
     pass
 
 
+def client_ip(request: Request) -> str:
+    """提取请求来源 IP（优先 X-Forwarded-For 首段，兜底 TCP 对端地址）。"""
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        first = xff.split(",")[0].strip()
+        if first:
+            return first
+    client = getattr(request, "client", None)
+    host = getattr(client, "host", None) if client is not None else None
+    return str(host or "").strip() or "unknown"
+
+
 async def read_body(request: Request) -> dict:
     try:
         body = await request.json()

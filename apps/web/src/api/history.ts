@@ -95,6 +95,8 @@ export interface HistoryRecord {
   flowName: string
   source: HistorySource
   sourceLabel: string
+  clientIp?: string | null
+  stopClientIp?: string | null
   category: HistoryCategory
   categoryLabel: string
   startedTs: number

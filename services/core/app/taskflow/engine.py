@@ -111,6 +111,8 @@ class FlowEngine:
         self._parent_trace_id = None
         self._started_ts = 0
         self._flow_source = "backend"
+        self._client_ip: str | None = None
+        self._stop_client_ip: str | None = None
         self._step_timings: dict[str, dict[str, int]] = {}
         self._start_map_name: str | None = None
         self._start_battery: float | None = None
@@ -312,7 +314,15 @@ class FlowEngine:
             brief = f"[{f.get('code')}] {f.get('title')}" if f.get("code") else ""
             self._tr("TASK", f"任务流失败 {brief}".strip(), "fail", data=f or None)
         elif status == "cancelled":
-            self._tr("TASK", "任务流已取消", "warn")
+            ip_tag = f"（来源 IP: {self._stop_client_ip}）" if self._stop_client_ip else ""
+            self._tr(
+                "TASK",
+                f"任务流已取消{ip_tag}",
+                "warn",
+                data={"cancelReason": self._cancel_reason or "user_cancel", "clientIp": self._stop_client_ip}
+                if self._stop_client_ip
+                else None,
+            )
         if status in ("succeeded", "failed", "cancelled"):
             self._record_history(status)
             self._drop_snapshot()
@@ -390,6 +400,8 @@ class FlowEngine:
             "flowId": self._flow.get("id"),
             "flowName": self._flow.get("name") or "",
             "source": self._flow_source,
+            "clientIp": self._client_ip,
+            "stopClientIp": self._stop_client_ip if status == "cancelled" else None,
             "startedTs": self._started_ts,
             "endedTs": ended_ts,
             "durMs": max(0, ended_ts - (self._started_ts or ended_ts)),
@@ -533,6 +545,7 @@ class FlowEngine:
         *,
         source_override: str | None = None,
         parent_trace_id: str | None = None,
+        client_ip: str | None = None,
     ) -> None:
         if self.is_busy():
             raise FlowBusyError("already_running")
@@ -545,6 +558,7 @@ class FlowEngine:
             flow,
             source_override=source_override,
             parent_trace_id=parent_trace_id,
+            client_ip=client_ip,
         )
 
     async def start_inline(
@@ -553,6 +567,7 @@ class FlowEngine:
         *,
         source_override: str | None = None,
         parent_trace_id: str | None = None,
+        client_ip: str | None = None,
     ) -> None:
         """启动一次性内联任务流（不写入 store，如语音复合栈板取货：识别→抬升→缩回）。"""
         if self.is_busy():
@@ -566,6 +581,7 @@ class FlowEngine:
             flow,
             source_override=source_override,
             parent_trace_id=parent_trace_id,
+            client_ip=client_ip,
         )
 
     async def _start_flow(
@@ -574,10 +590,13 @@ class FlowEngine:
         *,
         source_override: str | None = None,
         parent_trace_id: str | None = None,
+        client_ip: str | None = None,
     ) -> None:
         self._flow = flow
         meta = flow.get("meta") if isinstance(flow.get("meta"), dict) else {}
         self._flow_source = source_override or meta.get("source") or "backend"
+        self._client_ip = (str(client_ip).strip() or None) if client_ip else None
+        self._stop_client_ip = None
         self._parent_trace_id = parent_trace_id or meta.get("parentTraceId")
         self._started_ts = int(time.time() * 1000)
         self._start_map_name, self._start_battery = self._cached_vehicle_ctx()
@@ -612,17 +631,19 @@ class FlowEngine:
                 self._trace_id = self._tracer.begin("flow", flow.get("name") or "", bind=False)
                 steps = self._mission_steps(flow)
                 self._tracer.mission_begin(self._trace_id, "flow", flow.get("name") or "", steps)
+                ip_tag = f"（来源 IP: {self._client_ip}）" if self._client_ip else ""
                 self._tr(
                     "PLAN",
-                    f"加载任务流「{flow.get('name') or ''}」：{len(steps)} 个节点",
+                    f"加载任务流「{flow.get('name') or ''}」：{len(steps)} 个节点{ip_tag}",
                     "ok",
+                    data={"clientIp": self._client_ip} if self._client_ip else None,
                 )
         except Exception as e:
             print(f"[forkai-core] trace 异常: {e}", flush=True)
         self._set_flow_status("running")
         self._task = asyncio.create_task(self._run())
 
-    async def pause(self) -> bool:
+    async def pause(self, *, client_ip: str | None = None) -> bool:
         if self._status != "running":
             return False
         self._pause_flag = True
@@ -636,7 +657,13 @@ class FlowEngine:
         if self._current_node_id:
             self._set_node_state(self._current_node_id, "paused")
         self._emit()
-        self._tr("TASK", "任务流暂停", "warn")
+        ip_s = (str(client_ip).strip() or None) if client_ip else None
+        self._tr(
+            "TASK",
+            f"任务流暂停（来源 IP: {ip_s}）" if ip_s else "任务流暂停",
+            "warn",
+            data={"clientIp": ip_s} if ip_s else None,
+        )
         return True
 
     async def resume(self) -> bool:
@@ -704,10 +731,11 @@ class FlowEngine:
                 pass
         return True
 
-    async def cancel(self, reason: str = "user_cancel") -> bool:
+    async def cancel(self, reason: str = "user_cancel", *, client_ip: str | None = None) -> bool:
         if not self.is_busy():
             return False
         self._cancel_reason = reason or "user_cancel"
+        self._stop_client_ip = (str(client_ip).strip() or None) if client_ip else None
         try:
             await self._jarvis.control("stop")
         except Exception:

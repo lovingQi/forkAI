@@ -11,7 +11,7 @@
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 
-from .deps import auth, read_body
+from .deps import auth, client_ip, read_body
 
 router = APIRouter()
 
@@ -33,6 +33,7 @@ async def calibration_status(request: Request, _client_id: str = Depends(auth)):
 
 @router.post("/api/calibration/start")
 async def calibration_start(request: Request, client_id: str = Depends(auth)):
+    ip = client_ip(request)
     denied = _require_control_perm(request, client_id)
     if denied is not None:
         return denied
@@ -42,6 +43,7 @@ async def calibration_start(request: Request, client_id: str = Depends(auth)):
     # 3D 激光外参默认直接自动写入（dryRun 默认 False）
     dry_run = bool(body.get("dryRun", False))
     options = body.get("options") if isinstance(body.get("options"), dict) else {}
+    print(f"[forkai-core] POST /api/calibration/start steps={steps} ip={ip} client={client_id}", flush=True)
     aloc = getattr(request.app.state, "auto_localize", None)
     code, payload = await request.app.state.calibration.start(
         client_id=client_id,
@@ -55,9 +57,11 @@ async def calibration_start(request: Request, client_id: str = Depends(auth)):
 
 
 @router.post("/api/calibration/stop")
-async def calibration_stop(request: Request, _client_id: str = Depends(auth)):
+async def calibration_stop(request: Request, client_id: str = Depends(auth)):
+    ip = client_ip(request)
     body = await read_body(request)
     reason = str(body.get("reason") or "stopped_by_user")
+    print(f"[forkai-core] POST /api/calibration/stop reason={reason} ip={ip} client={client_id}", flush=True)
     return await request.app.state.calibration.stop(reason=reason)
 
 

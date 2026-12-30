@@ -244,6 +244,8 @@ def normalize_record(raw: dict, *, include_trace: bool = True) -> dict:
         "flowName": str(rec.get("flowName") or flow_id or "未命名任务"),
         "source": source,
         "sourceLabel": SOURCE_LABELS.get(source, source),
+        "clientIp": str(rec.get("clientIp") or "").strip() or None,
+        "stopClientIp": str(rec.get("stopClientIp") or "").strip() or None,
         "category": category,
         "categoryLabel": CATEGORY_LABELS.get(category, category),
         "startedTs": started_ts,
