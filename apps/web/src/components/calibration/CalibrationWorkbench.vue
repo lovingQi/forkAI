@@ -17,7 +17,7 @@
         >
           ‹ 更多设置
         </button>
-        <h1>3D 自动标定</h1>
+        <h1>{{ mode === 'hmi' ? '自动标定' : '3D 自动标定' }}</h1>
         <span class="pill mono">{{ robotSubType }}</span>
         <span class="pill mono">{{ locMode === '3d' ? '3D 定位' : '2D 定位' }}</span>
         <span class="pill" :class="blocker ? 'danger' : 'ok'" data-testid="cal-readiness-pill">
@@ -62,10 +62,11 @@
 
     <!-- 主舞台：左 3D 真车视口 + 底部步骤条 | 右 精简控制/监控/验收栏 -->
     <div class="cal-main">
-      <!-- 左侧 3D 真车交互区 -->
+      <!-- 左侧舞台区：调试屏用 3D 真车，车载屏用轻量 2D 矢量示意（零 WebGL 防卡顿） -->
       <section class="stage-col">
         <div class="stage-wrap">
-          <CalibrationVehicle3D
+          <CalibrationVehicle2D
+            v-if="mode === 'hmi'"
             :step-id="focusedStepId"
             :step-title="focusedStep?.name || focusedStepId"
             :step-summary="focusedStep?.summary || ''"
@@ -80,6 +81,29 @@
             :voice-text="liveVoiceText"
             :bottom-left-text="stageBottomLeft"
             :bottom-right-text="stageBottomRight"
+            :pose="robot.pose"
+            :steer-angle-deg="robot.steerAngle"
+            :vel-mmps="robot.vel[0]"
+            :fork-height-mm="robot.forkInfo?.fork_height ?? null"
+            :fork-cur-dis-mm="robot.forkInfo?.fork_cur_dis ?? null"
+          />
+          <CalibrationVehicle3D
+            v-else
+            :step-id="focusedStepId"
+            :step-title="focusedStep?.name || focusedStepId"
+            :step-summary="focusedStep?.summary || ''"
+            :running="isRunning"
+            :run-index-text="runIndexText"
+            :sub-phase="vehicleCal?.sub_phase || ''"
+            :progress-pct="Number(vehicleCal?.progress_pct || 0)"
+            :countdown-sec="Number(vehicleCal?.countdown_sec || 0)"
+            :fork-cycle="forkCycleCurrent"
+            :theme="stageTheme"
+            :callout-lines="activeCalloutLines"
+            :voice-text="liveVoiceText"
+            :bottom-left-text="stageBottomLeft"
+            :bottom-right-text="stageBottomRight"
+            :pose="robot.pose"
             :steer-angle-deg="robot.steerAngle"
             :vel-mmps="robot.vel[0]"
             :fork-height-mm="robot.forkInfo?.fork_height ?? null"
@@ -135,19 +159,30 @@
               </div>
             </div>
 
-            <!-- 当前 3D 聚焦步骤详情与纳入开关 -->
+            <!-- 当前聚焦步骤详情 + 一键单选此步 / 纳入开关 -->
             <div v-if="focusedStep" class="detail-card" data-testid="cal-focused-card">
               <div class="detail-head">
                 <strong>{{ focusedStep.name }}</strong>
-                <label v-if="!isStepSkipped(focusedStep)" class="check-pill">
-                  <input
-                    type="checkbox"
-                    :checked="selectedIds.includes(focusedStep.id)"
-                    :data-testid="`cal-include-${focusedStep.id}`"
-                    @change="toggleStep(focusedStep.id)"
-                  />
-                  <span>纳入本次</span>
-                </label>
+                <div v-if="!isStepSkipped(focusedStep)" class="detail-actions">
+                  <button
+                    type="button"
+                    class="solo-btn"
+                    :class="{ active: isOnlyFocusedSelected }"
+                    data-testid="cal-only-this-step"
+                    @click="selectOnlyStep(focusedStep.id)"
+                  >
+                    {{ isOnlyFocusedSelected ? '✓ 已单选此步' : '仅标此步' }}
+                  </button>
+                  <label class="check-pill">
+                    <input
+                      type="checkbox"
+                      :checked="selectedIds.includes(focusedStep.id)"
+                      :data-testid="`cal-include-${focusedStep.id}`"
+                      @change="toggleStep(focusedStep.id)"
+                    />
+                    <span>纳入</span>
+                  </label>
+                </div>
               </div>
               <div class="detail-rows">
                 <div>
@@ -163,6 +198,52 @@
                   <span class="v" :class="focusedStep.effect === 'restart_urobot' ? 'warn' : 'ok'">
                     {{ focusedStep.effect === 'restart_urobot' ? '写回后需重启导航服务' : '标完实时生效' }}
                   </span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 单步 / 多步快速选择清单 -->
+            <div class="section-block">
+              <div class="section-head">
+                <span class="section-title">自定义步骤（点选勾选 / 点右侧「仅标」单选）</span>
+                <button
+                  v-if="execSteps.length > 0"
+                  type="button"
+                  class="link-btn"
+                  data-testid="cal-clear-steps"
+                  @click="clearSelectedSteps"
+                >
+                  清空
+                </button>
+              </div>
+              <div class="step-picker-grid" data-testid="cal-step-picker">
+                <div
+                  v-for="step in selectableCatalog"
+                  :key="step.id"
+                  class="picker-chip"
+                  :class="{
+                    selected: selectedIds.includes(step.id),
+                    focused: focusedStepId === step.id
+                  }"
+                >
+                  <button
+                    type="button"
+                    class="picker-main"
+                    :data-testid="`cal-pick-${step.id}`"
+                    @click="onPickChipClick(step.id)"
+                  >
+                    <span class="picker-check">{{ selectedIds.includes(step.id) ? '✓' : '' }}</span>
+                    <span>{{ step.short }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="picker-solo"
+                    :title="`仅标定「${step.name}」`"
+                    :data-testid="`cal-solo-${step.id}`"
+                    @click="selectOnlyStep(step.id)"
+                  >
+                    仅标
+                  </button>
                 </div>
               </div>
             </div>
@@ -202,7 +283,8 @@
 
           <div class="side-foot">
             <div class="foot-meta">
-              <span>已选 <strong>{{ execSteps.length }}</strong> 步 · 自动备份快照</span>
+              <span v-if="execSteps.length === 1">单步：<strong>{{ execSteps[0].name }}</strong></span>
+              <span v-else>已选 <strong>{{ execSteps.length }}</strong> 步 · 自动备份快照</span>
               <span class="mono">约 {{ formatDur(totalEstSec) }}</span>
             </div>
             <button
@@ -212,7 +294,13 @@
               data-testid="cal-start-btn"
               @click="openConfirm"
             >
-              {{ starting ? '正在启动...' : '开始自动标定' }}
+              {{
+                starting
+                  ? '正在启动...'
+                  : execSteps.length === 1
+                    ? `开始单步标定（${execSteps[0].short}）`
+                    : `开始自动标定${execSteps.length ? `（${execSteps.length} 步）` : ''}`
+              }}
             </button>
           </div>
         </template>
@@ -445,6 +533,9 @@
         <div class="hist-meta mono">
           {{ new Date(item.ts).toLocaleString() }} · 耗时 {{ item.durationSec }}s{{ item.dryRun ? ' · 干跑' : '' }}
         </div>
+        <div v-if="item.phase !== 'succeeded' && (item.failReason || item.failCode)" class="hist-reason">
+          原因：{{ item.failReason || item.failCode }}
+        </div>
         <div v-if="item.diff?.length" class="hist-diff mono">
           <div v-for="d in item.diff" :key="d.key">
             {{ d.label }}: {{ d.before }} → {{ d.after }} {{ d.unit }}
@@ -474,10 +565,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import CalibrationVehicle3D, { type CalibrationStageTheme } from './CalibrationVehicle3D.vue'
+import CalibrationVehicle2D from './CalibrationVehicle2D.vue'
+import type { CalibrationStageTheme } from './CalibrationVehicle3D.vue'
+const CalibrationVehicle3D = defineAsyncComponent(() => import('./CalibrationVehicle3D.vue'))
 import {
   applyLidar3dCalibration,
   getCalibrationHistory,
@@ -624,6 +717,10 @@ const presets = computed(() => {
 })
 
 const execSteps = computed(() => catalog.value.filter((s) => selectedIds.value.includes(s.id) && !isStepSkipped(s)))
+const selectableCatalog = computed(() => catalog.value.filter((s) => !isStepSkipped(s)))
+const isOnlyFocusedSelected = computed(
+  () => Boolean(focusedStep.value) && execSteps.value.length === 1 && execSteps.value[0].id === focusedStep.value!.id
+)
 const totalEstSec = computed(() => execSteps.value.reduce((acc, s) => acc + (s.estSec || 0), 0))
 const requiredSpaces = computed(() => Array.from(new Set(execSteps.value.map((s) => s.space))))
 const hasLidar3dSelected = computed(() => execSteps.value.some((s) => s.group === 'lidar3d'))
@@ -750,7 +847,8 @@ const stageBottomLeft = computed(() => {
     const fh = robot.forkInfo?.fork_height ?? '--'
     return `实时遥测 · 车速 ${v} mm/s · 舵角 ${st} · 叉高 ${fh} mm`
   }
-  return `所需净空：${focusedStep.value?.space || '—'} · 拖拽旋转 3D 视角`
+  const hint = props.mode === 'hmi' ? '点击底部步骤预览或单选执行' : '拖拽旋转 3D 视角'
+  return `所需净空：${focusedStep.value?.space || '—'} · ${hint}`
 })
 
 const stageBottomRight = computed(() => {
@@ -813,6 +911,22 @@ function toggleStep(id: string) {
   } else {
     selectedIds.value = [...selectedIds.value, id]
   }
+}
+
+function selectOnlyStep(id: string) {
+  presetId.value = 'single'
+  selectedIds.value = [id]
+  focusedStepId.value = id
+}
+
+function clearSelectedSteps() {
+  presetId.value = 'custom'
+  selectedIds.value = []
+}
+
+function onPickChipClick(id: string) {
+  focusedStepId.value = id
+  toggleStep(id)
 }
 
 function onRibbonClick(step: CalibrationStepSpec) {
@@ -1356,11 +1470,151 @@ onBeforeUnmount(() => {
 .check-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   font-size: 12px;
   font-weight: 700;
   color: var(--cw-accent);
   cursor: pointer;
+}
+
+.detail-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.solo-btn {
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--cw-line-strong);
+  background: var(--cw-accent-soft);
+  color: var(--cw-accent);
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.solo-btn.active {
+  background: var(--cw-accent);
+  color: var(--cw-accent-fg);
+  border-color: transparent;
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.section-head .section-title {
+  margin-bottom: 0;
+}
+
+.link-btn {
+  padding: 2px 6px;
+  border: none;
+  background: transparent;
+  color: var(--cw-muted);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.link-btn:hover {
+  color: var(--cw-accent);
+}
+
+.step-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.picker-chip {
+  display: flex;
+  align-items: stretch;
+  border-radius: 8px;
+  border: 1px solid var(--cw-line);
+  background: var(--cw-panel-2);
+  overflow: hidden;
+}
+
+.picker-chip.selected {
+  border-color: var(--cw-line-strong);
+  background: var(--cw-accent-soft);
+}
+
+.picker-chip.focused {
+  border-color: var(--cw-accent);
+}
+
+.picker-main {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: none;
+  background: transparent;
+  color: var(--cw-text);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mode-hmi .picker-main {
+  padding: 9px 10px;
+  font-size: 13px;
+}
+
+.picker-check {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  border: 1px solid var(--cw-line-strong);
+  display: inline-grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 900;
+  flex-shrink: 0;
+}
+
+.picker-chip.selected .picker-check {
+  background: var(--cw-accent);
+  color: var(--cw-accent-fg);
+  border-color: transparent;
+}
+
+.picker-solo {
+  flex: none;
+  padding: 0 7px;
+  border: none;
+  border-left: 1px solid var(--cw-line);
+  background: transparent;
+  color: var(--cw-muted);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.picker-solo:hover {
+  background: var(--cw-accent);
+  color: var(--cw-accent-fg);
+}
+
+.hist-reason {
+  font-size: 12px;
+  color: var(--cw-warn);
+  line-height: 1.4;
 }
 
 .detail-rows {

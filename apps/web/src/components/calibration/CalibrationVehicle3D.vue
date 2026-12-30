@@ -1,15 +1,27 @@
 <template>
   <div ref="hostEl" class="cal-3d-stage" :class="`theme-${theme}`" data-testid="calibration-3d-stage">
-    <!-- 左上角步骤与状态浮层 -->
+    <!-- 左上角步骤与固定参数 HUD（不随车体运动抖动，保证数值清晰可读） -->
     <div class="stage-top-left">
       <div class="stage-card">
         <div class="stage-card-head">
           <span class="stage-pill" :class="{ running: running }">
-            {{ running ? `正在标定 ${runIndexText}` : '3D 动作预览' }}
+            {{ running ? `实时同步 ${runIndexText}` : '3D 动作预览' }}
           </span>
           <strong class="stage-step-name">{{ stepTitle }}</strong>
         </div>
         <p v-if="stepSummary" class="stage-step-desc">{{ stepSummary }}</p>
+      </div>
+
+      <div
+        v-if="calloutLines.length"
+        class="callout-badge"
+        :class="{ warn: isWait60 }"
+        data-testid="calibration-3d-callout"
+      >
+        <span class="callout-dot" />
+        <div class="callout-lines">
+          <div v-for="(line, i) in calloutLines" :key="i" class="callout-line">{{ line }}</div>
+        </div>
       </div>
     </div>
 
@@ -24,20 +36,6 @@
       <button type="button" class="cam-btn" :class="{ on: camMode === 'side' }" @click="setCameraPreset('side')">
         侧视
       </button>
-    </div>
-
-    <!-- 3D 部件实时参数投影浮标（绑定真实车端标定值） -->
-    <div
-      v-if="calloutVisible && calloutLines.length"
-      class="callout-badge"
-      :class="{ warn: isWait60 }"
-      :style="{ left: `${calloutPos.x}px`, top: `${calloutPos.y}px` }"
-      data-testid="calibration-3d-callout"
-    >
-      <span class="callout-dot" />
-      <div class="callout-lines">
-        <div v-for="(line, i) in calloutLines" :key="i" class="callout-line">{{ line }}</div>
-      </div>
     </div>
 
     <!-- 语音播报胶囊（动作前安全提醒） -->
@@ -62,7 +60,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { disposeVehicle, loadVehicleModel, type VehicleModel } from '@/vehicle/model'
@@ -85,7 +83,8 @@ const props = withDefaults(
     voiceText?: string
     bottomLeftText?: string
     bottomRightText?: string
-    /** 真车实时遥测（运行态优先联动） */
+    /** 真车实时遥测（运行态完全由真车状态驱动，不再播放固定演示动画） */
+    pose?: [number, number, number]
     steerAngleDeg?: number | null
     velMmps?: number
     forkHeightMm?: number | null
@@ -104,6 +103,7 @@ const props = withDefaults(
     voiceText: '',
     bottomLeftText: '',
     bottomRightText: '',
+    pose: () => [0, 0, 0],
     steerAngleDeg: null,
     velMmps: 0,
     forkHeightMm: null,
@@ -114,8 +114,6 @@ const props = withDefaults(
 const hostEl = ref<HTMLElement | null>(null)
 const note = ref('正在加载 r15-forklift.glb 真车 3D 模型…')
 const camMode = ref<'auto' | 'top' | 'side'>('auto')
-const calloutPos = reactive({ x: 0, y: 0 })
-const calloutVisible = ref(false)
 const isWait60 = computed(() => props.stepId === 'CalWheelLimit' && (props.subPhase === 'wait_60s' || props.countdownSec > 0))
 
 // 主题配色表
@@ -155,10 +153,12 @@ let controls: OrbitControls | null = null
 let observer: ResizeObserver | null = null
 let vehicle: VehicleModel | null = null
 let rigGroup: THREE.Group | null = null
+/** 绑定在车体上的辅助线组（轴距标尺、货叉标尺、激光扇面等），随车体同步平移与旋转 */
+let rigOverlayGroup: THREE.Group | null = null
 let floorGrid: THREE.GridHelper | null = null
+/** 固定在世界场地坐标系的参考层（地面轨道、旋转圈、60s回稳环、三面墙） */
 let overlayGroup: THREE.Group | null = null
 let countdownRing: THREE.Mesh | null = null
-let laserScanGroup: THREE.Group | null = null
 
 let rafId = 0
 let stopped = false
@@ -168,6 +168,17 @@ let lastRenderMs = 0
 let userDragged = false
 let reducedMotion = false
 let needsStaticRender = false
+
+// 运行态真车位姿参考原点与平滑插值状态
+let originPose: [number, number, number] | null = null
+let lastPoseThDeg: number | null = null
+let unwrappedYawRad = 0
+let livePosX = 0
+let livePosZ = 0
+let liveRotY = 0
+let liveSteerRad = 0
+let liveForkExtendM = 0
+let liveForkLiftM = 0
 
 // 相机平滑目标
 const camGoalPos = new THREE.Vector3(2.4, 1.85, 3.3)
@@ -183,10 +194,6 @@ let activeHighlights: SavedMatEntry[] = []
 const forkOrigPos = new Map<THREE.Object3D, THREE.Vector3>()
 let mastOrigY = 0
 let driveWheelOrigRotY = 0
-// 缓存各部件在 rigGroup 本地坐标系下的锚点，避免每帧 Box3.setFromObject 遍历整车 754 节点
-const cachedAnchors = new Map<string, THREE.Vector3>()
-const anchorWorld = new THREE.Vector3()
-const projVec = new THREE.Vector3()
 
 function themeColors() {
   return THEME_COLORS[props.theme] || THEME_COLORS.web
@@ -237,15 +244,20 @@ function highlightObjects(objects: Array<THREE.Object3D | null | undefined>, hex
   }
 }
 
-function applyStepVisuals() {
-  if (!scene || !overlayGroup) return
-  while (overlayGroup.children.length) {
-    const ch = overlayGroup.children[0]
-    overlayGroup.remove(ch)
+function clearGroup(grp: THREE.Group | null) {
+  if (!grp) return
+  while (grp.children.length) {
+    const ch = grp.children[0]
+    grp.remove(ch)
     disposeObj(ch)
   }
+}
+
+function applyStepVisuals() {
+  if (!scene || !overlayGroup || !rigOverlayGroup) return
+  clearGroup(overlayGroup)
+  clearGroup(rigOverlayGroup)
   countdownRing = null
-  laserScanGroup = null
 
   const tc = themeColors()
   const step = props.stepId
@@ -281,7 +293,7 @@ function applyStepVisuals() {
     return line
   }
 
-  // 直线往返轨道（零位 / 轮径 / 3D 激光直线）
+  // 世界坐标系：直线往返轨道（零位 / 轮径 / 3D 激光直线）
   if (step === 'CalWheelZero' || step === 'CalWheelRadius' || step === 'CalLidar3dYaw' || step === 'CalLidar3dSe2') {
     const len = step === 'CalWheelRadius' ? 1.8 : 3.2
     overlayGroup.add(makeLine([[0, 0.02, -len], [0, 0.02, len]], tc.accent, true))
@@ -292,7 +304,7 @@ function applyStepVisuals() {
     }
   }
 
-  // 轴距 3D 标尺线 + 原地旋转地面圆环
+  // 原地旋转地面圆环（世界坐标系） + 轴距 3D 标尺线（绑定车体 rigOverlayGroup，随车同步旋转）
   if (step === 'CalWheelBase' || step === 'CalWheelBaseHigh' || step === 'CalWheelLimit' || step === 'CalLidar3dSe2' || step === 'CalLaserX') {
     const ringGeom = new THREE.RingGeometry(1.75, 1.82, 64)
     const ringMat = new THREE.MeshBasicMaterial({ color: tc.accent, side: THREE.DoubleSide, transparent: true, opacity: 0.38 })
@@ -315,13 +327,17 @@ function applyStepVisuals() {
       const zCenter = (vehicle.loadWheelZ + vehicle.driveWheelZ) / 2
       const z1 = vehicle.loadWheelZ - zCenter
       const z2 = vehicle.driveWheelZ - zCenter
-      overlayGroup.add(makeLine([[0.72, 0.14, z1], [0.72, 0.14, z2]], tc.accent, false))
-      overlayGroup.add(makeLine([[0.62, 0.14, z1], [0.82, 0.14, z1]], tc.accent, false))
-      overlayGroup.add(makeLine([[0.62, 0.14, z2], [0.82, 0.14, z2]], tc.accent, false))
+      // 挂在 rigOverlayGroup 下，车体转多少度，轴距测量线就同步转多少度
+      rigOverlayGroup.add(makeLine([[0.72, 0.14, z1], [0.72, 0.14, z2]], tc.accent, false))
+      rigOverlayGroup.add(makeLine([[0.6, 0.14, z1], [0.84, 0.14, z1]], tc.accent, false))
+      rigOverlayGroup.add(makeLine([[0.6, 0.14, z2], [0.84, 0.14, z2]], tc.accent, false))
+      // 两条垂直引线连向车轮轴线，视觉对应关系更清晰
+      rigOverlayGroup.add(makeLine([[0.28, 0.14, z1], [0.6, 0.14, z1]], tc.accent, true))
+      rigOverlayGroup.add(makeLine([[0.18, 0.14, z2], [0.6, 0.14, z2]], tc.accent, true))
     }
   }
 
-  // 2D 激光三面墙标定区 + 2D 激光扇面
+  // 2D 激光三面墙标定区（世界坐标系） + 2D 激光扇面（绑定车体 rigOverlayGroup）
   if (step === 'CalResetLocation' || step === 'CalLaserYaw' || step === 'CalLaserX') {
     const wallMat = new THREE.MeshBasicMaterial({
       color: tc.wall,
@@ -344,32 +360,28 @@ function applyStepVisuals() {
     overlayGroup.add(makeWall(4.6, 1.8, -2.1, -1.1, Math.PI / 2))
     overlayGroup.add(makeWall(4.6, 1.8, 2.1, -1.1, -Math.PI / 2))
 
-    laserScanGroup = new THREE.Group()
     const fanMat = new THREE.MeshBasicMaterial({ color: tc.info, transparent: true, opacity: 0.22, side: THREE.DoubleSide })
     const fan = new THREE.Mesh(new THREE.CircleGeometry(2.6, 36, -Math.PI * 0.85, Math.PI * 0.7), fanMat)
     fan.rotation.x = -Math.PI / 2
     fan.position.y = 0.35
-    laserScanGroup.add(fan)
-    overlayGroup.add(laserScanGroup)
+    rigOverlayGroup.add(fan)
   }
 
-  // 3D 主激光 Mid-360 半球扫描射线
+  // 3D 主激光 Mid-360 半球扫描射线（绑定车体 rigOverlayGroup）
   if (step === 'CalLidar3dYaw' || step === 'CalLidar3dSe2') {
-    laserScanGroup = new THREE.Group()
     const rayColor = tc.info
     for (let i = 0; i < 16; i++) {
       const ang = (i / 16) * Math.PI * 2
       const r = 2.4
-      laserScanGroup.add(makeLine([[0, 2.05, 0.05], [Math.cos(ang) * r, 0.65, Math.sin(ang) * r]], rayColor, false))
+      rigOverlayGroup.add(makeLine([[0, 2.05, 0.05], [Math.cos(ang) * r, 0.65, Math.sin(ang) * r]], rayColor, false))
     }
-    overlayGroup.add(laserScanGroup)
   }
 
-  // 货叉伸缩行程标尺（cal_fork）
+  // 货叉伸缩行程标尺（绑定车体 rigOverlayGroup）
   if (step === 'CalFork') {
-    overlayGroup.add(makeLine([[0.58, 0.16, -0.55], [0.58, 0.16, -1.85]], tc.warn, false))
-    overlayGroup.add(makeLine([[0.48, 0.16, -0.55], [0.68, 0.16, -0.55]], tc.warn, false))
-    overlayGroup.add(makeLine([[0.48, 0.16, -1.85], [0.68, 0.16, -1.85]], tc.warn, false))
+    rigOverlayGroup.add(makeLine([[0.58, 0.16, -0.55], [0.58, 0.16, -1.85]], tc.warn, false))
+    rigOverlayGroup.add(makeLine([[0.48, 0.16, -0.55], [0.68, 0.16, -0.55]], tc.warn, false))
+    rigOverlayGroup.add(makeLine([[0.48, 0.16, -1.85], [0.68, 0.16, -1.85]], tc.warn, false))
   }
 }
 
@@ -410,46 +422,30 @@ function updateThemeScene() {
   scheduleStaticRender()
 }
 
-function cachePartAnchors() {
-  cachedAnchors.clear()
-  if (!vehicle || !rigGroup) return
-  rigGroup.updateMatrixWorld(true)
-  const p = vehicle.parts
-  const record = (key: string, obj: THREE.Object3D | null | undefined) => {
-    if (!obj || !rigGroup) return
-    const box = new THREE.Box3().setFromObject(obj)
-    if (box.isEmpty()) return
-    const center = new THREE.Vector3()
-    box.getCenter(center)
-    center.y = Math.max(center.y + 0.25, 0.4)
-    rigGroup.worldToLocal(center)
-    cachedAnchors.set(key, center)
-  }
-  record('driveWheel', p.driveWheel)
-  record('laser2d', p.laser2d)
-  record('lidar3d', p.lidar3d)
-  record('fork', p.forks[0] || p.mastInner)
+function normDeg(deg: number): number {
+  let d = deg
+  while (d > 180) d -= 360
+  while (d < -180) d += 360
+  return d
 }
 
-function computeAnchorWorld(out: THREE.Vector3) {
-  if (!vehicle || !rigGroup) {
-    out.set(0, 1.1, 0)
-    return
-  }
-  const step = props.stepId
-  let key = ''
-  if (step === 'CalWheelZero' || step === 'CalWheelRadius' || step === 'CalWheelLimit') key = 'driveWheel'
-  else if (step === 'CalLaserYaw' || step === 'CalLaserX' || step === 'CalResetLocation') key = 'laser2d'
-  else if (step === 'CalLidar3dYaw' || step === 'CalLidar3dSe2') key = 'lidar3d'
-  else if (step === 'CalFork' || step === 'CalWheelBaseHigh') key = 'fork'
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v))
+}
 
-  const local = key ? cachedAnchors.get(key) : null
-  if (local) {
-    out.copy(local)
-    rigGroup.localToWorld(out)
-    return
-  }
-  out.set(rigGroup.position.x, 0.6, rigGroup.position.z)
+function smoothStep(t: number): number {
+  const c = clamp(t, 0, 1)
+  return c * c * (3 - 2 * c)
+}
+
+function resetOriginPose() {
+  const p = props.pose || [0, 0, 0]
+  originPose = [Number(p[0]) || 0, Number(p[1]) || 0, Number(p[2]) || 0]
+  lastPoseThDeg = originPose[2]
+  unwrappedYawRad = 0
+  livePosX = 0
+  livePosZ = 0
+  liveRotY = 0
 }
 
 function updateAnimation(dt: number) {
@@ -458,7 +454,7 @@ function updateAnimation(dt: number) {
 
   const step = props.stepId
   const running = props.running
-  const tNorm = (clockSec % 5.5) / 5.5
+  let moveX = 0
   let moveZ = 0
   let rotY = 0
   let steerRad = 0
@@ -467,107 +463,136 @@ function updateAnimation(dt: number) {
   let waitOpacity = 0
 
   if (running) {
-    // 运行态优先贴合车端真实遥测与进度
-    const realSteer = props.steerAngleDeg != null ? (props.steerAngleDeg * Math.PI) / 180 : 0
-    steerRad = realSteer
-    const pf = Math.max(0, Math.min(1, (props.progressPct || 0) / 100))
-    if (step === 'CalWheelZero' || step === 'CalWheelRadius' || step === 'CalLidar3dYaw') {
-      const amp = step === 'CalWheelRadius' ? 0.65 : 1.25
-      moveZ = Math.sin(clockSec * 1.4) * amp
-    } else if (step === 'CalWheelBase' || step === 'CalWheelBaseHigh') {
-      steerRad = Math.PI / 2
-      rotY = clockSec * 0.9
-      if (step === 'CalWheelBaseHigh') {
-        forkLiftM = props.forkHeightMm != null ? Math.max(0, (props.forkHeightMm - 75) / 1000) * 1.5 : pf > 0.85 ? 0 : 0.24
-      }
-    } else if (step === 'CalWheelLimit') {
-      if (props.subPhase === 'wait_60s' || props.countdownSec > 0) {
-        rotY = Math.PI
-        waitOpacity = 0.55 + 0.35 * Math.sin(clockSec * 4)
-      } else if (props.subPhase === 'rotate_right') {
-        rotY = Math.PI * (1 - Math.min(1, (pf - 0.7) / 0.3))
-        steerRad = -Math.PI / 2
-      } else {
-        rotY = Math.PI * Math.min(1, pf / 0.3)
-        steerRad = Math.PI / 2
-      }
-    } else if (step === 'CalLidar3dSe2') {
-      if (props.subPhase === 'se2_rotation') {
-        rotY = clockSec * 0.85
-        steerRad = Math.PI / 2
-      } else {
-        moveZ = Math.sin(clockSec * 1.5) * 1.1
-      }
-    } else if (step === 'CalResetLocation' || step === 'CalLaserX') {
-      rotY = pf * Math.PI
-      steerRad = Math.PI / 2
-    } else if (step === 'CalLaserYaw') {
-      moveZ = -pf * 1.4
-    } else if (step === 'CalFork') {
-      if (props.forkCurDisMm != null && props.forkCurDisMm >= 0) {
-        forkExtendM = Math.min(0.65, props.forkCurDisMm / 1000)
-      } else {
-        forkExtendM = ((Math.sin(clockSec * 2.4) + 1) * 0.5) * 0.58
-      }
+    // 运行态：严格由真车实时位姿、舵角、叉高与货叉伸缩驱动（真车静止则 3D 车体静止，绝不播假动画）
+    if (!originPose) resetOriginPose()
+    const [ox, oy, oth] = originPose!
+    const p = props.pose || [0, 0, 0]
+    const cx = Number(p[0]) || 0
+    const cy = Number(p[1]) || 0
+    const cth = Number(p[2]) || 0
+
+    if (lastPoseThDeg !== null) {
+      unwrappedYawRad += (normDeg(cth - lastPoseThDeg) * Math.PI) / 180
+    }
+    lastPoseThDeg = cth
+
+    // 将世界位移投影到标定起点车体坐标系：robot +X -> scene +Z，robot +Y -> scene +X
+    const rad = (oth * Math.PI) / 180
+    const dxMm = cx - ox
+    const dyMm = cy - oy
+    const localFwdM = (Math.cos(rad) * dxMm + Math.sin(rad) * dyMm) / 1000
+    const localLatM = (-Math.sin(rad) * dxMm + Math.cos(rad) * dyMm) / 1000
+
+    // 长直行（4m）适当缩放映射到舞台 2.4m 范围，避免车体跑出画面；旋转/短程接近 1:1
+    const dispScale =
+      step === 'CalWheelZero' || step === 'CalLidar3dYaw' || step === 'CalLidar3dSe2' || step === 'CalLaserYaw' ? 0.55 : 0.9
+    const targetZ = clamp(localFwdM * dispScale, -2.5, 2.5)
+    const targetX = clamp(localLatM * dispScale, -1.6, 1.6)
+    const targetRotY = unwrappedYawRad
+    const targetSteer =
+      props.steerAngleDeg != null && Number.isFinite(props.steerAngleDeg) ? (props.steerAngleDeg * Math.PI) / 180 : 0
+    const targetForkExtend =
+      props.forkCurDisMm != null && Number.isFinite(props.forkCurDisMm) ? clamp(props.forkCurDisMm / 1000, 0, 0.7) : 0
+    const targetForkLift =
+      props.forkHeightMm != null && Number.isFinite(props.forkHeightMm)
+        ? clamp(((props.forkHeightMm - 75) / 1000) * 1.4, 0, 0.45)
+        : 0
+
+    const alpha = Math.min(1, dt * 10)
+    livePosX += (targetX - livePosX) * alpha
+    livePosZ += (targetZ - livePosZ) * alpha
+    liveRotY += (targetRotY - liveRotY) * alpha
+    liveSteerRad += (targetSteer - liveSteerRad) * alpha
+    liveForkExtendM += (targetForkExtend - liveForkExtendM) * alpha
+    liveForkLiftM += (targetForkLift - liveForkLiftM) * alpha
+
+    moveX = livePosX
+    moveZ = livePosZ
+    rotY = liveRotY
+    steerRad = liveSteerRad
+    forkExtendM = liveForkExtendM
+    forkLiftM = liveForkLiftM
+    if (isWait60.value) {
+      waitOpacity = 0.48 + 0.32 * Math.sin(clockSec * 2.4)
     }
   } else {
-    // 待机 3D 动作预览动画
+    // 待机 3D 动作预览：舒缓节奏 + 端点短暂停顿，方便看清动作轨迹与对应部位
     if (step === 'CalWheelZero') {
-      moveZ = Math.sin(tNorm * Math.PI * 2) * 1.35
-      steerRad = Math.sin(tNorm * Math.PI * 4) * 0.08
+      const u = (clockSec % 11.0) / 11.0
+      if (u < 0.38) moveZ = -1.2 + smoothStep(u / 0.38) * 2.4
+      else if (u < 0.5) moveZ = 1.2
+      else if (u < 0.88) moveZ = 1.2 - smoothStep((u - 0.5) / 0.38) * 2.4
+      else moveZ = -1.2
+      steerRad = Math.sin(u * Math.PI * 2) * 0.06
     } else if (step === 'CalWheelRadius') {
-      moveZ = Math.sin(tNorm * Math.PI * 2) * 0.75
+      const u = (clockSec % 10.0) / 10.0
+      if (u < 0.38) moveZ = -0.7 + smoothStep(u / 0.38) * 1.4
+      else if (u < 0.5) moveZ = 0.7
+      else if (u < 0.88) moveZ = 0.7 - smoothStep((u - 0.5) / 0.38) * 1.4
+      else moveZ = -0.7
     } else if (step === 'CalWheelBase') {
+      const u = (clockSec % 13.0) / 13.0
       steerRad = Math.PI / 2
-      rotY = tNorm * Math.PI * 2
+      rotY = u * Math.PI * 2
     } else if (step === 'CalWheelBaseHigh') {
-      if (tNorm < 0.22) forkLiftM = (tNorm / 0.22) * 0.28
-      else if (tNorm < 0.82) {
+      const u = (clockSec % 15.0) / 15.0
+      if (u < 0.2) forkLiftM = smoothStep(u / 0.2) * 0.28
+      else if (u < 0.8) {
         forkLiftM = 0.28
         steerRad = Math.PI / 2
-        rotY = ((tNorm - 0.22) / 0.6) * Math.PI * 2
+        rotY = ((u - 0.2) / 0.6) * Math.PI * 2
       } else {
-        forkLiftM = (1 - (tNorm - 0.82) / 0.18) * 0.28
+        forkLiftM = (1 - smoothStep((u - 0.8) / 0.2)) * 0.28
       }
     } else if (step === 'CalWheelLimit') {
-      if (tNorm < 0.3) {
+      const u = (clockSec % 14.0) / 14.0
+      if (u < 0.3) {
         steerRad = Math.PI / 2
-        rotY = (tNorm / 0.3) * Math.PI
-      } else if (tNorm < 0.7) {
+        rotY = smoothStep(u / 0.3) * Math.PI
+      } else if (u < 0.68) {
         rotY = Math.PI
-        waitOpacity = 0.5 + 0.35 * Math.sin(clockSec * 5)
+        waitOpacity = 0.45 + 0.32 * Math.sin(clockSec * 2.5)
       } else {
         steerRad = -Math.PI / 2
-        rotY = Math.PI * (1 - (tNorm - 0.7) / 0.3)
+        rotY = Math.PI * (1 - smoothStep((u - 0.68) / 0.32))
       }
     } else if (step === 'CalResetLocation') {
+      const u = (clockSec % 11.0) / 11.0
       steerRad = Math.PI / 2
-      rotY = (0.35 + tNorm * 0.65) * Math.PI
+      rotY = u < 0.72 ? (0.25 + smoothStep(u / 0.72) * 0.75) * Math.PI : Math.PI
     } else if (step === 'CalLaserYaw') {
-      moveZ = 0.5 - Math.min(1, tNorm / 0.75) * 1.6
+      const u = (clockSec % 10.0) / 10.0
+      moveZ = u < 0.75 ? 0.5 - smoothStep(u / 0.75) * 1.5 : -1.0
     } else if (step === 'CalLaserX') {
+      const u = (clockSec % 11.0) / 11.0
       steerRad = Math.PI / 2
-      rotY = Math.min(1, tNorm / 0.75) * Math.PI
+      rotY = u < 0.75 ? smoothStep(u / 0.75) * Math.PI : Math.PI
     } else if (step === 'CalLidar3dYaw') {
-      moveZ = Math.sin(tNorm * Math.PI * 2) * 1.25
+      const u = (clockSec % 11.0) / 11.0
+      if (u < 0.38) moveZ = -1.1 + smoothStep(u / 0.38) * 2.2
+      else if (u < 0.5) moveZ = 1.1
+      else if (u < 0.88) moveZ = 1.1 - smoothStep((u - 0.5) / 0.38) * 2.2
+      else moveZ = -1.1
     } else if (step === 'CalLidar3dSe2') {
-      if (tNorm < 0.5) moveZ = Math.sin((tNorm / 0.5) * Math.PI * 2) * 1.15
-      else {
+      const u = (clockSec % 16.0) / 16.0
+      if (u < 0.5) {
+        const s = u / 0.5
+        moveZ = Math.sin(s * Math.PI * 2) * 1.05
+      } else {
         steerRad = Math.PI / 2
-        rotY = ((tNorm - 0.5) / 0.5) * Math.PI * 2
+        rotY = ((u - 0.5) / 0.5) * Math.PI * 2
       }
     } else if (step === 'CalFork') {
-      forkExtendM = ((Math.sin(tNorm * Math.PI * 4 - Math.PI / 2) + 1) * 0.5) * 0.58
+      const u = (clockSec % 9.0) / 9.0
+      if (u < 0.4) forkExtendM = smoothStep(u / 0.4) * 0.58
+      else if (u < 0.55) forkExtendM = 0.58
+      else if (u < 0.9) forkExtendM = (1 - smoothStep((u - 0.55) / 0.35)) * 0.58
+      else forkExtendM = 0
     }
   }
 
-  rigGroup.position.set(0, 0, moveZ)
+  rigGroup.position.set(moveX, 0, moveZ)
   rigGroup.rotation.set(0, rotY, 0)
-
-  if (laserScanGroup) {
-    laserScanGroup.position.set(0, 0, moveZ)
-    laserScanGroup.rotation.set(0, rotY, 0)
-  }
 
   if (countdownRing) {
     const mat = countdownRing.material as THREE.MeshBasicMaterial
@@ -593,27 +618,6 @@ function updateAnimation(dt: number) {
     camera.position.lerp(camGoalPos, 0.08)
     controls.target.lerp(camGoalTarget, 0.08)
     controls.update()
-  }
-
-  // 将高亮部件的 3D 世界坐标投影到 2D 浮标位置（仅位移 >= 1px 时更新响应式坐标）
-  const host = hostEl.value
-  if (camera && host && props.calloutLines.length) {
-    rigGroup.updateMatrixWorld(false)
-    computeAnchorWorld(anchorWorld)
-    projVec.copy(anchorWorld).project(camera)
-    const w = host.clientWidth
-    const h = host.clientHeight
-    if (projVec.z >= -1 && projVec.z <= 1 && w > 0 && h > 0) {
-      const sx = Math.round(Math.max(100, Math.min(w - 110, (projVec.x * 0.5 + 0.5) * w)))
-      const sy = Math.round(Math.max(88, Math.min(h - 90, (-projVec.y * 0.5 + 0.5) * h - 24)))
-      if (Math.abs(sx - calloutPos.x) >= 1) calloutPos.x = sx
-      if (Math.abs(sy - calloutPos.y) >= 1) calloutPos.y = sy
-      if (!calloutVisible.value) calloutVisible.value = true
-    } else if (calloutVisible.value) {
-      calloutVisible.value = false
-    }
-  } else if (calloutVisible.value) {
-    calloutVisible.value = false
   }
 }
 
@@ -700,6 +704,8 @@ async function boot() {
 
   rigGroup = new THREE.Group()
   scene.add(rigGroup)
+  rigOverlayGroup = new THREE.Group()
+  rigGroup.add(rigOverlayGroup)
   overlayGroup = new THREE.Group()
   scene.add(overlayGroup)
 
@@ -724,12 +730,12 @@ async function boot() {
     model.root.position.set(0, -model.bounds.min.y, -zMid)
     rigGroup.add(model.root)
 
-    // 缓存活动部件初始位姿与局部锚点
+    // 缓存活动部件初始位姿
     if (model.parts.driveWheel) driveWheelOrigRotY = model.parts.driveWheel.rotation.y
     for (const fk of model.parts.forks) forkOrigPos.set(fk, fk.position.clone())
     if (model.parts.mastInner) mastOrigY = model.parts.mastInner.position.y
-    cachePartAnchors()
 
+    if (props.running) resetOriginPose()
     note.value = ''
     applyStepVisuals()
   } catch {
@@ -747,6 +753,11 @@ async function boot() {
 watch(
   () => props.stepId,
   () => {
+    if (props.running) {
+      resetOriginPose()
+    } else {
+      clockSec = 0
+    }
     applyStepVisuals()
     if (camMode.value === 'auto') setCameraPreset('auto')
     scheduleStaticRender()
@@ -754,7 +765,22 @@ watch(
 )
 
 watch(
-  () => [props.running, props.subPhase, props.progressPct, props.countdownSec, props.calloutLines],
+  () => props.running,
+  (run) => {
+    if (run) {
+      resetOriginPose()
+    } else {
+      originPose = null
+      lastPoseThDeg = null
+      unwrappedYawRad = 0
+      clockSec = 0
+    }
+    scheduleStaticRender()
+  }
+)
+
+watch(
+  () => [props.subPhase, props.progressPct, props.countdownSec, props.calloutLines, props.pose, props.steerAngleDeg, props.forkHeightMm, props.forkCurDisMm],
   () => {
     scheduleStaticRender()
   }
@@ -777,6 +803,7 @@ onBeforeUnmount(() => {
   observer?.disconnect()
   clearHighlights()
   controls?.dispose()
+  if (rigOverlayGroup) disposeObj(rigOverlayGroup)
   if (overlayGroup) disposeObj(overlayGroup)
   if (floorGrid) disposeObj(floorGrid)
   if (vehicle) disposeVehicle(vehicle.root)
@@ -817,6 +844,10 @@ onBeforeUnmount(() => {
   left: 14px;
   right: 210px;
   z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
   pointer-events: none;
 }
 
@@ -920,14 +951,11 @@ onBeforeUnmount(() => {
 }
 
 .callout-badge {
-  position: absolute;
-  z-index: 5;
-  transform: translate(-50%, -100%);
   pointer-events: none;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 11px;
+  padding: 7px 12px;
   border-radius: 10px;
   background: rgba(7, 13, 10, 0.9);
   border: 1.5px solid #b6ff3b;
