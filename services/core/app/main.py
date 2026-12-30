@@ -15,9 +15,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api import routes_console, routes_flows, routes_history, routes_hmi, routes_jarvis_mapping, routes_mapping, routes_pair, routes_robot, routes_site, routes_trace, routes_voice, ws_proxy
+from .api import routes_calibration, routes_console, routes_flows, routes_history, routes_hmi, routes_jarvis_mapping, routes_mapping, routes_pair, routes_robot, routes_site, routes_trace, routes_voice, ws_proxy
 from .api.deps import LocalOnlyError, UnpairedError
 from .config import load_config
+from .console.calibration_service import CalibrationService
 from .console.controller import ConsoleController
 from .console.pallet_camera import PalletCameraService
 from .console.params_service import ParamsService
@@ -108,6 +109,7 @@ pallet_camera = PalletCameraService(cfg, jarvis, flow_engine)
 state_observer.set_pallet_camera(pallet_camera)
 flow_history.set_pallet_providers(pallet_camera=pallet_camera, diag_provider=state_observer.build_pallet_diag)
 params_svc = ParamsService(cfg, jarvis, console_store, sessions, flow_engine=flow_engine)
+calibration = CalibrationService(cfg, jarvis, bus, params_svc, sessions, flow_engine=flow_engine)
 tls_sidecar = TlsSidecar(cfg)
 
 app.state.cfg = cfg
@@ -133,6 +135,9 @@ app.state.console = console
 app.state.pallet_camera = pallet_camera
 app.state.direct_driver = direct_driver
 app.state.params_svc = params_svc
+app.state.calibration = calibration
+console.set_calibration(calibration)
+params_svc.set_calibration(calibration)
 app.state.tls = tls_sidecar
 attach_prewarm_state(app)
 
@@ -159,6 +164,7 @@ app.include_router(routes_robot.router)
 app.include_router(routes_flows.router)
 app.include_router(routes_trace.router)
 app.include_router(routes_console.router)
+app.include_router(routes_calibration.router)
 app.include_router(routes_history.router)
 app.include_router(routes_hmi.router)
 app.include_router(routes_mapping.router)
@@ -209,6 +215,8 @@ async def _shutdown():
         await client.aclose()
     await stop_prewarm(app)
     await console.shutdown()
+    if calibration.is_busy:
+        await calibration.stop("core_shutdown")
     await pallet_camera.stop()
     await state_observer.stop()
     await direct_driver.stop()

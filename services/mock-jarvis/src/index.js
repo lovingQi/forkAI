@@ -215,6 +215,31 @@ function loadParams() {
   try {
     paramsInfo = JSON.parse(fs.readFileSync(path.join(__dirname, '../params/params_info.json'), 'utf8'))
     paramValues = JSON.parse(fs.readFileSync(path.join(__dirname, '../params/values.json'), 'utf8'))
+    if (!paramValues.calibration || typeof paramValues.calibration !== 'object') {
+      paramValues.calibration = {}
+    }
+    const calDefaults = {
+      '0_Front': 4.1,
+      '0_Back': 4.2,
+      wheel_radius: 2300,
+      wheel_base_K: 1190,
+      wheel_base_M: 1190,
+      wheel_offset_Y: 0,
+      AntiClockwise_limit90_left: 0.15,
+      Clockwise_limit90_right: -0.1,
+      auto_cal_enable: true
+    }
+    for (const [k, v] of Object.entries(calDefaults)) {
+      if (paramValues.calibration[k] === undefined) paramValues.calibration[k] = v
+    }
+    if (!paramValues.robot || typeof paramValues.robot !== 'object') paramValues.robot = {}
+    if (paramValues.robot.Zero_encoder === undefined) paramValues.robot.Zero_encoder = 10897223
+    if (paramValues.robot.Max_ForkDis === undefined) paramValues.robot.Max_ForkDis = 644
+    if (paramValues.robot.size_zhoujk === undefined) paramValues.robot.size_zhoujk = 1190
+    if (paramValues.robot.size_zhoujm === undefined) paramValues.robot.size_zhoujm = 1190
+    if (!paramValues.laser || typeof paramValues.laser !== 'object') paramValues.laser = {}
+    if (paramValues.laser.pos_x === undefined) paramValues.laser.pos_x = 1372
+    if (paramValues.laser.pos_th === undefined) paramValues.laser.pos_th = 0
     console.log(`【mock车】已加载参数段 ${Object.keys(paramValues).join(',')}`)
   } catch (e) {
     paramsInfo = {}
@@ -1222,6 +1247,392 @@ const loc3dDebug = {
   mapIndexInvalidResponse: false
 }
 
+// ---- 自动标定模拟（对齐 jarvis-fork JAutoCalibration + JModeForkCalibration） ----
+const VALID_CAL_STEPS = new Set([
+  'CalWheelZero',
+  'CalWheelRadius',
+  'CalWheelBase',
+  'CalWheelBaseHigh',
+  'CalWheelOffsetY',
+  'CalWheelLimit',
+  'CalResetLocation',
+  'CalLaserYaw',
+  'CalLaserX',
+  'CalLidar3dYaw',
+  'CalLidar3dSe2',
+  'CalFork'
+])
+
+const mockCal = {
+  running: false,
+  phase: 'idle',
+  state: 'CalInit',
+  active_step: '',
+  sub_phase: '',
+  progress_pct: 0,
+  countdown_sec: 0,
+  retry_count: 0,
+  retry_max: 0,
+  dry_run: false,
+  pending_lidar3d_apply: false,
+  pending_lidar3d_kind: '',
+  fail_code: '',
+  fail_reason: '',
+  timer: null,
+  tick: 0,
+  totalTicks: 10,
+  lidar3dExt: {
+    x_m: 1.472,
+    y_m: 0.0,
+    yaw_deg: 0.0,
+    delta_x_m: 0.0,
+    delta_y_m: 0.0,
+    delta_yaw_deg: 0.0
+  },
+  pendingLidar3d: { dx: 0, dy: 0, dyaw: 0, bias: 0 },
+  metrics: {
+    front_offset_deg: 0,
+    back_offset_deg: 0,
+    loc_dis_mm: 0,
+    odom_dis_mm: 0,
+    run_index: 0,
+    run_total: 0,
+    direction: '',
+    fork_extend_times: 0,
+    fork_retract_times: 0,
+    fork_total: 10,
+    fork_max_zero_pos: 10897223,
+    fork_max_extend_pos: 644,
+    lidar3d: {}
+  },
+  debug: {
+    stepMs: 900,
+    laser2dNodeReady: true,
+    lidar3dPoseReady: true,
+    failStep: '',
+    failCode: 'calibration_failed',
+    failReason: 'mock injected failure'
+  }
+}
+
+function calibrationPayload() {
+  const autoCalEnable = !!(paramValues.calibration && paramValues.calibration.auto_cal_enable)
+  return {
+    available: true,
+    running: mockCal.running,
+    phase: mockCal.phase,
+    state: mockCal.state,
+    active_step: mockCal.active_step,
+    sub_phase: mockCal.sub_phase,
+    progress_pct: mockCal.progress_pct,
+    countdown_sec: mockCal.countdown_sec,
+    retry_count: mockCal.retry_count,
+    retry_max: mockCal.retry_max,
+    dry_run: mockCal.dry_run,
+    pending_lidar3d_apply: mockCal.pending_lidar3d_apply,
+    pending_lidar3d_kind: mockCal.pending_lidar3d_kind,
+    fail_code: mockCal.fail_code,
+    fail_reason: mockCal.fail_reason,
+    metrics: {
+      ...mockCal.metrics,
+      lidar3d: {
+        ...(mockCal.metrics.lidar3d || {}),
+        cur_x_m: mockCal.lidar3dExt.x_m,
+        cur_y_m: mockCal.lidar3dExt.y_m,
+        cur_yaw_deg: mockCal.lidar3dExt.yaw_deg,
+        cur_delta_x_m: mockCal.lidar3dExt.delta_x_m,
+        cur_delta_y_m: mockCal.lidar3dExt.delta_y_m,
+        cur_delta_yaw_deg: mockCal.lidar3dExt.delta_yaw_deg
+      }
+    },
+    readiness: {
+      laser2d_node_ready: !!mockCal.debug.laser2dNodeReady,
+      lidar3d_pose_ready: !!mockCal.debug.lidar3dPoseReady,
+      lidar3d_pose_age_ms: mockCal.debug.lidar3dPoseReady ? 45 : -1,
+      auto_cal_enable: autoCalEnable,
+      fork_cal_available: true
+    }
+  }
+}
+
+function stopMockCalibration(reason = 'stopped_by_user') {
+  if (mockCal.timer) {
+    clearInterval(mockCal.timer)
+    mockCal.timer = null
+  }
+  const wasRunning = mockCal.running
+  mockCal.running = false
+  mockCal.state = 'CalInit'
+  mockCal.countdown_sec = 0
+  if (wasRunning) {
+    mockCal.phase = 'stopped'
+    mockCal.sub_phase = 'stopped'
+    mockCal.fail_code = 'stopped'
+    mockCal.fail_reason = reason || 'stopped_by_user'
+    state.mode = 'Stop'
+    state.substatus = '已停止'
+    state.vel = [0, 0, 0]
+    state.steer_angle = 0
+    state.wheel_speed = 0
+  }
+}
+
+function finishMockCalibrationStep(step) {
+  if (mockCal.timer) {
+    clearInterval(mockCal.timer)
+    mockCal.timer = null
+  }
+  if (mockCal.debug.failStep && mockCal.debug.failStep === step) {
+    mockCal.running = false
+    mockCal.phase = 'failed'
+    mockCal.state = 'CalFailed'
+    mockCal.sub_phase = 'failed'
+    mockCal.fail_code = mockCal.debug.failCode || 'calibration_failed'
+    mockCal.fail_reason = mockCal.debug.failReason || 'mock injected failure'
+    state.mode = 'Stop'
+    state.vel = [0, 0, 0]
+    state.steer_angle = 0
+    return
+  }
+
+  // 写入各步骤标定结果（对齐真车参数段与单位）
+  const cal = paramValues.calibration
+  const rob = paramValues.robot
+  const las = paramValues.laser
+  if (step === 'CalWheelZero') {
+    cal['0_Front'] = Number(((Number(cal['0_Front']) || 4.1) + 0.18).toFixed(2))
+    cal['0_Back'] = Number(((Number(cal['0_Back']) || 4.2) - 0.12).toFixed(2))
+    mockCal.metrics.front_offset_deg = 0.04
+    mockCal.metrics.back_offset_deg = 0.03
+  } else if (step === 'CalWheelRadius') {
+    cal.wheel_radius = Math.round((Number(cal.wheel_radius) || 2300) + 14)
+    mockCal.metrics.loc_dis_mm = 1003.4
+    mockCal.metrics.odom_dis_mm = 998.1
+  } else if (step === 'CalWheelBase') {
+    const nextK = Math.round((Number(cal.wheel_base_K) || 1190) + 6)
+    cal.wheel_base_K = nextK
+    rob.size_zhoujk = nextK
+    if (String(rob.robot_sub_type || 'R1500') !== 'P1500') {
+      cal.wheel_base_M = nextK
+      rob.size_zhoujm = nextK
+    }
+  } else if (step === 'CalWheelBaseHigh') {
+    const nextM = Math.round((Number(cal.wheel_base_M) || 1190) + 10)
+    cal.wheel_base_M = nextM
+    rob.size_zhoujm = nextM
+    state.fork_height = 75
+  } else if (step === 'CalWheelLimit') {
+    cal.AntiClockwise_limit90_left = Number(((Number(cal.AntiClockwise_limit90_left) || 0.15) + 0.34).toFixed(2))
+    cal.Clockwise_limit90_right = Number(((Number(cal.Clockwise_limit90_right) || -0.1) - 0.28).toFixed(2))
+  } else if (step === 'CalLaserYaw') {
+    las.pos_th = Number(((Number(las.pos_th) || 0) + 0.42).toFixed(2))
+  } else if (step === 'CalLaserX') {
+    las.pos_x = Math.round((Number(las.pos_x) || 1372) + 14)
+  } else if (step === 'CalLidar3dYaw') {
+    const oldYaw = Number(mockCal.lidar3dExt.delta_yaw_deg) || 0
+    const bias = 1.52
+    const newYaw = Number((oldYaw + bias).toFixed(4))
+    const applied = !mockCal.dry_run
+    if (applied) mockCal.lidar3dExt.delta_yaw_deg = newYaw
+    mockCal.pending_lidar3d_apply = !applied
+    mockCal.pending_lidar3d_kind = applied ? '' : 'yaw'
+    mockCal.pendingLidar3d = { dx: mockCal.lidar3dExt.delta_x_m, dy: mockCal.lidar3dExt.delta_y_m, dyaw: newYaw, bias }
+    mockCal.metrics.lidar3d = {
+      kind: 'yaw',
+      ok: true,
+      applied,
+      measured_bias_deg: bias,
+      yaw_std_deg: 0.11,
+      dir_diff_deg: 0.16,
+      valid_runs: 4,
+      used_runs: 4,
+      total_runs: 4,
+      old_delta_yaw_deg: oldYaw,
+      new_delta_yaw_deg: newYaw,
+      reject_reason: ''
+    }
+  } else if (step === 'CalLidar3dSe2') {
+    const newDx = Number(((Number(mockCal.lidar3dExt.delta_x_m) || 0) + 0.014).toFixed(4))
+    const newDy = Number(((Number(mockCal.lidar3dExt.delta_y_m) || 0) - 0.008).toFixed(4))
+    const bias = 1.54
+    const newDyaw = Number(((Number(mockCal.lidar3dExt.delta_yaw_deg) || 0) + bias).toFixed(4))
+    const applied = !mockCal.dry_run
+    if (applied) {
+      mockCal.lidar3dExt.delta_x_m = newDx
+      mockCal.lidar3dExt.delta_y_m = newDy
+      mockCal.lidar3dExt.delta_yaw_deg = newDyaw
+    }
+    mockCal.pending_lidar3d_apply = !applied
+    mockCal.pending_lidar3d_kind = applied ? '' : 'se2'
+    mockCal.pendingLidar3d = { dx: newDx, dy: newDy, dyaw: newDyaw, bias }
+    mockCal.metrics.lidar3d = {
+      kind: 'se2',
+      ok: true,
+      applied,
+      measured_bias_deg: bias,
+      yaw_std_deg: 0.12,
+      dir_diff_deg: 0.18,
+      valid_runs: 4,
+      used_runs: 4,
+      trans_change_x_m: 0.014,
+      trans_change_y_m: -0.008,
+      rot_rms_m: 0.009,
+      rot_dir_diff_m: 0.016,
+      new_delta_x_m: newDx,
+      new_delta_y_m: newDy,
+      new_delta_yaw_deg: newDyaw,
+      reject_reason: ''
+    }
+  } else if (step === 'CalFork') {
+    rob.Zero_encoder = Math.round((Number(rob.Zero_encoder) || 10897223) + 17)
+    rob.Max_ForkDis = Math.round((Number(rob.Max_ForkDis) || 644) + 4)
+    mockCal.metrics.fork_extend_times = 10
+    mockCal.metrics.fork_retract_times = 10
+    mockCal.metrics.fork_max_zero_pos = rob.Zero_encoder
+    mockCal.metrics.fork_max_extend_pos = rob.Max_ForkDis
+    state.fork_cur_dis = 0
+  }
+
+  mockCal.running = false
+  mockCal.phase = 'succeeded'
+  mockCal.state = 'CalSucceed'
+  mockCal.sub_phase = 'done'
+  mockCal.progress_pct = 100
+  mockCal.countdown_sec = 0
+  state.mode = 'Stop'
+  state.substatus = '待命'
+  state.vel = [0, 0, 0]
+  state.steer_angle = 0
+  state.wheel_speed = 0
+}
+
+function startMockCalibration(packet) {
+  if (mockCal.running) return { succeed: false, error: 'calibration_already_running' }
+  if (loc3d.switch_active || loc3d.map_loading) return { succeed: false, error: 'loc3d_map_loading' }
+  if (!state.motor || alarmOf() === 'estop') return { succeed: false, error: 'estop_or_motor_disabled' }
+  if (state.charing) return { succeed: false, error: 'vehicle_charging' }
+  if (!state.auto_mode) return { succeed: false, error: 'manual_mode' }
+  if (isMoving()) return { succeed: false, error: 'robot_moving' }
+
+  const step = String(packet?.step || '').trim()
+  if (!VALID_CAL_STEPS.has(step)) return { succeed: false, error: 'invalid_calibration_step' }
+  const opts = packet && typeof packet.options === 'object' ? packet.options : packet || {}
+  const subType = String(paramValues.robot?.robot_sub_type || 'R1500')
+  if (step === 'CalWheelBaseHigh' && subType !== 'P1500') {
+    return { succeed: false, error: 'step_only_for_p1500' }
+  }
+  if (typeof opts.auto_cal_enable === 'boolean') {
+    paramValues.calibration.auto_cal_enable = opts.auto_cal_enable
+  }
+  let writeConfig = true
+  if (typeof opts.write_config === 'boolean') writeConfig = opts.write_config
+  if (typeof opts.dry_run === 'boolean') writeConfig = !opts.dry_run
+
+  mockCal.running = true
+  mockCal.phase = 'running'
+  mockCal.state = step
+  mockCal.active_step = step
+  mockCal.sub_phase = 'starting'
+  mockCal.progress_pct = 0
+  mockCal.countdown_sec = 0
+  mockCal.retry_count = 0
+  mockCal.retry_max = step === 'CalWheelZero' ? 5 : step === 'CalLaserYaw' || step === 'CalLaserX' ? 3 : 0
+  mockCal.dry_run = !writeConfig
+  mockCal.fail_code = ''
+  mockCal.fail_reason = ''
+  mockCal.tick = 0
+  mockCal.totalTicks = 8
+  if (step === 'CalFork') {
+    mockCal.metrics.fork_extend_times = 0
+    mockCal.metrics.fork_retract_times = 0
+  }
+  // 任何新步骤启动均清空陈旧 3D 质检卡与待应用标记
+  mockCal.pending_lidar3d_apply = false
+  mockCal.pending_lidar3d_kind = ''
+  mockCal.metrics.lidar3d = {}
+
+  state.mode = step === 'CalFork' ? 'ModeForkCalibration' : 'ModeAutoCalibration'
+  state.substatus = '标定中'
+
+  const tickMs = Math.max(40, Math.round((mockCal.debug.stepMs || 900) / mockCal.totalTicks))
+  mockCal.timer = setInterval(() => {
+    if (!mockCal.running) return
+    if (!state.motor || alarmOf() === 'estop') {
+      stopMockCalibration('estop_or_motor_disabled')
+      return
+    }
+    if (state.charing) {
+      stopMockCalibration('vehicle_charging')
+      return
+    }
+    if (!state.auto_mode) {
+      stopMockCalibration('manual_mode')
+      return
+    }
+    mockCal.tick += 1
+    const f = Math.min(1, mockCal.tick / mockCal.totalTicks)
+    mockCal.progress_pct = Math.min(99, Math.round(f * 100))
+
+    if (step === 'CalWheelLimit') {
+      if (f < 0.3) {
+        mockCal.sub_phase = 'rotate_left'
+        mockCal.countdown_sec = 0
+        state.steer_angle = 90
+      } else if (f < 0.72) {
+        mockCal.sub_phase = 'wait_60s'
+        mockCal.countdown_sec = Math.max(1, Math.ceil(((0.72 - f) / 0.42) * 60))
+        state.steer_angle = 0
+      } else {
+        mockCal.sub_phase = 'rotate_right'
+        mockCal.countdown_sec = 0
+        state.steer_angle = -90
+      }
+    } else if (step === 'CalLidar3dSe2') {
+      if (f < 0.58) {
+        mockCal.sub_phase = 'se2_straight_settle'
+        mockCal.metrics.run_index = Math.min(4, Math.max(1, Math.ceil((f / 0.58) * 4)))
+        mockCal.metrics.run_total = 4
+        mockCal.metrics.direction = mockCal.metrics.run_index % 2 === 1 ? 'FWD' : 'BACK'
+        state.vel = [mockCal.metrics.direction === 'FWD' ? 300 : -300, 0, 0]
+        state.steer_angle = 0
+      } else {
+        mockCal.sub_phase = 'se2_rotation'
+        mockCal.metrics.run_index = f < 0.79 ? 1 : 2
+        mockCal.metrics.run_total = 2
+        mockCal.metrics.direction = mockCal.metrics.run_index === 1 ? 'CCW' : 'CW'
+        state.vel = [0, 0, mockCal.metrics.run_index === 1 ? 0.17 : -0.17]
+        state.steer_angle = 90
+      }
+    } else if (step === 'CalLidar3dYaw') {
+      mockCal.sub_phase = 'static_start_settle'
+      mockCal.metrics.run_index = Math.min(4, Math.max(1, Math.ceil(f * 4)))
+      mockCal.metrics.run_total = 4
+      mockCal.metrics.direction = mockCal.metrics.run_index % 2 === 1 ? 'FWD' : 'BACK'
+      state.vel = [mockCal.metrics.direction === 'FWD' ? 300 : -300, 0, 0]
+    } else if (step === 'CalFork') {
+      const cyc = Math.min(10, Math.max(1, Math.ceil(f * 10)))
+      const ext = mockCal.tick % 2 === 1
+      mockCal.sub_phase = ext ? 'fork_extending' : 'fork_retracting'
+      mockCal.metrics.fork_extend_times = ext ? cyc : Math.max(0, cyc - 1)
+      mockCal.metrics.fork_retract_times = ext ? Math.max(0, cyc - 1) : cyc
+      state.fork_cur_dis = ext ? 620 : 10
+    } else if (step === 'CalWheelBase' || step === 'CalWheelBaseHigh') {
+      mockCal.sub_phase = 'rotating_1800'
+      state.steer_angle = 90
+      if (step === 'CalWheelBaseHigh') state.fork_height = f > 0.85 ? 75 : 210
+    } else {
+      mockCal.sub_phase = 'running'
+      state.vel = [100, 0, 0]
+    }
+
+    if (mockCal.tick >= mockCal.totalTicks) {
+      finishMockCalibrationStep(step)
+    }
+  }, tickMs)
+
+  return { succeed: true, status: calibrationPayload() }
+}
+
 function writeStrictMapIndex(entry, loadedName) {
   if (loc3dDebug.indexSaveFailed) return false
   try {
@@ -1301,6 +1712,7 @@ function lowPayload() {
     map_name: state.map_name,
     localization_mode: state.localization_mode,
     ...(state.omitLocalizationState ? {} : { localization_state: loc3dPayload() }),
+    calibration: calibrationPayload(),
     score: state.score,
     battery: state.battery,
     charing: state.charing,
@@ -1516,6 +1928,7 @@ function handleControl(action, payload) {
       break
     }
     case 'stop':
+      stopMockCalibration('stop_command')
       if (forkTimer) {
         clearInterval(forkTimer)
         forkTimer = null
@@ -1532,8 +1945,10 @@ function handleControl(action, payload) {
       break
     case 'motor':
       state.motor = !(p.flag === false || p.flag === 0)
-      if (!state.motor) state.alarm = 'estop'
-      else {
+      if (!state.motor) {
+        state.alarm = 'estop'
+        stopMockCalibration('estop_or_motor_disabled')
+      } else {
         if (state.alarm === 'estop') state.alarm = 'normal'
         if (state.truck_state === 'estop') state.truck_state = 'none'
       }
@@ -1974,6 +2389,85 @@ const server = http.createServer((req, res) => {
       map_name: state.map_name,
       ...loc3dPayload()
     })
+  }
+  if (req.method === 'GET' && path === '/api/calibration/status') {
+    return sendJson(res, 200, calibrationPayload())
+  }
+  if (
+    req.method === 'POST' &&
+    (path === '/api/calibration/start' ||
+      path === '/api/calibration/stop' ||
+      path === '/api/calibration/reset' ||
+      path === '/api/calibration/apply_lidar3d' ||
+      path === '/api/debug/calibration')
+  ) {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      let p = {}
+      try {
+        p = body ? JSON.parse(body) : {}
+      } catch {
+        /* ignore */
+      }
+      if (path === '/api/calibration/start') {
+        return sendJson(res, 200, startMockCalibration(p))
+      }
+      if (path === '/api/calibration/stop') {
+        stopMockCalibration(String(p.reason || 'stopped_by_user'))
+        return sendJson(res, 200, { succeed: true, status: calibrationPayload() })
+      }
+      if (path === '/api/calibration/reset') {
+        if (mockCal.running) return sendJson(res, 200, { succeed: false, error: 'calibration_running' })
+        mockCal.phase = 'idle'
+        mockCal.state = 'CalInit'
+        mockCal.active_step = ''
+        mockCal.sub_phase = ''
+        mockCal.progress_pct = 0
+        mockCal.countdown_sec = 0
+        mockCal.fail_code = ''
+        mockCal.fail_reason = ''
+        mockCal.pending_lidar3d_apply = false
+        mockCal.pending_lidar3d_kind = ''
+        mockCal.metrics.lidar3d = {}
+        return sendJson(res, 200, { succeed: true, status: calibrationPayload() })
+      }
+      if (path === '/api/calibration/apply_lidar3d') {
+        if (mockCal.running) return sendJson(res, 200, { succeed: false, error: 'calibration_running' })
+        if (!mockCal.pending_lidar3d_apply) return sendJson(res, 200, { succeed: false, error: 'no_pending_lidar3d_result' })
+        if (mockCal.pending_lidar3d_kind === 'yaw') {
+          mockCal.lidar3dExt.delta_yaw_deg = mockCal.pendingLidar3d.dyaw
+        } else {
+          mockCal.lidar3dExt.delta_x_m = mockCal.pendingLidar3d.dx
+          mockCal.lidar3dExt.delta_y_m = mockCal.pendingLidar3d.dy
+          mockCal.lidar3dExt.delta_yaw_deg = mockCal.pendingLidar3d.dyaw
+        }
+        mockCal.pending_lidar3d_apply = false
+        if (mockCal.metrics.lidar3d) mockCal.metrics.lidar3d.applied = true
+        return sendJson(res, 200, { succeed: true, restart_required: true, status: calibrationPayload() })
+      }
+      // /api/debug/calibration
+      if (p.reset) {
+        stopMockCalibration('debug_reset')
+        mockCal.phase = 'idle'
+        mockCal.fail_code = ''
+        mockCal.fail_reason = ''
+        mockCal.pending_lidar3d_apply = false
+        mockCal.debug.stepMs = 900
+        mockCal.debug.laser2dNodeReady = true
+        mockCal.debug.lidar3dPoseReady = true
+        mockCal.debug.failStep = ''
+      }
+      if (p.step_ms !== undefined) mockCal.debug.stepMs = Math.max(80, Number(p.step_ms) || 900)
+      if (p.laser2d_node_ready !== undefined) mockCal.debug.laser2dNodeReady = !!p.laser2d_node_ready
+      if (p.lidar3d_pose_ready !== undefined) mockCal.debug.lidar3dPoseReady = !!p.lidar3d_pose_ready
+      if (p.fail_step !== undefined) mockCal.debug.failStep = String(p.fail_step || '')
+      if (p.fail_code !== undefined) mockCal.debug.failCode = String(p.fail_code || 'calibration_failed')
+      if (p.fail_reason !== undefined) mockCal.debug.failReason = String(p.fail_reason || 'mock injected failure')
+      if (p.auto_mode !== undefined) state.auto_mode = !!p.auto_mode
+      return sendJson(res, 200, { succeed: true, status: calibrationPayload(), debug: { ...mockCal.debug } })
+    })
+    return
   }
   if (req.method === 'GET' && path === '/api/map') {
     return sendJson(res, 200, { name: state.map_name, data: mapData })

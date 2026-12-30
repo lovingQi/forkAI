@@ -534,6 +534,7 @@ async def run_utterance(
         "wake_ok": wake_ok,
         "text": corrected,
         "auto_localize": getattr(request.app.state, "auto_localize", None),
+        "calibration": getattr(request.app.state, "calibration", None),
     }
 
     if not intent_list:

@@ -425,6 +425,12 @@ class IntentExecutor:
 
         if name == "STOP":
             t0 = time.perf_counter()
+            cal = ctx.get("calibration")
+            if cal is not None and getattr(cal, "is_busy", False):
+                try:
+                    await cal.stop("voice_stop")
+                except Exception:
+                    pass
             engine = self._flow_engine
             if engine is not None and engine.is_busy():
                 try:
@@ -468,8 +474,11 @@ class IntentExecutor:
 
         needs_site = name in MOTION_INTENTS or name in FORK_INTENTS or name in TASK_INTENTS
         if needs_site:
-            # 分级锁定（步骤39）：任务流执行/暂停中，运动级指令拒绝；
+            # 分级锁定（步骤39）：任务流执行/暂停中或自动标定运行中，运动级指令拒绝；
             # STOP/QUERY_*/CONFIRM/CANCEL/对话续答 不受影响
+            cal = ctx.get("calibration")
+            if cal is not None and getattr(cal, "is_busy", False):
+                return _fail_reason("自动标定运行中，禁止执行运动或任务指令")
             engine = self._flow_engine
             if engine is not None and engine.is_busy():
                 return _fail("flow_running", "fail_flow_running")
@@ -1141,6 +1150,9 @@ class IntentExecutor:
         engine = self._flow_engine
         if engine is None:
             return _fail_reason("任务流引擎未就绪")
+        cal = ctx.get("calibration")
+        if cal is not None and getattr(cal, "is_busy", False):
+            return _fail_reason("自动标定运行中，禁止执行语音多步任务")
         if engine.is_busy():
             return _fail("flow_running", "fail_flow_running")
         aloc = ctx.get("auto_localize")
@@ -1823,6 +1835,9 @@ class IntentExecutor:
         """CONFIRM 后统一执行入口；fork/fork_extend/task/inline_flow 执行时仍要求持有现场锁（运动级约束）。
         已保存的 flow 启动与 API 一致不要求现场锁（任务流与点动分级）。"""
         if exec_payload["kind"] == "flow":
+            cal = ctx.get("calibration")
+            if cal is not None and getattr(cal, "is_busy", False):
+                return _fail_reason("自动标定运行中，禁止启动任务流")
             aloc = ctx.get("auto_localize")
             if aloc is not None and getattr(aloc, "is_busy", False):
                 return _fail("auto_localize_busy", "fail_auto_localize_busy")
@@ -1848,6 +1863,9 @@ class IntentExecutor:
             }
         if not self._sessions.has_site(ctx["client_id"]):
             return _fail("no_site", "fail_no_site")
+        cal = ctx.get("calibration")
+        if cal is not None and getattr(cal, "is_busy", False):
+            return _fail_reason("自动标定运行中，禁止执行运动或任务指令")
         aloc = ctx.get("auto_localize")
         if aloc is not None and getattr(aloc, "is_busy", False):
             return _fail("auto_localize_busy", "fail_auto_localize_busy")

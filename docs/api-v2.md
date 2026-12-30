@@ -259,5 +259,19 @@ core 把 `/api/mapping/{path}` 原样转到 `http://127.0.0.1:19010/api/v1/mappi
 | POST | /api/hmi/localize/auto/confirm | `{sessionId, candidateIndex}`，需本机或现场锁。人工核对轮廓预览并选定候选后，先校验 `map_name`/`localization_mode`/`map_epoch` 并用当前实时主激光复核候选重合度（若预览窗口内车体已位移返回 `409 pose_stale_rescan_required`），再下发 `/api/control/localize` 并闭环验证（`succeeded` / `verify_failed`） |
 | POST | /api/hmi/maps/publish-draft | 将 2D 建图草稿 `{draftId, targetName, overwrite?, activate?}` 规范 `MapRes` 后发布为车端正式地图（严格校验 `draftId` 防路径穿越）。正式地图不开放 `DELETE` 端点 |
 
+## 8. 3D 自动标定工作台（后台调试屏 `/calibration` 与车载屏 `/hmi/calibration`）
+
+全部需要已配对；`start`、`reset`、`apply-lidar3d`、`rollback` 需车载屏本机或持有现场锁（否则 `403 no_site`）；`stop` 任意已配对终端均可随时调用。`POST /api/control/calibration*` 旁路已封堵（返回 `403 use_calibration_api`）。车端 `/api/state` 与 `/ws/low` 透传只读 `calibration` 状态对象；标定进行中与 `/api/control/{drive,autodrive,route_nav,goto,scheduler,routes,localize}` 及 `/api/flows/{id}/start` 严格互斥（`409 calibration_running`）。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | /api/calibration/status | 聚合车端标定状态、11 项步骤目录（底盘 5 项 + 2D 激光 3 项 + 3D 主激光 `CalLidar3dYaw`/`CalLidar3dSe2` + 货叉伸缩 `CalFork`，屏蔽空实现 `CalLaserY`）、实时真实参数值（`calibration`/`robot`/`laser` + `jarvis/sensors/lidars.json`）与节点就绪体检 |
+| POST | /api/calibration/start | `{steps, voiceAlert?, dryRun?, options?}`。`dryRun` 默认 `false`（3D 主激光质检通过后自动备份并写回 `lidars.json`；传 `true` 仅干跑试测）；发车前自动创建参数与 `lidars.json` 快照，按步顺序先播完车载 TTS 安全提醒（离线回退 Piper）再启动车端单步 |
+| POST | /api/calibration/stop | `{reason?}`。立即中止编排并下发车端 `/api/calibration/stop` + `/api/control/stop`（车端 1s 内刹停并唤醒 60s 静置等待） |
+| POST | /api/calibration/reset | 将 `succeeded`/`failed`/`stopped` 复位回 `idle` |
+| POST | /api/calibration/apply-lidar3d | 3D 干跑试测质检通过后，人工确认将缓存的 `delta_x_m/delta_y_m/delta_yaw_deg` 原子写回 `lidars.json` 并标记待重启 `urobot.service` |
+| POST | /api/calibration/rollback | 静止门控下从本次标定前快照一键还原 `calibration`/`robot`/`laser` 与 `lidars.json` |
+| GET | /api/calibration/history | `?limit=30`。返回 `services/core/data/calibration/history.jsonl` 历史记录与参数 Diff |
+
 说明：`POST /api/control/map`、`/api/control/map_mode`、`/api/control/map_index` 直通代理已封堵（均返回 `403 use_hmi_maps`），统一收口至 `/api/hmi/maps/*`。`auto_drive` 路线节点为 `{"cmd":"auto_drive","start_name":"any","goal_name"}`。`wait` 为 `{"cmd":"wait","time"}`，`-1` 表示一直等待。完成判定见 `docs/requirements-v2.2-hmi.md`。事件 `hmi_settings` 在设置保存后广播；事件 `map_switch_started` 在 3D 异步切图受理时广播；事件 `map_changed`（`{name, reloaded, vehicleOnline, sameMap, needRelocalizeHint, indexSaved, ts}`）在切图或重载完成后广播，驱动全站地图视图与站点缓存同步刷新。
 

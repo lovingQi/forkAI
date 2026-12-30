@@ -136,6 +136,7 @@
         >
           {{ pendingRestart.pending ? '重启生效 (待重启)' : '重启导航服务' }}
         </el-button>
+        <el-button @click="router.push('/calibration')">3D 自动标定</el-button>
         <el-button @click="backupOpen = true">备份与恢复</el-button>
         <el-button @click="logOpen = true">修改记录</el-button>
         <el-button @click="rerun">重新运行初始向导</el-button>

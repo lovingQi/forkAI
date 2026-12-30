@@ -190,6 +190,23 @@ class JarvisClient:
     async def get_params(self):
         return await self._get("/api/params", "params")
 
+    async def get_calibration_status(self):
+        return await self._get("/api/calibration/status", "calibration_status")
+
+    async def post_calibration(self, action: str, payload: dict | None = None, timeout: float | None = None):
+        self._state_cache_at = 0.0
+        try:
+            kwargs: dict = {"json": payload or {}}
+            if timeout is not None:
+                kwargs["timeout"] = timeout
+            res = await self._client.post(self._url(f"/api/calibration/{action}"), **kwargs)
+        except httpx.HTTPError as e:
+            raise JarvisError(str(e) or f"jarvis calibration {action} unreachable") from e
+        try:
+            return res.json()
+        except Exception:
+            return {}
+
     async def post_config(self, data: dict):
         """POST /api/config。车端 avoid 段是整段覆盖，调用方需提交合并后的整段。"""
         self._state_cache_at = 0.0

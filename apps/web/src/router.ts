@@ -24,6 +24,7 @@ const router = createRouter({
     { path: '/mapping', name: 'mapping', component: () => import('@/views/MapsWorkspaceView.vue') },
     { path: '/control', name: 'control', component: () => import('@/views/ControlView.vue') },
     { path: '/params', name: 'params', component: () => import('@/views/ParamsView.vue') },
+    { path: '/calibration', name: 'calibration', component: () => import('@/views/CalibrationView.vue') },
     { path: '/diagnosis', name: 'diagnosis', component: () => import('@/views/DiagnosisView.vue') },
     { path: '/flow', name: 'flow', component: () => import('@/views/FlowEditor.vue') },
     { path: '/history', name: 'history', component: () => import('@/views/HistoryView.vue') },
@@ -39,7 +40,8 @@ const router = createRouter({
         { path: 'manual', name: 'hmi-manual', component: () => import('@/hmi/views/HmiManual.vue'), meta: { title: '手动操作' } },
         { path: 'history', name: 'hmi-history', component: () => import('@/hmi/views/HmiHistory.vue'), meta: { title: '任务记录' } },
         { path: 'settings/:section?', name: 'hmi-settings', component: () => import('@/hmi/views/HmiSettings.vue'), meta: { title: '更多设置' } },
-        { path: 'maps', name: 'hmi-maps', component: () => import('@/hmi/views/HmiMaps.vue'), meta: { title: '地图管理' } }
+        { path: 'maps', name: 'hmi-maps', component: () => import('@/hmi/views/HmiMaps.vue'), meta: { title: '地图管理' } },
+        { path: 'calibration', name: 'hmi-calibration', component: () => import('@/hmi/views/HmiCalibration.vue'), meta: { title: '车辆标定' } }
       ]
     }
   ]

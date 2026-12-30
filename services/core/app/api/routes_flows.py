@@ -128,6 +128,12 @@ async def start_flow(flow_id: str, request: Request, client_id: str = Depends(au
             status_code=409,
             content={"succeed": False, "error": "auto_localize_busy", "message": "自动定位校准进行中，禁止启动任务流"},
         )
+    cal = getattr(request.app.state, "calibration", None)
+    if cal is not None and cal.is_busy:
+        return JSONResponse(
+            status_code=409,
+            content={"succeed": False, "error": "calibration_running", "message": "车辆自动标定进行中，禁止启动任务流"},
+        )
     engine = _engine(request)
     sessions = getattr(request.app.state, "sessions", None)
     source_override = "hmi" if (sessions and sessions.is_local(client_id)) else None

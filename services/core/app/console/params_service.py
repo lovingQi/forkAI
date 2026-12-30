@@ -114,12 +114,19 @@ class ParamsService:
         self._store = store
         self._sessions = sessions
         self._flow_engine = flow_engine
+        self._calibration = None
         params = (cfg.get("console") or {}).get("params") or {}
         self._editable_sections = set(params.get("editableSections") or [])
         env_root = os.environ.get("FORKAI_JARVIS_PARAMS_DIR", "").strip()
         cfg_root = str(params.get("jarvisParamsRoot") or "/usr/local/urobot/params").strip()
         self._params_root = Path(env_root or cfg_root)
         self._restart_service = str(params.get("restartService") or "urobot.service").strip() or "urobot.service"
+
+    def set_calibration(self, calibration) -> None:
+        self._calibration = calibration
+
+    def _calibration_running(self) -> bool:
+        return self._calibration is not None and bool(getattr(self._calibration, "is_busy", False))
 
     @property
     def params_root(self) -> Path:
@@ -476,7 +483,7 @@ class ParamsService:
         if _vel_moving(state):
             return True
         mode = str(state.get("mode") or "")
-        return mode not in ("Idle", "Stopped", "")
+        return mode not in ("Idle", "Stop", "Stopped", "")
 
     def _flow_running(self) -> bool:
         fe = self._flow_engine
@@ -558,6 +565,8 @@ class ParamsService:
             return {"ok": False, "status": 403, "error": "no_site"}
         if not confirm:
             return {"ok": False, "status": 400, "error": "confirm_required"}
+        if self._calibration_running():
+            return {"ok": False, "status": 409, "error": "calibration_running"}
         if self._flow_running():
             return {"ok": False, "status": 409, "error": "flow_running"}
         try:
@@ -1046,6 +1055,8 @@ class ParamsService:
             return {"ok": False, "status": 403, "error": "no_site"}
         if not confirm:
             return {"ok": False, "status": 400, "error": "confirm_required"}
+        if self._calibration_running():
+            return {"ok": False, "status": 409, "error": "calibration_running"}
         if self._flow_running():
             return {"ok": False, "status": 409, "error": "flow_running"}
         try:
@@ -1266,6 +1277,8 @@ class ParamsService:
             return {"ok": False, "status": 403, "error": "no_site"}
         if not confirm:
             return {"ok": False, "status": 400, "error": "confirm_required"}
+        if self._calibration_running():
+            return {"ok": False, "status": 409, "error": "calibration_running"}
         if self._flow_running():
             return {"ok": False, "status": 409, "error": "flow_running"}
         saved = self._store.read_backup(backup_id)
@@ -1352,10 +1365,12 @@ class ParamsService:
         return {"ok": True, "kind": "runtime", "backupId": backup_id, "currentBackupId": current_backup}
 
     async def restart_urobot(self, client_id: str, confirm: bool) -> dict:
-        if not self._sessions.has_site(client_id):
+        if not (self._sessions.is_local(client_id) or self._sessions.has_site(client_id)):
             return {"ok": False, "status": 403, "error": "no_site"}
         if not confirm:
             return {"ok": False, "status": 400, "error": "confirm_required"}
+        if self._calibration_running():
+            return {"ok": False, "status": 409, "error": "calibration_running"}
         if self._flow_running():
             return {"ok": False, "status": 409, "error": "flow_running"}
         try:

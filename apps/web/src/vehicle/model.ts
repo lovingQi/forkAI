@@ -6,10 +6,27 @@ import modelUrl from '@/assets/vehicle/r15-forklift.glb?url'
 export const SCREEN_NODE = 'MT070H-BLANK-JW001 触摸屏-1'
 export const LOAD_WHEEL_NODE = 'R1500-15-000 负载轮安装'
 export const DRIVE_WHEEL_NODE = 'HL254-AC2500-48-19-SM05 舵轮总成-1'
+export const LASER_2D_NODE = 'LE-50821 激光雷达(兴颂)-1'
+export const LIDAR_3D_NODE = 'mid-360S-1'
+export const FORK_NODE_NAMES = [
+  'R1500W-57-100 货叉焊接总成',
+  '镜向R1500W-57-100 货叉焊接总成',
+  'R15V2.0-54-002 滑架总成'
+] as const
+export const MAST_INNER_NODE = 'R1500-52-001 内门架'
 export const TAIL_LIMIT_Z = 1.686
 export const MISPLACED_MARGIN = 0.05
 export const FALLBACK_LOAD_WHEEL_Z = 0
 export const FALLBACK_DRIVE_WHEEL_Z = 1.435
+
+export interface VehicleCalibrationParts {
+  driveWheel: THREE.Object3D | null
+  loadWheels: THREE.Object3D[]
+  laser2d: THREE.Object3D | null
+  lidar3d: THREE.Object3D | null
+  forks: THREE.Object3D[]
+  mastInner: THREE.Object3D | null
+}
 
 export interface VehicleModel {
   root: THREE.Group
@@ -17,6 +34,7 @@ export interface VehicleModel {
   screen: THREE.Mesh
   loadWheelZ: number
   driveWheelZ: number
+  parts: VehicleCalibrationParts
 }
 
 let cachedBytes: Promise<ArrayBuffer> | null = null
@@ -39,6 +57,25 @@ function named(root: THREE.Object3D, name: string): THREE.Object3D {
   })
   if (!found) throw new Error(`车辆模型缺少 ${name}`)
   return found
+}
+
+function namedOptional(root: THREE.Object3D, name: string): THREE.Object3D | null {
+  let found: THREE.Object3D | null = null
+  root.traverse((child) => {
+    if (found) return
+    if (child.name === name || child.userData.name === name) found = child
+  })
+  return found
+}
+
+function namedAll(root: THREE.Object3D, names: readonly string[]): THREE.Object3D[] {
+  const set = new Set(names)
+  const list: THREE.Object3D[] = []
+  root.traverse((child) => {
+    const nm = String(child.userData.name || child.name || '')
+    if (set.has(nm) || set.has(child.name)) list.push(child)
+  })
+  return list
 }
 
 function worldBox(object: THREE.Object3D): THREE.Box3 {
@@ -97,12 +134,21 @@ export async function loadVehicleModel(): Promise<VehicleModel> {
   const bounds = worldBox(root)
   const loadBox = worldBox(named(root, LOAD_WHEEL_NODE))
   const driveBox = worldBox(named(root, DRIVE_WHEEL_NODE))
+  const parts: VehicleCalibrationParts = {
+    driveWheel: namedOptional(root, DRIVE_WHEEL_NODE),
+    loadWheels: namedAll(root, [LOAD_WHEEL_NODE]),
+    laser2d: namedOptional(root, LASER_2D_NODE),
+    lidar3d: namedOptional(root, LIDAR_3D_NODE),
+    forks: namedAll(root, FORK_NODE_NAMES),
+    mastInner: namedOptional(root, MAST_INNER_NODE)
+  }
   return {
     root,
     bounds,
     screen: thinnestMesh(named(root, SCREEN_NODE)),
     loadWheelZ: loadBox.isEmpty() ? FALLBACK_LOAD_WHEEL_Z : (loadBox.min.z + loadBox.max.z) / 2,
-    driveWheelZ: driveBox.isEmpty() ? FALLBACK_DRIVE_WHEEL_Z : (driveBox.min.z + driveBox.max.z) / 2
+    driveWheelZ: driveBox.isEmpty() ? FALLBACK_DRIVE_WHEEL_Z : (driveBox.min.z + driveBox.max.z) / 2,
+    parts
   }
 }
 

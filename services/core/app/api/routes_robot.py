@@ -172,17 +172,25 @@ async def control(action: str, request: Request, client_id: str = Depends(auth))
         return JSONResponse(status_code=403, content={"succeed": False, "error": "use_console"})
     if action in ("map", "map_mode", "map_index"):
         return JSONResponse(status_code=403, content={"succeed": False, "error": "use_hmi_maps"})
+    if action.startswith("calibration"):
+        return JSONResponse(status_code=403, content={"succeed": False, "error": "use_calibration_api"})
     if action == "dock":
         return JSONResponse(status_code=410, content={"succeed": False, "error": "deprecated_use_charge"})
     if action in _AUTO_LOC_BLOCKED_ACTIONS:
         aloc = getattr(request.app.state, "auto_localize", None)
         if aloc is not None and aloc.is_busy:
             return _reject(409, "auto_localize_busy", "自动定位校准进行中，禁止并发控制指令")
+        cal = getattr(request.app.state, "calibration", None)
+        if cal is not None and cal.is_busy:
+            return _reject(409, "calibration_running", "车辆自动标定进行中，禁止并发控制指令")
     # drive requires site
     if action == "drive":
         if not request.app.state.sessions.has_site(client_id):
             return JSONResponse(status_code=403, content={"succeed": False, "error": "no_site"})
     if action == "stop":
+        cal = getattr(request.app.state, "calibration", None)
+        if cal is not None and cal.is_busy:
+            await cal.stop("stop_command")
         await request.app.state.watchdog.stop(False)
         return {"succeed": True}
     if action in _MANUAL_BLOCKED_ACTIONS and await check_manual_mode(request.app.state.jarvis):

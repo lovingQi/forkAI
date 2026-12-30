@@ -62,6 +62,12 @@ class AlarmMonitor:
                             await flow_engine.abort_on_estop("车端触发急停，任务流已安全中止")
                         except Exception as e:
                             print(f"[forkai-core] 急停联动中止任务流失败: {e}", flush=True)
+                    calibration = getattr(self._app.state, "calibration", None)
+                    if calibration is not None and calibration.is_busy:
+                        try:
+                            await calibration.stop("estop")
+                        except Exception as e:
+                            print(f"[forkai-core] 急停联动中止自动标定失败: {e}", flush=True)
                     text = render("alarm_estop_exit")
                     spoken = {}
                     try:

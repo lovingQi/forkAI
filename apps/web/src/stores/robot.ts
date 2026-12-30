@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 import { RobotWs } from '@/api/ws'
 import { getState, getMap, getParamsInfo } from '@/api/http'
 import { getActiveMapPointProfiles, type PointCraftProfile } from '@/hmi/api/hmi'
+import type { VehicleCalibrationSnapshot } from '@/api/calibration'
 import { config } from '@/config'
 import {
   emptyVehicleFaults,
@@ -261,6 +262,7 @@ export const useRobotStore = defineStore('robot', {
     localizationState: null as LocalizationStateSnapshot | null,
     localizationStateReceivedAt: 0,
     lastLocStateSuccessAtMs: 0,
+    calibration: null as VehicleCalibrationSnapshot | null,
     mapVersion: 0,
     mapListVersion: 0,
     score: 0,
@@ -519,6 +521,9 @@ export const useRobotStore = defineStore('robot', {
           this.localizationState = null
           this.localizationStateReceivedAt = Date.now()
         }
+      }
+      if (msg.calibration && typeof msg.calibration === 'object') {
+        this.calibration = msg.calibration as VehicleCalibrationSnapshot
       }
       if (msg.score !== undefined && this.score !== msg.score) this.score = msg.score
       if (msg.battery !== undefined && this.battery !== msg.battery) this.battery = msg.battery

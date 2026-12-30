@@ -281,12 +281,13 @@ cmd 与 JMode 处理者对应（源码 AddTask 注册）：`drive/safedrive`→J
 | alarm | string | `normal/estop/lost/stuck`：电机未使能或 flt `TruckState::EStop`→estop；status 含 "lost"→lost；flt 车型 `Front/Back/Side/Left/RightTruck`→stuck；其余 status 含 brake/stuck→stuck（`JWebService.cpp:499-538`） |
 | truck_state | string | 只读透传 `mActSecure->GetTruckState()`：`none` / `front`（车头舵轮侧）/ `back`（货叉插齿侧）/ `left` / `right` / `side` / `estop`；非 `flt` 车型为 `none`；兼容老车端缺省此字段（`JWebService.cpp:474-538`）。注：`JActSecure` 为单值枚举而非位掩码，多方向受阻时按 `front > back > left > right` 报主方向 |
 | faults | object | 只读结构化故障快照（`JWebService::AppendFaults`，兼容老车端缺省）：`active[]`（合并 `PrintErrorLog` 运行态 `ERROR05xx~09xx`/激光初始化失败 `ERROR0511` 与 `JFault::GetFault()` 非 `E0000` 底层 `ucore`/设备故障，已按 `code` 去重，每项 `{code,source,level,detail,ts}`）；`task_error`（`PrintErrorLog` 最新未复位任务错 `{seq,code,detail,ts,level}` 或 `null`，`seq` 单调递增用于识别本次任务新错）；`last_route_result`（源自 `JRoutes::GetRouteChangeRecord()` 最新非 `TEMP_DEFAULT` 终态 `{seq,routes,state:"SUCCESS"\|"FAIL"\|"INTERRUPT",mode,ts}` 或 `null`） |
+| calibration | object | 可选自动标定实时状态快照（`JWebService::AppendCalibration` + `JAutoCalibration::GetStatusJson()`，零磁盘 I/O 读取内存缓存）：含 `available`、`running`、`phase`（`idle/running/succeeded/failed/stopped`）、`state`、`active_step`、`sub_phase`、`progress_pct`、`countdown_sec`（`CalWheelLimit` 60s 可中断回稳倒计时）、`dry_run`、`pending_lidar3d_apply`、`fail_code`/`fail_reason`、`metrics`（含 `fork_extend_times`/`fork_retract_times` 与 `lidar3d` 质检指标和 `cur_delta_*`）及 `readiness`（`laser2d_node_ready`/`lidar3d_pose_ready`/`auto_cal_enable`/`fork_cal_available`）。车端另暴露 `GET /api/calibration/status` 与 `POST /api/calibration/{start,stop,reset,apply_lidar3d}`；`forkai-core` 封堵 `/api/control/calibration*` 直通，统一由 `CalibrationService` 收口至 `/api/calibration/*`（含按步语音安全播报、自动快照/回滚、全链路运动/任务/切图/配参双向互斥与停机/急停联动） |
 
 ### 7.6 WS /ws/high 与 /ws/low（JWebHttpServer.cpp、JWebService.cpp:78-112）
 
 - 内嵌 CivetWeb 推送，文本帧 JSON，入站数据忽略。
 - `/ws/high`（默认 10Hz）：`{type:"high", vel, pose, steer_angle?, wheel_speed?, laser_data, path_points, route_plan, pallet_detect?, clearances, robot_size}`（BuildHighFreqState，:78-118）。`laser_data` 为 `{size, data}`，`data[]` 每项含 `name`、`num`、`points`（全局毫米整数 `"x y"` 串）。`GET /api/state` 的全量状态同样包含这份 `laser_data` 与 `pallet_detect`。
-- `/ws/low`（默认 1Hz）：`{type:"low", 基础状态 + current_routes + IO + fork_info + alarm + truck_state + faults + cognition?}`（BuildLowFreqState，:98-112）。
+- `/ws/low`（默认 1Hz）：`{type:"low", 基础状态 + current_routes + IO + fork_info + alarm + truck_state + faults + calibration? + cognition?}`（BuildLowFreqState，:98-112）。
 - 频率由 `Start(port, highHz, lowHz)` 参数决定（:22-29）。
 
 ### 7.7 协议风险与待复核清单
@@ -374,6 +375,7 @@ cmd 与 JMode 处理者对应（源码 AddTask 注册）：`drive/safedrive`→J
 | `scripts/week4_voice_flow_test.py` | 语音触发/模糊匹配/断网续跑/急停/快照/配对码 | mock+core+llama | E2（会重启 mock 与 core） |
 | `scripts/soak_test.py` | 随机指令长跑 + 故障注入 | mock+core | E2 |
 | `scripts/auto_localize_test.py` | 纯 NumPy 主激光 `laser` 轮廓匹配（含 120m 大图/对称/走廊）+ 3D fail-closed 安全门控 + TOCTOU + 闭环防假成功（27 项） | 无 | E1+E2 |
+| `scripts/calibration_test.py` | 3D 自动标定全链路回归（11 步含 3D SE(2) 默认自动写入/干跑应用、`CalFork`、语音播报、回滚、全链路互斥、软停/语音停、手动/充电拦截、车载屏本机重启权限，34 项） | mock+core | E2 |
 | `apps/web/scripts/localization_unit_test.mjs` | Traverse 3D 7 阶段、`available=false`（含首次无成功记录）、降级与评分归一化（9 项） | Node≥20 | E1 |
 | `tests/e2e`（Playwright，Node≥20） | 配对/现场锁/文本语音/PTT 链路/流程编辑器/急停 UI/车载屏 HMI/2D-3D 地图模式/定位状态与一键自动定位闭环 | 前端已 build + mock+core | E3（04 不验识别文本；05 标注未完整验证） |
 | 前端 typecheck + build | `npm run typecheck/build -w @forkai/web`（**不用根 build**，含冻结 V1） | — | E0 |

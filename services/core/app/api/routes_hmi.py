@@ -222,6 +222,12 @@ async def hmi_fault_catalog(_client_id: str = Depends(auth)):
 
 @router.post("/api/hmi/run-adhoc")
 async def run_adhoc(request: Request, _client_id: str = Depends(auth)):
+    cal = getattr(request.app.state, "calibration", None)
+    if cal is not None and cal.is_busy:
+        return JSONResponse(
+            status_code=409,
+            content={"succeed": False, "error": "calibration_running", "message": "自动标定运行中，禁止启动任务"},
+        )
     if _auto_loc(request).is_busy:
         return JSONResponse(
             status_code=409,
@@ -559,6 +565,12 @@ async def hmi_auto_localize(request: Request, client_id: str = Depends(auth)):
         if denied:
             return denied
 
+    cal = getattr(request.app.state, "calibration", None)
+    if cal is not None and cal.is_busy:
+        return JSONResponse(
+            status_code=409,
+            content={"succeed": False, "error": "calibration_running", "message": "自动标定运行中，禁止执行自动定位校准"},
+        )
     coord = _auto_loc(request)
     if coord.is_busy:
         return JSONResponse(
@@ -707,6 +719,12 @@ async def hmi_auto_localize_confirm(request: Request, client_id: str = Depends(a
     except (TypeError, ValueError):
         return JSONResponse(status_code=400, content={"succeed": False, "error": "invalid_params", "message": "candidateIndex 必须为整数"})
 
+    cal = getattr(request.app.state, "calibration", None)
+    if cal is not None and cal.is_busy:
+        return JSONResponse(
+            status_code=409,
+            content={"succeed": False, "error": "calibration_running", "message": "自动标定运行中，禁止确认重定位"},
+        )
     coord = _auto_loc(request)
     if coord.is_busy:
         return JSONResponse(
@@ -1033,6 +1051,12 @@ def _normalize_loc3d_state(raw: dict | None) -> dict:
 
 
 async def _activate_vehicle_map(request: Request, raw_name: str, *, reload_3d: bool = False) -> JSONResponse | dict:
+    cal = getattr(request.app.state, "calibration", None)
+    if cal is not None and cal.is_busy:
+        return JSONResponse(
+            status_code=409,
+            content={"succeed": False, "error": "calibration_running", "message": "自动标定运行中，禁止切换或重载地图"},
+        )
     if _auto_loc(request).is_busy:
         return JSONResponse(
             status_code=409,
@@ -1326,6 +1350,12 @@ async def hmi_set_map_mode(request: Request, client_id: str = Depends(auth)):
     denied = _need_map_write_access(request, client_id)
     if denied:
         return denied
+    cal = getattr(request.app.state, "calibration", None)
+    if cal is not None and cal.is_busy:
+        return JSONResponse(
+            status_code=409,
+            content={"succeed": False, "error": "calibration_running", "message": "自动标定运行中，禁止切换定位模式"},
+        )
     if _auto_loc(request).is_busy:
         return JSONResponse(
             status_code=409,

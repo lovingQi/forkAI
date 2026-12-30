@@ -88,7 +88,14 @@ class ConsoleController:
         self._fork_busy = False
         self._fork_gen = 0
         self._guard: asyncio.Task | None = None
+        self._calibration = None
         self._lock = asyncio.Lock()
+
+    def set_calibration(self, calibration) -> None:
+        self._calibration = calibration
+
+    def _calibration_busy(self) -> bool:
+        return self._calibration is not None and bool(getattr(self._calibration, "is_busy", False))
 
     def status(self) -> dict:
         fork_info = getattr(self._jarvis, "last_fork_info", None)
@@ -208,6 +215,8 @@ class ConsoleController:
         async with self._lock:
             if not self._sessions.has_site(client_id):
                 return _fail(403, "no_site")
+            if self._calibration_busy():
+                return _fail(409, "calibration_running", message="自动标定运行中，禁止手动点动")
             if self._flow is not None and self._flow.is_busy():
                 return _fail(409, "flow_running")
             if self._estop_latched:
@@ -275,6 +284,8 @@ class ConsoleController:
         async with self._lock:
             if not self._sessions.has_site(client_id):
                 return _fail(403, "no_site")
+            if self._calibration_busy():
+                return _fail(409, "calibration_running", message="自动标定运行中，禁止修改避障开关")
             try:
                 moving = await self._chassis_moving()
             except JarvisError as e:
@@ -297,6 +308,8 @@ class ConsoleController:
         async with self._lock:
             if not self._sessions.has_site(client_id):
                 return _fail(403, "no_site")
+            if self._calibration_busy():
+                return _fail(409, "calibration_running", message="自动标定运行中，禁止手动控制货叉")
             if self._estop_latched:
                 return _fail(409, "estop")
             if self._fork_busy:
@@ -391,6 +404,11 @@ class ConsoleController:
                     self._emit()
 
     async def soft_stop(self, _client_id: str) -> OpResult:
+        if self._calibration_busy():
+            try:
+                await self._calibration.stop("console_stop")
+            except Exception as e:
+                print(f"[forkai-core] 软停取消自动标定失败: {e}", flush=True)
         async with self._lock:
             err = await self._halt_motion(restore_avoid=True)
             self._emit()
@@ -399,6 +417,11 @@ class ConsoleController:
             return OpResult()
 
     async def estop(self, client_id: str) -> OpResult:
+        if self._calibration_busy():
+            try:
+                await self._calibration.stop("console_estop")
+            except Exception as e:
+                print(f"[forkai-core] 软件急停取消自动标定失败: {e}", flush=True)
         async with self._lock:
             self._estop_latched = True
             err = await self._halt_motion(restore_avoid=True)
