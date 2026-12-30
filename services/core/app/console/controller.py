@@ -268,6 +268,18 @@ class ConsoleController:
         async with self._lock:
             if not self._sessions.has_site(client_id):
                 return _fail(403, "no_site")
+            # 页面卸载（ControlView / HmiManual / MappingView）会自动调用 drive_stop 做点动兜底；
+            # 自动标定运行中且并非点动行驶态时，禁止误发 /api/control/stop 导致标定被 stop_command 中止
+            if self._calibration_busy() and not self._watchdog.is_moving():
+                print(
+                    f"[forkai-core] 忽略标定运行期间的非点动 drive_stop (client={client_id})",
+                    flush=True,
+                )
+                return OpResult(data={"ignored": "calibration_running"})
+            print(
+                f"[forkai-core] drive_stop -> jarvis stop (client={client_id}, moving={self._watchdog.is_moving()})",
+                flush=True,
+            )
             try:
                 await self._watchdog.stop(False)
             except JarvisError as e:

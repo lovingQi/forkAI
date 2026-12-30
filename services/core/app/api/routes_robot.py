@@ -189,6 +189,10 @@ async def control(action: str, request: Request, client_id: str = Depends(auth))
             return JSONResponse(status_code=403, content={"succeed": False, "error": "no_site"})
     if action == "stop":
         cal = getattr(request.app.state, "calibration", None)
+        print(
+            f"[forkai-core] POST /api/control/stop (client={client_id}, cal_busy={bool(cal is not None and cal.is_busy)})",
+            flush=True,
+        )
         if cal is not None and cal.is_busy:
             await cal.stop("stop_command")
         await request.app.state.watchdog.stop(False)
