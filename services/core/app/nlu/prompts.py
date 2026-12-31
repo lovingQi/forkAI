@@ -14,7 +14,7 @@ INTENT_NAMES = {
     "QUERY_BATTERY", "QUERY_CHARGE_DURATION", "QUERY_MODE", "QUERY_POSE",
     "QUERY_FORK_HEIGHT", "QUERY_FORK_EXTEND", "QUERY_MOTOR", "QUERY_ALARM",
     "QUERY_SPEED", "QUERY_TASK", "QUERY_ALARM_EXPLAIN", "QUERY_STATUS",
-    "QUERY_MAP_POINTS", "QUERY_LOCALIZATION",
+    "QUERY_MAP_POINTS", "QUERY_LOCALIZATION", "QUERY_HELP",
     "TASK_HEAD", "TASK_FOLLOW_BACK", "TASK_GET_PALLET", "TASK_CHARGE", "TASK_RESET",
     "CONFIRM", "CANCEL", "ACK_FAILURE",
     "SITE_UNLOCK", "SITE_LOCK",
@@ -139,6 +139,7 @@ def system_prompt(
 - QUERY_MAP_POINTS 查当前地图有哪些点位 / QUERY_LOCALIZATION 查定位分数与状态
 - QUERY_ALARM_EXPLAIN 解释当前告警/停车原因/为什么停（含停车或异常后追问「为什么」「但是为什么」「啥原因」「怎么不走了」）
 - QUERY_STATUS 查车况（电量/模式/当前任务/告警的综合状态）
+- QUERY_HELP 询问本叉车/系统的使用方法、入口位置、操作步骤、功能介绍或新手教程（如「这车怎么用」「怎么让你去取货」「去哪建图」「在哪设置唤醒词」「怎么标定」「怎么急停」「怎么解锁现场」「手机怎么连」「怎么编任务流」；严禁把问「怎么/如何/去哪/在哪做某事」的用法提问判成执行动作或普通闲聊！），slots: {{"topic": "主题关键词，可省略"}}
 - TASK_HEAD 原地旋转/调头，slots: {{"angle": 角度数字}}（左/逆时针为正，右/顺时针为负；掉头=180）
 - TASK_FOLLOW_BACK 点到点跟车（仅当明确说「从A到B / 从A去B / 盲叉 / 盲叉取货」时使用），slots: {{"start_name": "起点", "target_name": "终点", "get_pallet": true或false}}
 - TASK_GET_PALLET 仅用于未指定点位的原地相机识别栈板取货（如「栈板识别取货」「相机取货」；只要指定了取货点位必须用 PICK_AT），slots 可选含 {{"observe_height": 毫米, "get_pallet_height": 毫米, "post_lift": true或false, "post_lift_height": 毫米, "post_retract": true或false}}（用户未提及的参数一律留空，不要编造数字） / TASK_CHARGE 回充或去充电桩充电，slots: {{"goal": "充电桩名,可省略"}}
@@ -217,7 +218,13 @@ def system_prompt(
 输出：{{"intents": [{{"intent": "TASK_CHARGE", "slots": {{}}}}, {{"intent": "IDLE", "slots": {{}}}}]}}{chitchat_examples}
 
 输入：但是为什么
-输出：{{"intents": [{{"intent": "QUERY_ALARM_EXPLAIN", "slots": {{}}}}]}}"""
+输出：{{"intents": [{{"intent": "QUERY_ALARM_EXPLAIN", "slots": {{}}}}]}}
+
+输入：怎么让你去p4取货
+输出：{{"intents": [{{"intent": "QUERY_HELP", "slots": {{"topic": "取货"}}}}]}}
+
+输入：第一次用这台车怎么开始
+输出：{{"intents": [{{"intent": "QUERY_HELP", "slots": {{"topic": "快速上手"}}}}]}}"""
 
 
 SYSTEM_PROMPT = system_prompt(5)

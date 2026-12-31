@@ -552,6 +552,7 @@ async def run_utterance(
         "channel": channel,
         "wake_ok": wake_ok,
         "text": corrected,
+        "llm": getattr(request.app.state, "llm", None),
         "auto_localize": getattr(request.app.state, "auto_localize", None),
         "calibration": getattr(request.app.state, "calibration", None),
     }

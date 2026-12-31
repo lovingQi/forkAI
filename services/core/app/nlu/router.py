@@ -44,6 +44,15 @@ _GREEDY_SLOT_ACTION_RE = re.compile(
     r"前往|回到|再去|再回|再送|再取|再升|再降|再伸|再缩|先去|先到|任务流|流程"
 )
 _GREEDY_STATION_INTENTS = frozenset({"GOTO_GOAL", "TASK_FOLLOW_BACK"})
+# 明确询问「急停怎么用/怎么解除急停」等教学问题时不触发立即急停，交由 LLM 识别为 QUERY_HELP；
+# 其余任意含 停/急停/停下/停车 的句子仍 100% 毫秒级直达 STOP。
+_HELP_ESTOP_QUESTION_RE = re.compile(
+    r"(?:怎么|如何|怎样)(?:用|使用|触发|解除|恢复)?急停|急停(?:怎么用|如何使用|使用方法|怎么解除|怎么恢复|教程|说明)"
+)
+# 含明显使用教程/问路式疑问词的句子禁止命中非查询类动作规则（如「去哪建图」误命中 GOTO_GOAL），交由 LLM 理解
+_HELP_ACTION_BLOCK_RE = re.compile(
+    r"怎么|如何|怎样|哪儿|哪里|去哪|教我|教学|教程|手册|说明|指南|使用方法|怎么用|新手|入门"
+)
 # FLOW_START 流程名允许包含「取货/回充/充电」等业务词，仅拦截明显跨步衔接词
 _FLOW_CHAIN_RE = re.compile(r"再执行|再运行|再开始|再从|再帮|再去|再回|再送|再取|再升|再降|再伸|再缩")
 
@@ -113,6 +122,9 @@ def leftover_needs_llm(text: str, first: dict) -> bool:
 def is_immediate_stop(text: str) -> bool:
     if has_negation(text):
         return False
+    normed = norm(text)
+    if _HELP_ESTOP_QUESTION_RE.search(normed):
+        return False
     return parse_intent_rule(text)["name"] == "STOP"
 
 
@@ -177,10 +189,15 @@ def rule_route(text: str, cfg: dict | None = None) -> tuple[str, list]:
     neg_blocked = has_negation(text) and not (
         first["name"] == "SITE_LOCK" and bool(_SITE_LOCK_NEG_IDIOM_RE.fullmatch(norm(text)))
     )
+    help_blocked = (
+        not str(first.get("name") or "").startswith("QUERY_")
+        and bool(_HELP_ACTION_BLOCK_RE.search(norm(text)))
+    )
     if (
         first["name"] == "UNKNOWN"
         or not _slots_sane(first["name"], first.get("slots") or {})
         or neg_blocked
+        or help_blocked
         or bool(_COMPOUND_CLAUSE_RE.search(text or ""))
         or _greedy_slot_polluted(first)
         or leftover_needs_llm(text, first)
@@ -273,6 +290,12 @@ def sanitize_slots(
                 out["mode"] = m
             else:
                 out.pop("mode", None)
+    elif name == "QUERY_HELP":
+        raw_topic = out.get("topic")
+        if isinstance(raw_topic, str) and raw_topic.strip():
+            out["topic"] = raw_topic.strip()[:40]
+        else:
+            out.pop("topic", None)
     for key in ("start_name", "target_name", "goal"):
         v = out.get(key)
         if isinstance(v, str) and v.strip() and v != "auto":

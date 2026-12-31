@@ -16,6 +16,7 @@ import time
 
 from .config import now_ms
 from .faults import explain_current_faults, summarize_alarm_text
+from .help_center import answer_help_question, build_live_help_context
 from .hmi.point_profiles import resolve_active_map_entry
 from .jarvis.auto_mode import check_manual_mode, is_manual_mode
 from .jarvis.fork_limits import (
@@ -463,6 +464,8 @@ class IntentExecutor:
             return await self._handle_site_unlock(ctx)
         if name == "SITE_LOCK":
             return await self._handle_site_lock(ctx)
+        if name == "QUERY_HELP":
+            return await self._handle_help_query(intent, ctx)
 
         # 兼容历史 DOCK 意图：统一收口到 TASK_CHARGE（cmd="charge"，弃用 /api/control/dock）
         if name == "DOCK":
@@ -2072,6 +2075,33 @@ class IntentExecutor:
         if had_unacked and acked:
             return _ok("ack_failure_ok", "query")
         return _ok("ack_failure_none", "query")
+
+    async def _handle_help_query(self, intent: dict, ctx: dict) -> dict:
+        slots = intent.get("slots") or {}
+        topic = str(slots.get("topic") or "").strip()
+        question = str(intent.get("raw_text") or ctx.get("text") or topic or "这台车怎么用").strip()
+        live_ctx = await build_live_help_context(
+            self._cfg,
+            self._sessions,
+            self._jarvis,
+            self._flow_store,
+            str(ctx.get("client_id") or ""),
+        )
+        ans = await answer_help_question(
+            question,
+            topic,
+            cfg=self._cfg,
+            llm=ctx.get("llm"),
+            live_ctx=live_ctx,
+        )
+        return {
+            "ok": True,
+            "speak_text": ans["detail"],
+            "tts_text": ans["tts"],
+            "speak_kind": "query",
+            "speak_style": "ok",
+            "help_cards": ans.get("card_ids") or [],
+        }
 
     async def _handle_query(self, name: str) -> dict:
         if name == "QUERY_MAP_POINTS":

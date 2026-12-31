@@ -18,6 +18,7 @@ CORE_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CORE_ROOT))
 
 from app.config import load_config  # noqa: E402
+from app.help_center import answer_help_question  # noqa: E402
 from app.nlu.llm import LLMClient  # noqa: E402
 from app.nlu.router import parse_intent, rule_route  # noqa: E402
 
@@ -46,6 +47,12 @@ LLM_CASES = [
     "你昨天是不是出故障了",
     "嗯那个",
     "啊这",
+    "第一次用这台车怎么开始",
+    "怎么让你去p4取货",
+    "去哪建图",
+    "怎么自动标定",
+    "手机怎么连接后台调试屏",
+    "怎么解除急停",
 ]
 
 # 模拟地图与已保存任务流上下文（供待机点/站点/任务流对齐测试）
@@ -99,6 +106,12 @@ EXPECTED = {
     "你昨天是不是出故障了": [],
     "嗯那个": [],
     "啊这": [],
+    "第一次用这台车怎么开始": [("QUERY_HELP", None)],
+    "怎么让你去p4取货": [("QUERY_HELP", None)],
+    "去哪建图": [("QUERY_HELP", None)],
+    "怎么自动标定": [("QUERY_HELP", None)],
+    "手机怎么连接后台调试屏": [("QUERY_HELP", None)],
+    "怎么解除急停": [("QUERY_HELP", None)],
 }
 
 # 期望触发闲聊回复（via=llm_chitchat 且 chitchatReply 非空）与严格静默（via=llm_empty）的用例
@@ -144,7 +157,13 @@ async def main() -> int:
         intents = await parse_intent(text, llm, cfg, meta=meta, map_context=MAP_CONTEXT)
         got = [(i["name"], i["slots"]) for i in intents]
         exp = EXPECTED.get(text)
-        ok = exp is not None and got == exp
+        if exp is not None and len(exp) == len(got):
+            ok = all(
+                g_name == e_name and (e_slots is None or g_slots == e_slots)
+                for (g_name, g_slots), (e_name, e_slots) in zip(got, exp)
+            )
+        else:
+            ok = False
         extra = ""
         if text in CHITCHAT_EXPECT_REPLY:
             reply = meta.get("chitchatReply") or ""
@@ -157,6 +176,28 @@ async def main() -> int:
         print(f"  {text!r} via={via}")
         print(f"    LLM原始输出: {raw.strip()[:200]!r}")
         print(f"    最终意图: {got}  期望: {exp}{extra}  {mark}")
+
+    print("==== 使用帮助精答直测（本地手册召回 + 实时状态 + LLM 双模态输出）====")
+    live_ctx = {
+        "wakeWords": ["你好玖物", "玖物玖物"],
+        "stopWords": ["停止", "急停", "停下"],
+        "siteUnlocked": False,
+        "manualMode": True,
+        "battery": 95,
+        "pointsCount": 4,
+        "samplePoints": ["p1", "p2", "p4", "待机点"],
+        "flowsCount": 2,
+        "sampleFlows": ["去一号厂区的A库位拿料", "去二号厂区的B库位拿料"],
+    }
+    for q, topic in [
+        ("第一次用这台车怎么开始", "快速上手"),
+        ("去哪建图", "建图"),
+        ("怎么自动标定", "标定"),
+    ]:
+        ans = await answer_help_question(q, topic, cfg=cfg, llm=llm, live_ctx=live_ctx)
+        print(f"  Q: {q!r} cards={ans['card_ids']} used_llm={ans['used_llm']}")
+        print(f"    TTS({len(ans['tts'])}字): {ans['tts']}")
+        print(f"    屏幕详卡: {ans['detail']}")
 
     await llm.close()
     return 0

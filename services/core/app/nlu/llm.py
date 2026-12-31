@@ -480,6 +480,7 @@ class LLMClient:
         max_tokens: int | None = None,
         map_context: dict | None = None,
         allow_fallback: bool = True,
+        messages_override: list[dict] | None = None,
     ) -> tuple[str | None, str | None, dict]:
         primary = model_id or current_llm_model(self._cfg)
         content, err, info = await self._chat(
@@ -488,6 +489,7 @@ class LLMClient:
             thinking=thinking,
             max_tokens=max_tokens,
             map_context=map_context,
+            messages_override=messages_override,
         )
         if content is not None or not allow_fallback or not self._fallback_enabled():
             return content, err, info
@@ -510,6 +512,7 @@ class LLMClient:
                 thinking=thinking,
                 max_tokens=max_tokens,
                 map_context=map_context,
+                messages_override=messages_override,
             )
             if fb_content is not None:
                 fb_info = dict(fb_info or {})
@@ -531,10 +534,12 @@ class LLMClient:
         tokens: int,
         map_context: dict | None,
         plain_compat: bool,
+        messages_override: list[dict] | None = None,
     ) -> dict:
-        body: dict = {
-            "model": upstream_model,
-            "messages": [
+        messages = (
+            messages_override
+            if messages_override is not None
+            else [
                 {
                     "role": "system",
                     "content": system_prompt(
@@ -544,7 +549,11 @@ class LLMClient:
                     ),
                 },
                 {"role": "user", "content": text},
-            ],
+            ]
+        )
+        body: dict = {
+            "model": upstream_model,
+            "messages": messages,
             "temperature": 0,
             "max_tokens": tokens,
             "stream": False,
@@ -570,6 +579,7 @@ class LLMClient:
         map_context: dict | None = None,
         timeout_override: float | None = None,
         plain_compat: bool | None = None,
+        messages_override: list[dict] | None = None,
     ) -> tuple[str | None, str | None, dict]:
         full_mid = model_id or current_llm_model(self._cfg)
         ep = resolve_llm(self._cfg, full_mid)
@@ -589,6 +599,7 @@ class LLMClient:
             tokens=tokens,
             map_context=map_context,
             plain_compat=use_plain,
+            messages_override=messages_override,
         )
         read_s = timeout_override if timeout_override is not None else self._timeout_s(use_thinking)
         try:
@@ -617,6 +628,7 @@ class LLMClient:
                 map_context=map_context,
                 timeout_override=timeout_override,
                 plain_compat=True,
+                messages_override=messages_override,
             )
 
         if res.status_code == 401:
@@ -702,6 +714,117 @@ class LLMClient:
             "latencyMs": ms,
             "error": None,
         }
+
+    async def answer_help(
+        self,
+        question: str,
+        cards: list[dict],
+        live_ctx: dict | None = None,
+    ) -> tuple[dict | None, dict]:
+        """基于本地召回的使用手册卡片与实时车况，生成严格无幻觉的口语播报 + 屏幕详卡 JSON。"""
+        if not self.enabled or not cards:
+            return None, {"model": None, "ms": None, "error": "disabled"}
+
+        card_blocks: list[str] = []
+        for idx, c in enumerate(cards[:3], 1):
+            steps_txt = "\n".join(f"  {s}" for s in (c.get("steps") or []))
+            ex_txt = "、".join(str(e) for e in (c.get("examples") or [])[:4])
+            card_blocks.append(
+                f"[手册{idx}] {c.get('title', '')}\n"
+                f"摘要：{c.get('summary_tts', '')}\n"
+                f"步骤：\n{steps_txt}"
+                + (f"\n示例口令：{ex_txt}" if ex_txt else "")
+            )
+
+        ctx_lines: list[str] = []
+        if isinstance(live_ctx, dict):
+            wakes = live_ctx.get("wakeWords") or []
+            if wakes:
+                ctx_lines.append(f"- 唤醒词：{'、'.join(wakes[:2])}")
+            stops = live_ctx.get("stopWords") or []
+            if stops:
+                ctx_lines.append(f"- 免唤醒急停词：{'、'.join(stops[:4])}")
+            if live_ctx.get("manualMode") is True:
+                ctx_lines.append("- 当前车辆处于手动模式（执行语音移动/任务前需先在车身切自动模式）")
+            elif live_ctx.get("manualMode") is False:
+                ctx_lines.append("- 当前车辆处于自动模式")
+            ctx_lines.append(
+                "- 当前现场控制权：" + ("已解锁" if live_ctx.get("siteUnlocked") else "未解锁（动车前需解锁现场）")
+            )
+            pts_n = live_ctx.get("pointsCount") or 0
+            if pts_n > 0:
+                sp = "、".join(live_ctx.get("samplePoints") or [])
+                ctx_lines.append(f"- 当前地图共有 {pts_n} 个点位（如 {sp}）")
+            fl_n = live_ctx.get("flowsCount") or 0
+            if fl_n > 0:
+                sf = "、".join(live_ctx.get("sampleFlows") or [])
+                ctx_lines.append(f"- 当前已保存 {fl_n} 个任务流（如 {sf}）")
+
+        sys_msg = (
+            "你是玖物智能叉车的随车使用教练。请严格根据下方提供的【系统手册卡片】与【当前实时状态】回答新手操作员的使用问题。\n"
+            "只输出 JSON，格式：{\"tts\": \"语音口语精简版\", \"detail\": \"屏幕完整分步版\"}\n"
+            "硬约束：\n"
+            "1. 严禁编造手册中不存在的菜单名称、按键、功能或语音指令；手册没写到的就如实说明。\n"
+            "2. tts 用于语音播报：自然温和、口语化、2~3 句说清最关键步骤，严格 ≤ 65 字，不要编号、Markdown、引号或表情符号。\n"
+            "3. detail 用于屏幕展示：可带 1. 2. 3. 简明步骤与示例口令，≤ 220 字，不要 Markdown 星号。\n"
+            "4. 若当前实时状态显示车在手动模式或未解锁，且用户在问如何操作/动车/取货，顺口提醒一句即可。\n"
+            "5. 严禁声称「我这就帮你执行/已经为你解锁」——你只负责讲解怎么用，不执行任何动作。"
+        )
+        user_msg = (
+            f"用户提问：{question}\n\n"
+            f"【当前实时状态】\n" + ("\n".join(ctx_lines) if ctx_lines else "（暂无实时状态）") + "\n\n"
+            f"【系统手册卡片】\n" + "\n\n".join(card_blocks)
+        )
+        messages = [
+            {"role": "system", "content": sys_msg},
+            {"role": "user", "content": user_msg},
+        ]
+        content, err, info = await self._chat_with_failover(
+            question,
+            thinking=False,
+            max_tokens=384,
+            messages_override=messages,
+        )
+        info = dict(info or {})
+        info["error"] = err
+        if content is None:
+            return None, info
+        parsed = self._parse_help_json(content)
+        if parsed is None:
+            info["error"] = "非JSON"
+            return None, info
+        info["error"] = None
+        return parsed, info
+
+    def _parse_help_json(self, content: str) -> dict | None:
+        s = content.strip()
+        m = _FENCE_RE.search(s)
+        if m:
+            s = m.group(1).strip()
+        try:
+            obj = json.loads(s)
+        except json.JSONDecodeError:
+            i, j = s.find("{"), s.rfind("}")
+            if i < 0 or j <= i:
+                return None
+            try:
+                obj = json.loads(s[i : j + 1])
+            except json.JSONDecodeError:
+                return None
+        if not isinstance(obj, dict):
+            return None
+        tts = sanitize_chitchat_reply(obj.get("tts"), max_chars=85)
+        raw_detail = obj.get("detail")
+        if isinstance(raw_detail, str):
+            detail = _REPLY_EMOJI_RE.sub("", raw_detail)
+            detail = _REPLY_MD_RE.sub("", detail).strip()
+            if len(detail) > 320:
+                detail = detail[:320].rstrip()
+        else:
+            detail = ""
+        if not tts and not detail:
+            return None
+        return {"tts": tts or sanitize_chitchat_reply(detail, max_chars=85), "detail": detail or tts}
 
     async def raw_content(
         self,

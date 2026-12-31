@@ -58,6 +58,7 @@ INTENT_CALLS = {
     "QUERY_STATUS": ("query.status()", "查询车况"),
     "QUERY_MAP_POINTS": ("query.map_points()", "查询地图点位"),
     "QUERY_LOCALIZATION": ("query.localization()", "查询定位状态"),
+    "QUERY_HELP": ("query.help({topic})", "使用帮助"),
     "TASK_HEAD": ("task.head(angle={angle})", "原地旋转 {angle}°"),
     "TASK_FOLLOW_BACK": (
         "task.follow_back({start_name}→{target_name})",
