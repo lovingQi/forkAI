@@ -39,6 +39,14 @@
       <el-button data-testid="web-model-settings-btn" @click="modelDialogOpen = true">
         {{ isMobile ? '模型' : '模型设置' }}
       </el-button>
+      <el-button
+        data-testid="web-help-btn"
+        :type="helpCardActive ? 'info' : undefined"
+        plain
+        @click="toggleHelpCard"
+      >
+        {{ isMobile ? '帮助' : '使用帮助' }}
+      </el-button>
     </div>
 
     <div v-if="showText" class="row">
@@ -50,6 +58,8 @@
     <div v-else-if="recognizing" class="partial">识别中…</div>
 
     <ModelSettingsDialog v-model="modelDialogOpen" />
+
+    <HelpGuideCard />
 
     <TlsGuideDialog
       v-model="tlsDialogOpen"
@@ -67,6 +77,7 @@ import { getPairToken, voiceStop } from '@/api/http'
 import { AudioWs, MicCapture, type AudioFinalMessage } from '@/api/audio'
 import { getTlsStatus } from '@/api/console'
 import ModelSettingsDialog from '@/components/ModelSettingsDialog.vue'
+import HelpGuideCard from '@/components/HelpGuideCard.vue'
 import TlsGuideDialog from '@/components/TlsGuideDialog.vue'
 import { navigateToHttpsWithHandoff, probeHttps, resolveHttpsOrigin } from '@/utils/tls'
 
@@ -83,6 +94,16 @@ const tlsHttpsOrigin = ref('')
 const tlsHasCa = ref(false)
 const tlsDialogOpen = ref(false)
 const httpsChecking = ref(false)
+const helpCardActive = computed(() => Boolean(session.activeHelpGuide || session.helpCatalogOpen))
+
+function toggleHelpCard() {
+  if (helpCardActive.value) {
+    session.dismissHelpGuide()
+    return
+  }
+  session.helpCatalogOpen = true
+  void session.loadHelpCatalog()
+}
 const textPlaceholder = computed(() => {
   if (pttDown.value) return '聆听中…'
   if (recognizing.value) return '识别中…'

@@ -26,6 +26,7 @@ from ..asr.cloud import (
 from ..asr.kws import AdaptiveSpeechVad, StandbySilenceGate, sanitize_wake_word
 from ..asr.pcm_wav import pcm16_stats, pcm16_to_wav
 from ..config import now_ms, save_runtime_models
+from ..help_center import list_help_topics
 from ..hmi.point_profiles import resolve_active_map_entry
 from ..nlu.llm import LLM_CATALOG, current_llm_model, is_valid_llm_model_id
 from ..nlu.router import LLM_FAIL, clamp_max_intents, has_negation, parse_intent
@@ -871,17 +872,17 @@ async def run_utterance(
         tts_text = _resolve_tts_text(result, utterance)
         target = resolve_target(channel, result["speak_kind"], cfg)
         spoken = await synthesize(tts_text, result["speak_style"], cfg)
-        bus.broadcast(
-            "intent",
-            {
-                "clientId": client_id,
-                "channel": channel,
-                "intent": _wire_intent(intent),
-                "ok": result["ok"],
-                "errorCode": result.get("error_code"),
-                "utterance": utterance,
-            },
-        )
+        intent_evt = {
+            "clientId": client_id,
+            "channel": channel,
+            "intent": _wire_intent(intent),
+            "ok": result["ok"],
+            "errorCode": result.get("error_code"),
+            "utterance": utterance,
+        }
+        if result.get("help_guide"):
+            intent_evt["helpGuide"] = result["help_guide"]
+        bus.broadcast("intent", intent_evt)
         bus.broadcast(
             "tts",
             {
@@ -914,6 +915,8 @@ async def run_utterance(
         if result.get("plan_nodes"):
             out["planNodes"] = result["plan_nodes"]
             last_plan_nodes = result["plan_nodes"]
+        if result.get("help_guide"):
+            out["helpGuide"] = result["help_guide"]
         utterance_text = utterance or ""
         if result.get("awaiting"):
             finished = False
@@ -1017,6 +1020,11 @@ async def voice_audit_export(
         media_type="application/x-ndjson; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.get("/api/voice/help/catalog")
+async def voice_help_catalog(_client_id: str = Depends(auth)):
+    return {"topics": list_help_topics()}
 
 
 @router.post("/api/voice/text")

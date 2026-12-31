@@ -12,6 +12,7 @@
       <HmiAutoLocalizeModal v-if="!showOverlay" />
       <HmiFaultDrawer v-if="!showOverlay" />
       <HmiEstopBanner />
+      <HmiHelpGuideCard v-if="session.activeHelpGuide && !hmi.voiceOpen && !showOverlay && !estopActive" />
       <HmiVoiceOverlay v-if="hmi.voiceOpen && !showOverlay" />
     </div>
     <HmiVirtualKeyboard :suppressed="kbSuppressed" />
@@ -34,6 +35,7 @@ import HmiFaultDrawer from '@/hmi/components/HmiFaultDrawer.vue'
 import HmiEstopBanner from '@/hmi/components/HmiEstopBanner.vue'
 import HmiIdleScreen from '@/hmi/components/HmiIdleScreen.vue'
 import HmiVoiceOverlay from '@/hmi/components/HmiVoiceOverlay.vue'
+import HmiHelpGuideCard from '@/hmi/components/HmiHelpGuideCard.vue'
 import HmiVirtualKeyboard from '@/hmi/components/HmiVirtualKeyboard.vue'
 import { useIdleTimer } from '@/hmi/composables/useIdleTimer'
 import { useTouchDragScroll } from '@/hmi/composables/useTouchDragScroll'

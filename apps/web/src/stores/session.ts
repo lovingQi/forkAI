@@ -4,9 +4,12 @@ import {
   confirmPair,
   endSite,
   getClientId,
+  getHelpCatalog,
   getPairPending,
   getPairToken,
   getSite,
+  type HelpGuide,
+  type HelpTopicItem,
   setPairSession,
   startPair,
   unlockSite,
@@ -241,6 +244,9 @@ export const useSessionStore = defineStore('session', {
     lastFlowFailure: null as FlowFailure | null,
     activeFailure: null as FlowFailure | null,
     dismissedFailureKey: loadDismissedFailureKey(),
+    activeHelpGuide: null as HelpGuide | null,
+    helpCatalog: [] as HelpTopicItem[],
+    helpCatalogOpen: false,
     logs: [] as string[]
   }),
 
@@ -303,6 +309,24 @@ export const useSessionStore = defineStore('session', {
         this.lastIntent = msg.payload?.intent?.name || ''
         if (msg.payload?.utterance) {
           this.lastUtterance = String(msg.payload.utterance)
+        }
+        const guide = msg.payload?.helpGuide as HelpGuide | undefined
+        if (guide && guide.title) {
+          const eventCid = String(msg.payload?.clientId || '')
+          const ch = String(msg.payload?.channel || '')
+          let isKiosk = false
+          try {
+            isKiosk = useConsoleStore().isKiosk
+          } catch {
+            isKiosk = false
+          }
+          if (!eventCid || eventCid === this.clientId || (isKiosk && ch === 'cabin')) {
+            this.activeHelpGuide = { ...guide, ts: Date.now() }
+            this.helpCatalogOpen = false
+          }
+        } else if (this.lastIntent === 'STOP') {
+          this.activeHelpGuide = null
+          this.helpCatalogOpen = false
         }
         this.pushLog(`意图: ${this.lastIntent} ${msg.payload?.ok ? 'OK' : 'FAIL'}`)
       }
@@ -551,8 +575,31 @@ export const useSessionStore = defineStore('session', {
       const res = await voiceText(text, channel)
       if (res.utterance) this.lastUtterance = res.utterance
       if (res.intent?.name) this.lastIntent = res.intent.name
+      if (res.helpGuide && res.helpGuide.title) {
+        this.activeHelpGuide = { ...res.helpGuide, ts: Date.now() }
+        this.helpCatalogOpen = false
+      } else if (res.intent?.name === 'STOP') {
+        this.activeHelpGuide = null
+        this.helpCatalogOpen = false
+      }
       this.pushLog(`我说: ${text}`)
       return res
+    },
+
+    dismissHelpGuide() {
+      this.activeHelpGuide = null
+      this.helpCatalogOpen = false
+    },
+
+    async loadHelpCatalog() {
+      if (this.helpCatalog.length > 0) return this.helpCatalog
+      try {
+        const res = await getHelpCatalog()
+        this.helpCatalog = Array.isArray(res?.topics) ? res.topics : []
+      } catch {
+        /* 离线或未配对时忽略 */
+      }
+      return this.helpCatalog
     },
 
     applyQueryParams() {

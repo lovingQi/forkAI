@@ -211,35 +211,47 @@ def main() -> int:
         client = TestClient(app)
 
         r1 = client.post("/api/voice/text", headers=headers, json={"text": "去哪建图", "channel": "cabin"}).json()
+        g1 = r1.get("helpGuide") or {}
+        cat_resp = client.get("/api/voice/help/catalog", headers=headers).json()
         check(
-            "4a.未解锁+手动模式下QUERY_HELP成功返回双模态(屏幕详卡+口语ttsText)且零控制动作",
+            "4a.未解锁+手动模式下QUERY_HELP返回双模态+结构化helpGuide(仅含安全只读一键按钮)+目录API",
             r1.get("succeed") is True
             and (r1.get("intent") or {}).get("name") == "QUERY_HELP"
             and "地图管理" in (r1.get("utterance") or "")
             and "2D或3D建图" in (r1.get("ttsText") or "")
+            and g1.get("id") == "mapping"
+            and len(g1.get("steps") or []) >= 2
+            and len(g1.get("safeExamples") or []) >= 2
+            and all(ex not in ("解锁现场", "去p1取货送到p2", "停止", "前进") for ex in (g1.get("safeExamples") or []))
+            and len(g1.get("relatedTopics") or []) >= 2
+            and len(cat_resp.get("topics") or []) >= 18
             and llm_ok.seen_card_ids
             and llm_ok.seen_card_ids[0] == "mapping"
             and (llm_ok.seen_live_ctx or {}).get("manualMode") is True
             and (llm_ok.seen_live_ctx or {}).get("siteUnlocked") is False
             and not jarvis.control_calls
             and not wd.calls,
-            f"r1={r1.get('utterance')!r} tts={r1.get('ttsText')!r} cards={llm_ok.seen_card_ids}",
+            f"guide={g1.get('id')} safe={g1.get('safeExamples')} topics={len(cat_resp.get('topics') or [])}",
         )
 
-        # 4b. LLM 回答接口超时/失败时自动降级为离线手册模板并注入手动模式提醒
+        # 4b. LLM 回答接口超时/失败时自动降级为离线手册模板并注入手动模式提醒，且安全口令严格剔除动作指令
         app.state.llm = _FakeHelpLLM(topic="快速上手", fail_help=True)
         r2 = client.post(
             "/api/voice/text", headers=headers, json={"text": "第一次用这台车怎么开始", "channel": "ptt"}
         ).json()
+        g2 = r2.get("helpGuide") or {}
         check(
-            "4b.LLM失败自动降级离线手册模板+注入手动模式实时提醒",
+            "4b.LLM失败自动降级离线手册模板+注入手动模式实时提醒+动作口令仅放只读参考区",
             r2.get("succeed") is True
             and "新手快速上手总览" in (r2.get("utterance") or "")
             and "手动模式" in (r2.get("utterance") or "")
             and "手动模式" in (r2.get("ttsText") or "")
+            and "手动模式" in (g2.get("liveTip") or "")
+            and "去p1取货送到p2" not in (g2.get("safeExamples") or [])
+            and "去p1取货送到p2" in (g2.get("voiceExamples") or [])
             and not jarvis.control_calls
             and not wd.calls,
-            f"u={r2.get('utterance')!r} tts={r2.get('ttsText')!r}",
+            f"safe={g2.get('safeExamples')} ref={g2.get('voiceExamples')} tip={g2.get('liveTip')!r}",
         )
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)

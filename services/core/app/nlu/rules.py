@@ -413,15 +413,15 @@ RULES = [
             r"定位(?:怎么样|正常吗|好不好|分(?:多少)?|分数|质量|状态|模式)",
         ],
     },
-    {"name": "QUERY_BATTERY", "patterns": [r"电量", r"还有多少电", r"电池"]},
+    {"name": "QUERY_BATTERY", "patterns": [r"电量(?:多少|还剩多少|还有多少)?", r"还有多少电", r"电池"]},
     {"name": "QUERY_MODE", "patterns": [r"什么模式", r"当前模式", r"模式"]},
     {"name": "QUERY_POSE", "patterns": [r"位置", r"在哪", r"坐标"]},
-    {"name": "QUERY_FORK_HEIGHT", "patterns": [r"叉高", r"货叉多高", r"货叉高度"]},
+    {"name": "QUERY_FORK_HEIGHT", "patterns": [r"叉高(?:多少)?", r"货叉多高", r"货叉高度"]},
     {"name": "QUERY_MOTOR", "patterns": [r"电机", r"使能"]},
     # QUERY_SPEED：必须带"多少|多快"等疑问词，与 SPEED_UP/DOWN/SET 零冲突
     {"name": "QUERY_SPEED", "patterns": [r"速度多少", r"当前速度", r"多快", r"跑多快"]},
     {"name": "QUERY_TASK", "patterns": [r"什么任务", r"当前任务", r"在干(嘛|什么)", r"任务进度", r"执行到哪"]},
-    {"name": "QUERY_STATUS", "patterns": [r"车况", r"车辆状态", r"车怎么样", r"状态怎么样", r"^状态$"]},
+    {"name": "QUERY_STATUS", "patterns": [r"车况(?:怎么样)?", r"车辆状态", r"车怎么样", r"状态怎么样", r"^状态$"]},
     # QUERY_ALARM_EXPLAIN 必须在 QUERY_ALARM 之前："怎么了/为什么停"归解释类；
     # QUERY_ALARM 只保留 告警/报警 的状态播报
     {"name": "QUERY_ALARM_EXPLAIN",

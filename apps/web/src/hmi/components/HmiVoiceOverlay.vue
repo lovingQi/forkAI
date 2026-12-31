@@ -31,11 +31,24 @@
       </button>
     </div>
 
-    <div class="transcript" :class="{ awaiting: isAwaiting }">
+    <HmiHelpGuideCard v-if="showHelpGuide" inline />
+
+    <div v-else class="transcript" :class="{ awaiting: isAwaiting }">
       <p class="partial">{{ statusText }}</p>
       <p v-if="displayUtterance" class="said" :class="{ detail: isAwaiting }">
         {{ displayUtterance }}
       </p>
+      <div v-if="showStarterChips" class="starter-chips" data-testid="hmi-help-starters">
+        <button
+          v-for="item in starterPrompts"
+          :key="item.prompt"
+          type="button"
+          class="starter-chip"
+          @click="say(item.prompt)"
+        >
+          {{ item.label }}
+        </button>
+      </div>
     </div>
 
     <div class="ops">
@@ -62,6 +75,7 @@ import { useHmiStore } from '@/hmi/stores/hmi'
 import { useSessionStore } from '@/stores/session'
 import { useTraceStore } from '@/stores/trace'
 import HmiIcon from '@/hmi/components/HmiIcon.vue'
+import HmiHelpGuideCard from '@/hmi/components/HmiHelpGuideCard.vue'
 
 const hmi = useHmiStore()
 const session = useSessionStore()
@@ -69,6 +83,16 @@ const trace = useTraceStore()
 const { holding, recognizing, partial, start, end } = useVoicePtt()
 
 const isAwaiting = computed(() => trace.mission?.status === 'waiting')
+const showHelpGuide = computed(() => Boolean(session.activeHelpGuide && !isAwaiting.value))
+const starterPrompts = [
+  { label: '这车怎么用？', prompt: '第一次用这台车怎么开始' },
+  { label: '怎么去取货？', prompt: '怎么让你去取货' },
+  { label: '去哪建图？', prompt: '去哪建图' },
+  { label: '怎么自动标定？', prompt: '怎么自动标定' }
+]
+const showStarterChips = computed(
+  () => !isAwaiting.value && !displayUtterance.value && !holding.value && !recognizing.value
+)
 const displayUtterance = computed(() => {
   if (isAwaiting.value && trace.caption?.cat === 'ASK' && trace.caption.msg) {
     return trace.caption.msg
@@ -338,5 +362,25 @@ async function say(text: string) {
   border-color: rgba(148, 163, 184, 0.28);
   color: #f1f5f9;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.starter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.starter-chip {
+  min-height: 40px;
+  padding: 6px 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(14, 165, 233, 0.16);
+  color: #bae6fd;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
 }
 </style>

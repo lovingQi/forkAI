@@ -15,6 +15,7 @@ from typing import Any
 
 from .config import CORE_ROOT
 from .jarvis.auto_mode import is_manual_mode
+from .nlu.rules import parse_intent_rule
 
 _CATALOG_PATH = CORE_ROOT / "config" / "help_catalog.zh-CN.json"
 _CATALOG_CACHE: list[dict[str, Any]] | None = None
@@ -191,14 +192,129 @@ def _live_state_tip(card_id: str, live_ctx: dict[str, Any] | None) -> str:
     return ""
 
 
+def _is_safe_clickable_example(phrase: str) -> bool:
+    """仅允许 100% 只读查询口令作为引导卡的一键点击试问按钮，严禁放行任何动作/解锁指令。"""
+    s = str(phrase or "").strip()
+    if not s:
+        return False
+    hit = parse_intent_rule(s)
+    return str(hit.get("name") or "").startswith("QUERY_")
+
+
+def _extract_steps(detail: str, fallback_steps: list[str]) -> list[str]:
+    """从精答详卡文本中提取清晰的分步列表，避免空行或标题重复。"""
+    lines = [ln.strip() for ln in str(detail or "").splitlines() if ln.strip()]
+    steps: list[str] = []
+    for ln in lines:
+        if ln.startswith("【") and ln.endswith("】"):
+            continue
+        if ln.startswith(("试试说：", "当前提示：")):
+            continue
+        steps.append(ln)
+    if len(steps) >= 2:
+        return steps[:6]
+    cleaned_fb = [str(s).strip() for s in (fallback_steps or []) if str(s).strip()]
+    return cleaned_fb[:6] if cleaned_fb else steps[:6]
+
+
+def _build_guide_payload(
+    *,
+    question: str,
+    cards: list[dict[str, Any]],
+    tts: str,
+    detail: str,
+    live_ctx: dict[str, Any] | None,
+    used_llm: bool,
+) -> dict[str, Any]:
+    top = cards[0] if cards else {}
+    cid = str(top.get("id") or "quickstart")
+    title = str(top.get("title") or "使用帮助")
+    raw_examples = [str(e).strip() for e in (top.get("examples") or []) if str(e).strip()]
+    safe_examples: list[str] = []
+    voice_examples: list[str] = []
+    for ex in raw_examples:
+        if _is_safe_clickable_example(ex):
+            if ex not in safe_examples:
+                safe_examples.append(ex)
+        else:
+            if ex not in voice_examples:
+                voice_examples.append(ex)
+    # 保证卡片始终有至少 2 个零风险可点击试问口令
+    for default_q in ("电量多少", "车况怎么样", "有哪些点位"):
+        if len(safe_examples) >= 3:
+            break
+        if default_q not in safe_examples:
+            safe_examples.append(default_q)
+
+    related: list[dict[str, str]] = []
+    seen_ids = {cid}
+    for c in cards[1:3]:
+        rcid = str(c.get("id") or "")
+        rtitle = str(c.get("title") or "").strip()
+        if rcid and rtitle and rcid not in seen_ids:
+            seen_ids.add(rcid)
+            related.append({"id": rcid, "label": rtitle, "prompt": f"怎么使用{rtitle}"})
+
+    # 若关联主题不足 3 个，补常用核心主题方便新手继续探索
+    all_cards = load_help_catalog()
+    for fallback_id in ("quickstart", "nav_pick_place", "taskflow", "mapping", "calibration", "estop_safety"):
+        if len(related) >= 3:
+            break
+        if fallback_id in seen_ids:
+            continue
+        fc = next((c for c in all_cards if c.get("id") == fallback_id), None)
+        if fc:
+            seen_ids.add(fallback_id)
+            ftitle = str(fc.get("title") or "")
+            related.append({"id": fallback_id, "label": ftitle, "prompt": f"怎么使用{ftitle}"})
+
+    return {
+        "id": cid,
+        "title": title,
+        "question": str(question or "").strip(),
+        "summary": tts,
+        "steps": _extract_steps(detail, list(top.get("steps") or [])),
+        "liveTip": _live_state_tip(cid, live_ctx),
+        "safeExamples": safe_examples[:4],
+        "voiceExamples": voice_examples[:4],
+        "relatedTopics": related[:3],
+        "usedLlm": bool(used_llm),
+    }
+
+
+def list_help_topics() -> list[dict[str, str]]:
+    """供前端「使用帮助」入口渲染的全部功能主题目录（只读）。"""
+    out: list[dict[str, str]] = []
+    for c in load_help_catalog():
+        cid = str(c.get("id") or "").strip()
+        title = str(c.get("title") or "").strip()
+        if cid and title:
+            out.append({
+                "id": cid,
+                "title": title,
+                "summary": str(c.get("summary_tts") or "").strip(),
+                "prompt": "第一次用这台车怎么开始" if cid == "quickstart" else f"怎么使用{title}",
+            })
+    return out
+
+
 def format_offline_help(
     cards: list[dict[str, Any]],
     live_ctx: dict[str, Any] | None = None,
+    question: str = "",
 ) -> dict[str, Any]:
     """无云端 LLM 时的本地直答模板（100% 离线可用）。"""
     if not cards:
         msg = "你可以唤醒我说电量多少、有哪些点位，或解锁现场后下发导航取放货与任务流；紧急情况直接喊停止或急停。"
-        return {"tts": msg, "detail": msg, "card_ids": [], "used_llm": False}
+        return {
+            "tts": msg,
+            "detail": msg,
+            "card_ids": [],
+            "used_llm": False,
+            "guide": _build_guide_payload(
+                question=question, cards=[], tts=msg, detail=msg, live_ctx=live_ctx, used_llm=False
+            ),
+        }
     top = cards[0]
     cid = str(top.get("id") or "")
     title = str(top.get("title") or "使用帮助")
@@ -215,11 +331,15 @@ def format_offline_help(
     if examples:
         detail_lines.append("试试说：" + " / ".join(f"「{e}」" for e in examples[:4]))
     detail = "\n".join(detail_lines)
+    final_tts = tts or detail[:75]
     return {
-        "tts": tts or detail[:75],
+        "tts": final_tts,
         "detail": detail,
         "card_ids": [str(c.get("id") or "") for c in cards],
         "used_llm": False,
+        "guide": _build_guide_payload(
+            question=question, cards=cards, tts=final_tts, detail=detail, live_ctx=live_ctx, used_llm=False
+        ),
     }
 
 
@@ -237,13 +357,17 @@ async def answer_help_question(
         try:
             ans, _info = await llm.answer_help(question, cards, live_ctx=live_ctx)
             if isinstance(ans, dict) and ans.get("tts"):
-                detail = str(ans.get("detail") or ans["tts"]).strip()
+                tts = str(ans["tts"]).strip()
+                detail = str(ans.get("detail") or tts).strip()
                 return {
-                    "tts": str(ans["tts"]).strip(),
+                    "tts": tts,
                     "detail": detail,
                     "card_ids": [str(c.get("id") or "") for c in cards],
                     "used_llm": True,
+                    "guide": _build_guide_payload(
+                        question=question, cards=cards, tts=tts, detail=detail, live_ctx=live_ctx, used_llm=True
+                    ),
                 }
         except Exception:
             pass
-    return format_offline_help(cards, live_ctx)
+    return format_offline_help(cards, live_ctx, question=question)

@@ -2101,6 +2101,7 @@ class IntentExecutor:
             "speak_kind": "query",
             "speak_style": "ok",
             "help_cards": ans.get("card_ids") or [],
+            "help_guide": ans.get("guide"),
         }
 
     async def _handle_query(self, name: str) -> dict:

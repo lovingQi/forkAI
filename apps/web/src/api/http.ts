@@ -114,15 +114,49 @@ export async function endSite(force = false) {
   return data
 }
 
+export interface HelpRelatedTopic {
+  id: string
+  label: string
+  prompt: string
+}
+
+export interface HelpGuide {
+  id: string
+  title: string
+  question: string
+  summary: string
+  steps: string[]
+  liveTip?: string
+  safeExamples: string[]
+  voiceExamples: string[]
+  relatedTopics: HelpRelatedTopic[]
+  usedLlm?: boolean
+  ts?: number
+}
+
+export interface HelpTopicItem {
+  id: string
+  title: string
+  summary: string
+  prompt: string
+}
+
+export async function getHelpCatalog(): Promise<{ topics: HelpTopicItem[] }> {
+  const { data } = await http.get('/voice/help/catalog')
+  return data as { topics: HelpTopicItem[] }
+}
+
 export async function voiceText(text: string, channel: 'cabin' | 'ptt') {
   const { data } = await http.post('/voice/text', { text, channel }, { timeout: 40000 })
   return data as {
     succeed: boolean
     utterance?: string
+    ttsText?: string
     audioBase64?: string
     target?: string
     intent?: { name: string; rawText: string }
     errorCode?: string
+    helpGuide?: HelpGuide
   }
 }
 
