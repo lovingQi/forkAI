@@ -168,15 +168,19 @@ def _greedy_slot_polluted(first: dict) -> bool:
     return False
 
 
-def _accepts_map_context(fn) -> bool:
+def _accepts_kwarg(fn, name: str) -> bool:
     try:
         params = inspect.signature(fn).parameters.values()
     except (TypeError, ValueError):
         return False
     return any(
-        p.name == "map_context" or p.kind == inspect.Parameter.VAR_KEYWORD
+        p.name == name or p.kind == inspect.Parameter.VAR_KEYWORD
         for p in params
     )
+
+
+def _accepts_map_context(fn) -> bool:
+    return _accepts_kwarg(fn, "map_context")
 
 
 def rule_route(text: str, cfg: dict | None = None) -> tuple[str, list]:
@@ -326,6 +330,7 @@ async def parse_intent(
     meta: dict | None = None,
     on_llm_start=None,
     map_context: dict | None = None,
+    chitchat_context: dict | None = None,
 ) -> list:
     cfg = cfg if cfg is not None else (getattr(llm, "_cfg", None) if llm is not None else {})
     t_rule = time.perf_counter()
@@ -374,16 +379,20 @@ async def parse_intent(
     info: dict = {}
     if meta is not None and hasattr(llm, "extract_detailed"):
         fn = llm.extract_detailed
+        kwargs: dict = {}
         if _accepts_map_context(fn):
-            extracted, info = await fn(text, map_context=map_context)
-        else:
-            extracted, info = await fn(text)
+            kwargs["map_context"] = map_context
+        if chitchat_context is not None and _accepts_kwarg(fn, "chitchat_context"):
+            kwargs["chitchat_context"] = chitchat_context
+        extracted, info = await fn(text, **kwargs)
     else:
         fn = llm.extract
+        kwargs = {}
         if _accepts_map_context(fn):
-            extracted = await fn(text, map_context=map_context)
-        else:
-            extracted = await fn(text)
+            kwargs["map_context"] = map_context
+        if chitchat_context is not None and _accepts_kwarg(fn, "chitchat_context"):
+            kwargs["chitchat_context"] = chitchat_context
+        extracted = await fn(text, **kwargs)
     elapsed = int((time.perf_counter() - t0) * 1000)
     info = info or {}
     if extracted is None:

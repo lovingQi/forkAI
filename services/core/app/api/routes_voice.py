@@ -28,6 +28,7 @@ from ..asr.pcm_wav import pcm16_stats, pcm16_to_wav
 from ..config import now_ms, save_runtime_models
 from ..help_center import list_help_topics
 from ..hmi.point_profiles import resolve_active_map_entry
+from ..nlu.chitchat_ctx import ShortTermMemory, build_embodied_context
 from ..nlu.llm import LLM_CATALOG, current_llm_model, is_valid_llm_model_id
 from ..nlu.router import LLM_FAIL, clamp_max_intents, has_negation, parse_intent
 from ..trace_labels import SENT_INTENTS, fmt_intents, intent_step
@@ -279,6 +280,27 @@ async def _build_map_context(request: Request, cfg: dict) -> dict | None:
     }
 
 
+def _chitchat_memory(req) -> ShortTermMemory:
+    mem = getattr(req.app.state, "chitchat_memory", None)
+    if mem is None:
+        mem = ShortTermMemory(max_turns=3, ttl_s=60.0)
+        req.app.state.chitchat_memory = mem
+    return mem
+
+
+def _build_chitchat_context(req, client_id: str, *, closing: bool = False) -> dict:
+    embodied = build_embodied_context(
+        getattr(req.app.state, "jarvis", None),
+        getattr(req.app.state, "flow_history", None),
+    )
+    history = _chitchat_memory(req).get(client_id)
+    return {
+        "embodied": embodied,
+        "history": history,
+        "closing": bool(closing),
+    }
+
+
 def _audit_of(req):
     return getattr(req.app.state, "voice_audit", None)
 
@@ -415,6 +437,7 @@ async def run_utterance(
     *,
     force_rule: bool = False,
     asr_info: dict | None = None,
+    chitchat_closing: bool = False,
 ) -> dict:
     t_start = time.perf_counter()
     raw_input_text = text
@@ -528,6 +551,7 @@ async def run_utterance(
             nlu_meta = {"via": "rule", "source": "rule", "ruleMatched": hit.get("name"), "ms": rule_ms, "dur_ms": rule_ms}
         else:
             map_ctx = await _build_map_context(request, cfg)
+            chat_ctx = _build_chitchat_context(request, client_id, closing=chitchat_closing)
             intent_list = await parse_intent(
                 corrected,
                 getattr(request.app.state, "llm", None),
@@ -535,9 +559,11 @@ async def run_utterance(
                 nlu_meta,
                 _on_llm_start,
                 map_context=map_ctx,
+                chitchat_context=chat_ctx,
             )
     else:
         map_ctx = await _build_map_context(request, cfg)
+        chat_ctx = _build_chitchat_context(request, client_id, closing=chitchat_closing)
         intent_list = await parse_intent(
             corrected,
             getattr(request.app.state, "llm", None),
@@ -545,6 +571,7 @@ async def run_utterance(
             nlu_meta,
             _on_llm_start,
             map_context=map_ctx,
+            chitchat_context=chat_ctx,
         )
     intent_list = coalesce_drive_intents(intent_list)
     _emit_nlu(tracer, trace_id, nlu_meta, intent_list, cfg)
@@ -609,6 +636,7 @@ async def run_utterance(
                 out_empty["audioBase64"] = spoken["audio_base64"]
             if spoken["engine"]:
                 out_empty["ttsEngine"] = spoken["engine"]
+            _chitchat_memory(request).record(client_id, corrected, chitchat_reply, kind="chitchat")
         # PTT 主动按键说话且非否定句时给出轻提示，避免操作员误以为系统卡死或 LLM 失败；
         # 否定句（如「不要前进」）与 cabin 通道保持静默，防背景人声误报。
         elif channel == "ptt" and not has_negation(corrected):
@@ -649,6 +677,7 @@ async def run_utterance(
                 out_empty["audioBase64"] = spoken["audio_base64"]
             if spoken["engine"]:
                 out_empty["ttsEngine"] = spoken["engine"]
+            _chitchat_memory(request).record(client_id, corrected, chitchat_reply, kind="chitchat")
         else:
             out_empty = {
                 "succeed": True,
@@ -945,6 +974,15 @@ async def run_utterance(
                 _mission(tracer, "mission_step", trace_id, f"s{j}", "skipped")
             _mission(tracer, "mission_status", trace_id, "failed")
             break
+        if intent.get("name") == "STOP":
+            _chitchat_memory(request).clear(client_id)
+        elif str(intent.get("name") or "").startswith("QUERY_"):
+            _chitchat_memory(request).record(
+                client_id,
+                corrected,
+                spoken["text"] or utterance,
+                kind="help" if intent.get("name") == "QUERY_HELP" else "query",
+            )
         step_status = "sent" if intent["name"] in SENT_INTENTS else "done"
         _mission(tracer, "mission_step", trace_id, f"s{idx}", step_status)
     if finished:
@@ -1842,6 +1880,7 @@ async def ws_wake(ws: WebSocket):
         _cancel_recog_task()
         empty_streak = 0
         chitchat_streak = 0
+        _chitchat_memory(ws).clear(client_id)
         active_until_mono = 0.0
         was_motion_active = False
         vad.reset()
@@ -1911,6 +1950,7 @@ async def ws_wake(ws: WebSocket):
         _cancel_recog_task()
         empty_streak = 0
         chitchat_streak = 0
+        _chitchat_memory(ws).clear(client_id)
         vad.reset()
         silence_gate.reset()
         _reset_kws_streams()
@@ -1985,6 +2025,7 @@ async def ws_wake(ws: WebSocket):
             )
             empty_streak = 0
             if is_wake_sleep_phrase(heard):
+                _chitchat_memory(ws).clear(client_id)
                 bye_spoken = await synthesize("好的，有需要随时叫我", "ok", cfg)
                 if gen != recog_gen or ws_closed:
                     return
@@ -2007,12 +2048,20 @@ async def ws_wake(ws: WebSocket):
 
             bus.broadcast("asr_final", {"clientId": client_id, "channel": "cabin", "text": heard})
             _arm_for_dialog(cont_s if cont_s > 0 else 10)
+            executor_ref = getattr(ws.app.state, "executor", None)
+            has_pending_dlg = bool(executor_ref is not None and executor_ref._dialogue.peek(client_id) is not None)
+            will_close_chitchat = (
+                cont_s > 0
+                and not has_pending_dlg
+                and (chitchat_streak + 1) >= _chitchat_max_streak(cfg)
+            )
             out = await run_utterance(
                 ws,
                 client_id,
                 "cabin",
                 heard,
                 tid,
+                chitchat_closing=will_close_chitchat,
                 asr_info={
                     "source": "asr_wake",
                     "model": model,

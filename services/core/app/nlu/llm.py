@@ -32,7 +32,7 @@ _NON_CHAT_MODEL_RE = re.compile(
 _REPLY_MD_RE = re.compile(r"[*_`#~>|]+")
 _REPLY_EMOJI_RE = re.compile(r"[\U00010000-\U0010ffff\u2600-\u27bf\ufe0f\u200d]")
 _REPLY_WS_RE = re.compile(r"\s+")
-_CHITCHAT_MAX_CHARS = 40
+_CHITCHAT_MAX_CHARS = 50
 
 
 def sanitize_chitchat_reply(raw: object, max_chars: int = _CHITCHAT_MAX_CHARS) -> str:
@@ -406,20 +406,30 @@ class LLMClient:
 
     # ---- 意图抽取与双通道互备 ----
 
-    async def extract(self, text: str, map_context: dict | None = None) -> list | None:
+    async def extract(
+        self,
+        text: str,
+        map_context: dict | None = None,
+        chitchat_context: dict | None = None,
+    ) -> list | None:
         """返回 [{"intent": str, "slots": dict}, ...]（≤max_intents）；失败/不可用返回 None。"""
-        parsed, _info = await self.extract_detailed(text, map_context=map_context)
+        parsed, _info = await self.extract_detailed(
+            text, map_context=map_context, chitchat_context=chitchat_context
+        )
         return parsed
 
     async def extract_detailed(
         self,
         text: str,
         map_context: dict | None = None,
+        chitchat_context: dict | None = None,
     ) -> tuple[list | None, dict]:
         """同 extract，并返回 {model, ms, error, finish, thinking, contentPreview, reasoningPreview}。"""
         if not self.enabled:
             return None, {"model": None, "ms": None, "error": "disabled"}
-        content, err, info = await self._chat_with_failover(text, map_context=map_context)
+        content, err, info = await self._chat_with_failover(
+            text, map_context=map_context, chitchat_context=chitchat_context
+        )
         info = dict(info or {})
         info["error"] = err
         if content is None:
@@ -479,6 +489,7 @@ class LLMClient:
         thinking: bool | None = None,
         max_tokens: int | None = None,
         map_context: dict | None = None,
+        chitchat_context: dict | None = None,
         allow_fallback: bool = True,
         messages_override: list[dict] | None = None,
     ) -> tuple[str | None, str | None, dict]:
@@ -489,6 +500,7 @@ class LLMClient:
             thinking=thinking,
             max_tokens=max_tokens,
             map_context=map_context,
+            chitchat_context=chitchat_context,
             messages_override=messages_override,
         )
         if content is not None or not allow_fallback or not self._fallback_enabled():
@@ -512,6 +524,7 @@ class LLMClient:
                 thinking=thinking,
                 max_tokens=max_tokens,
                 map_context=map_context,
+                chitchat_context=chitchat_context,
                 messages_override=messages_override,
             )
             if fb_content is not None:
@@ -534,6 +547,7 @@ class LLMClient:
         tokens: int,
         map_context: dict | None,
         plain_compat: bool,
+        chitchat_context: dict | None = None,
         messages_override: list[dict] | None = None,
     ) -> dict:
         messages = (
@@ -546,6 +560,7 @@ class LLMClient:
                         self._max_intents(),
                         map_context=map_context,
                         chitchat_enabled=self._chitchat_enabled(),
+                        chitchat_context=chitchat_context,
                     ),
                 },
                 {"role": "user", "content": text},
@@ -577,6 +592,7 @@ class LLMClient:
         max_tokens: int | None = None,
         allow_length_retry: bool = True,
         map_context: dict | None = None,
+        chitchat_context: dict | None = None,
         timeout_override: float | None = None,
         plain_compat: bool | None = None,
         messages_override: list[dict] | None = None,
@@ -598,6 +614,7 @@ class LLMClient:
             use_thinking=use_thinking,
             tokens=tokens,
             map_context=map_context,
+            chitchat_context=chitchat_context,
             plain_compat=use_plain,
             messages_override=messages_override,
         )
@@ -626,6 +643,7 @@ class LLMClient:
                 max_tokens=tokens,
                 allow_length_retry=allow_length_retry,
                 map_context=map_context,
+                chitchat_context=chitchat_context,
                 timeout_override=timeout_override,
                 plain_compat=True,
                 messages_override=messages_override,
@@ -831,8 +849,11 @@ class LLMClient:
         text: str,
         model_id: str | None = None,
         map_context: dict | None = None,
+        chitchat_context: dict | None = None,
     ) -> str | None:
-        content, _err, _info = await self._chat_with_failover(text, model_id, map_context=map_context)
+        content, _err, _info = await self._chat_with_failover(
+            text, model_id, map_context=map_context, chitchat_context=chitchat_context
+        )
         return content
 
     def _warn_once(self, msg: str) -> None:

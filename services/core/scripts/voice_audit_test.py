@@ -41,8 +41,15 @@ class _FakeLLM:
         self._reply = reply
         self._raw = raw_content
         self._chitchat_reply = chitchat_reply
+        self.last_chitchat_context: dict | None = None
 
-    async def extract_detailed(self, text: str, map_context: dict | None = None):
+    async def extract_detailed(
+        self,
+        text: str,
+        map_context: dict | None = None,
+        chitchat_context: dict | None = None,
+    ):
+        self.last_chitchat_context = chitchat_context
         return self._reply, {
             "model": "fake-deepseek",
             "ms": 123,
@@ -469,6 +476,70 @@ def main() -> int:
             and chat_rec is not None
             and chat_rec["nlu"].get("chitchatReply") == "我可不傻，专心干活的智能叉车了解一下，要去哪取货？",
             f"cabin={r_chat_cabin.get('utterance')!r} neg_cmd={r_chat_neg_cmd.get('utterance')!r} mid={r_mid_chat.get('awaiting')} cancel={r_after_cancel.get('utterance')!r} wake={(n1,s1),(n2,s2),(n_cmd,s_cmd),(n_wait,s_wait)}",
+        )
+
+        # 10. 具身实时感知 + 2~3 轮短记忆滑动/TTL/隔离/STOP清空 + 尾轮告别提示渲染
+        import datetime as _dt
+        from app.hmi.history import FlowHistory
+        from app.nlu.chitchat_ctx import ShortTermMemory, build_embodied_context
+        from app.nlu.prompts import system_prompt
+
+        fh = FlowHistory(root / "history")
+        fh.append({"flowId": "f1", "flowName": "拿料", "status": "succeeded", "startedTs": now_ms(), "endedTs": now_ms()})
+        fh.append({"flowId": "f2", "flowName": "回充", "status": "failed", "startedTs": now_ms(), "endedTs": now_ms()})
+        jarvis._state_cache = {
+            "battery": 22,
+            "charing": False,
+            "mode": "Idle",
+            "alarm": "normal",
+            "fork_info": {"auto_mode": True, "loaded": False},
+        }
+        app.state.flow_history = fh
+        emb = build_embodied_context(
+            jarvis, fh, now_dt=_dt.datetime(2026, 12, 31, 11, 25, tzinfo=_dt.timezone(_dt.timedelta(hours=8)))
+        )
+        mem = ShortTermMemory(max_turns=3, ttl_s=60.0)
+        mem.record("c1", "u1", "a1", now_mono=100.0)
+        mem.record("c1", "u2", "a2", now_mono=110.0)
+        mem.record("c1", "u3", "a3", now_mono=120.0)
+        mem.record("c1", "u4", "a4", now_mono=130.0)
+        m_keep = mem.get("c1", now_mono=150.0)
+        m_expired = mem.get("c1", now_mono=200.0)
+
+        sp = system_prompt(
+            5,
+            chitchat_context={
+                "embodied": emb,
+                "history": [{"user": "讲个冷笑话", "assistant": "叉车最怕冷笑话"}],
+                "closing": True,
+            },
+        )
+        # 端到端链路：第 1 轮闲聊写入记忆 → 第 2 轮把记忆与具身状态传给 LLM → 喊「停止」清空记忆
+        routes_voice._chitchat_memory(type("R", (), {"app": app})()).clear(cid)
+        cap_llm = _FakeLLM([], '{"intents":[],"reply":"叉车最怕冷笑话"}', chitchat_reply="叉车最怕冷笑话")
+        app.state.llm = cap_llm
+        client.post("/api/voice/text", headers=headers, json={"text": "讲个冷笑话", "channel": "cabin"})
+        client.post("/api/voice/text", headers=headers, json={"text": "再来一个", "channel": "cabin"})
+        ctx_turn2 = cap_llm.last_chitchat_context or {}
+        client.post("/api/voice/text", headers=headers, json={"text": "停止", "channel": "cabin"})
+        mem_after_stop = app.state.chitchat_memory.get(cid)
+        check(
+            "10.具身实时感知+3轮滑动短记忆(TTL/截断/STOP清空)+尾轮提示注入",
+            "2026-12-31 星期四 上午11:25" in emb.get("timeStr", "")
+            and emb.get("battery") == 22
+            and emb.get("loaded") is False
+            and emb.get("todayTotal") == 2
+            and emb.get("todaySucceeded") == 1
+            and [t["user"] for t in m_keep] == ["u2", "u3", "u4"]
+            and m_expired == []
+            and "【具身实时状态】" in sp
+            and "【最近对话】" in sp
+            and "【尾轮提示】" in sp
+            and len(ctx_turn2.get("history") or []) == 1
+            and (ctx_turn2.get("history") or [{}])[0].get("user") == "讲个冷笑话"
+            and (ctx_turn2.get("embodied") or {}).get("battery") == 22
+            and mem_after_stop == [],
+            f"emb={emb} turn2_hist={ctx_turn2.get('history')} after_stop={mem_after_stop}",
         )
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)

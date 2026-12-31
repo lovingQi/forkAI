@@ -217,6 +217,52 @@ async def main() -> int:
         print(f"    TTS({len(ans['tts'])}字): {ans['tts']}")
         print(f"    屏幕详卡: {ans['detail']}")
 
+    print("==== 具身实时感知 + 多轮记忆接梗 + 尾轮自然告别直测 ====")
+    emb_ctx = {
+        "embodied": {
+            "timeStr": "2026-12-31 星期四 上午11:30",
+            "battery": 22,
+            "charging": False,
+            "mode": "空闲待命",
+            "loaded": False,
+            "alarm": "正常",
+            "todayTotal": 12,
+            "todaySucceeded": 12,
+        },
+        "history": [],
+        "closing": False,
+    }
+    for label, text_q, cctx in [
+        ("具身报时", "现在几点了", emb_ctx),
+        ("具身低电饿不饿", "你饿不饿", emb_ctx),
+        ("具身今日趟数", "今天忙不忙", emb_ctx),
+        (
+            "多轮接梗再来一个",
+            "再来一个",
+            {
+                **emb_ctx,
+                "history": [{"user": "讲个冷笑话听听", "assistant": "叉车最怕冷笑话，一冷就只想原地待机。"}],
+            },
+        ),
+        (
+            "多轮防复读",
+            "你是傻冒吗",
+            {
+                **emb_ctx,
+                "history": [{"user": "你是傻冒吗", "assistant": "傻冒谈不上，偶尔耳背而已，真派活可不含糊。"}],
+            },
+        ),
+        ("尾轮自然告别", "中午吃什么好", {**emb_ctx, "closing": True}),
+    ]:
+        m_emb: dict = {}
+        its_emb = await parse_intent(
+            text_q, llm, cfg, meta=m_emb, map_context=MAP_CONTEXT, chitchat_context=cctx
+        )
+        print(
+            f"  [{label}] {text_q!r} -> via={m_emb.get('via')} intents={[i['name'] for i in its_emb]} "
+            f"reply={m_emb.get('chitchatReply')!r}"
+        )
+
     await llm.close()
     return 0
 
