@@ -800,9 +800,9 @@ defineExpose({ openFile, openRuntimeSection, loadTree })
   }
 }
 .tree-pane {
-  background: rgba(255, 255, 255, 0.025);
-  border: 1px solid rgba(182, 255, 59, 0.14);
-  border-radius: 8px;
+  background: var(--hud-panel);
+  border: 1px solid var(--hud-line);
+  border-radius: var(--hud-radius, 8px);
   padding: 10px;
   max-height: 680px;
   display: flex;
@@ -890,7 +890,7 @@ defineExpose({ openFile, openRuntimeSection, loadTree })
 }
 .hits-count {
   font-size: 11px;
-  color: #b6ff3b;
+  color: var(--hud-accent);
 }
 .hits-empty {
   font-size: 11px;
@@ -1000,8 +1000,8 @@ defineExpose({ openFile, openRuntimeSection, loadTree })
 }
 .file-item.active,
 .tree-item.active {
-  background: rgba(182, 255, 59, 0.14);
-  border: 1px solid rgba(182, 255, 59, 0.35);
+  background: var(--hud-accent-soft);
+  border: 1px solid var(--hud-line-strong);
 }
 .file-name {
   overflow: hidden;
@@ -1053,9 +1053,9 @@ defineExpose({ openFile, openRuntimeSection, loadTree })
   color: #fbbf24;
 }
 .detail-pane {
-  background: rgba(255, 255, 255, 0.025);
-  border: 1px solid rgba(182, 255, 59, 0.14);
-  border-radius: 8px;
+  background: var(--hud-panel);
+  border: 1px solid var(--hud-line);
+  border-radius: var(--hud-radius, 8px);
   padding: 14px;
   min-height: 560px;
 }
@@ -1172,7 +1172,7 @@ defineExpose({ openFile, openRuntimeSection, loadTree })
 }
 .dirty-tag {
   font-size: 12px;
-  color: #b6ff3b;
+  color: var(--hud-accent);
   font-weight: 600;
 }
 .muted {
@@ -1183,9 +1183,9 @@ defineExpose({ openFile, openRuntimeSection, loadTree })
   width: 100%;
   min-height: 460px;
   resize: vertical;
-  background: #080d0a;
-  color: #e2e8f0;
-  border: 1px solid rgba(182, 255, 59, 0.22);
+  background: var(--hud-surface-inset);
+  color: var(--hud-text);
+  border: 1px solid var(--hud-line);
   border-radius: 6px;
   padding: 12px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;

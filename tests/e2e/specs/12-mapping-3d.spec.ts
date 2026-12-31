@@ -75,7 +75,7 @@ test('用例12：3D 在线建图走完保存', async ({ page, request }) => {
   await ensureSetupCompleted(request)
   await pairViaUI(page)
   await unlockSiteViaUI(page, request)
-  await page.getByRole('link', { name: '建图' }).click()
+  await page.getByRole('link', { name: '地图管理' }).click()
   await page.getByRole('button', { name: '3D', exact: true }).click()
   const online = page.getByRole('button', { name: '在线建图' })
   await expect(online).toBeEnabled()

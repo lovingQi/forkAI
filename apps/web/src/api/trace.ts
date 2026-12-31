@@ -52,20 +52,20 @@ export interface Mission {
 }
 
 export const CATS: { id: TraceCat; zh: string; en: string; color: string }[] = [
-  { id: 'HEAR', zh: '听到', en: 'Speech heard', color: '#39c5ff' },
-  { id: 'NLU', zh: '理解', en: 'Language understanding', color: '#b48cff' },
-  { id: 'PLAN', zh: '规划', en: 'Task planning', color: '#b6ff3b' },
-  { id: 'ASK', zh: '追问', en: 'Clarification', color: '#ffc53d' },
-  { id: 'GUARD', zh: '安全', en: 'Safety guard', color: '#ff4d4f' },
-  { id: 'ACT', zh: '下发', en: 'Command dispatch', color: '#d4ff7a' },
-  { id: 'TASK', zh: '执行', en: 'Task execution', color: '#7ee787' },
-  { id: 'OBS', zh: '观察', en: 'Observation', color: '#ffe066' },
-  { id: 'SAY', zh: '播报', en: 'Voice reply', color: '#5eead4' },
-  { id: 'LINK', zh: '连接', en: 'Link status', color: '#ff9f43' }
+  { id: 'HEAR', zh: '听到', en: 'Speech heard', color: 'var(--trace-hear, #39c5ff)' },
+  { id: 'NLU', zh: '理解', en: 'Language understanding', color: 'var(--trace-nlu, #b48cff)' },
+  { id: 'PLAN', zh: '规划', en: 'Task planning', color: 'var(--trace-plan, #b6ff3b)' },
+  { id: 'ASK', zh: '追问', en: 'Clarification', color: 'var(--trace-ask, #ffc53d)' },
+  { id: 'GUARD', zh: '安全', en: 'Safety guard', color: 'var(--trace-guard, #ff4d4f)' },
+  { id: 'ACT', zh: '下发', en: 'Command dispatch', color: 'var(--trace-act, #d4ff7a)' },
+  { id: 'TASK', zh: '执行', en: 'Task execution', color: 'var(--trace-task, #7ee787)' },
+  { id: 'OBS', zh: '观察', en: 'Observation', color: 'var(--trace-obs, #ffe066)' },
+  { id: 'SAY', zh: '播报', en: 'Voice reply', color: 'var(--trace-say, #5eead4)' },
+  { id: 'LINK', zh: '连接', en: 'Link status', color: 'var(--trace-link, #ff9f43)' }
 ]
 
 export function catMeta(cat: string) {
-  return CATS.find((c) => c.id === cat) || { id: cat, zh: cat, en: cat, color: '#7f8f84' }
+  return CATS.find((c) => c.id === cat) || { id: cat, zh: cat, en: cat, color: 'var(--hud-muted, #7f8f84)' }
 }
 
 export async function getTrace(

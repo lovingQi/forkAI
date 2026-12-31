@@ -148,8 +148,8 @@ onBeforeUnmount(() => {
 .map { min-width: 0; min-height: 0; position: relative; overflow: hidden; }
 .side { border-left: 1px solid var(--hud-line, rgba(182, 255, 59, 0.22)); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .status { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 8px 10px; font-size: 12px; color: var(--hud-muted, #7f8f84); }
-.status .ok { color: #4ade80; font-weight: 600; }
-.status .warn { color: #fbbf24; font-weight: 700; }
+.status .ok { color: var(--hud-done); font-weight: 600; }
+.status .warn { color: var(--hud-warn); font-weight: 700; }
 .manual-banner {
   padding: 8px 10px;
   border: 1px solid rgba(245, 158, 11, 0.7);
@@ -189,22 +189,27 @@ onBeforeUnmount(() => {
 }
 .mode-tab {
   min-height: 36px;
-  border: 1px solid var(--hud-line, rgba(182, 255, 59, 0.24));
-  background: #0d140f;
-  color: var(--hud-muted, #94a3b8);
+  border: 1px solid var(--hud-line);
+  background: var(--hud-surface-inset);
+  color: var(--hud-muted);
   font-size: 13px;
   font-weight: 600;
-  border-radius: 5px;
+  border-radius: var(--hud-radius-sm, 5px);
   cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.mode-tab:hover:not(.active) {
+  background: var(--hud-surface-hover);
+  color: var(--hud-text);
 }
 .mode-tab.active {
-  border-color: var(--hud-accent, #b6ff3b);
-  background: rgba(182, 255, 59, 0.14);
-  color: var(--hud-accent, #b6ff3b);
+  border-color: var(--hud-accent);
+  background: var(--hud-accent-soft);
+  color: var(--hud-accent);
 }
 .speed, .avoid { display: grid; grid-template-columns: 48px 1fr; gap: 8px; align-items: center; }
-.hint { grid-column: 1 / -1; color: var(--hud-muted, #7f8f84); font-size: 12px; }
-.mask { position: absolute; inset: 0; display: grid; place-items: center; align-content: center; gap: 12px; background: rgba(5, 8, 6, 0.72); }
+.hint { grid-column: 1 / -1; color: var(--hud-muted); font-size: 12px; }
+.mask { position: absolute; inset: 0; display: grid; place-items: center; align-content: center; gap: 12px; background: var(--hud-overlay-mask, rgba(5, 8, 6, 0.72)); }
 @media (max-width: 1199px) {
   .control { grid-template-columns: 1fr 350px; }
 }

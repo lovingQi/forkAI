@@ -34,14 +34,17 @@ const collapsed = ref(false)
   min-height: 0;
   background: var(--hud-panel);
   border: 1px solid var(--hud-line);
-  backdrop-filter: blur(6px);
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.35);
+  border-radius: var(--hud-radius, 0px);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--hud-shadow, none), var(--hud-frame-inset, none);
+  transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
 }
 .hud-frame.glow {
   border-color: var(--hud-line-strong);
-  box-shadow: 0 0 18px rgba(182, 255, 59, 0.16);
+  box-shadow: 0 0 18px var(--hud-accent-glow, rgba(182, 255, 59, 0.16));
 }
 .c {
+  display: var(--hud-corner-display, none);
   position: absolute;
   width: 14px;
   height: 14px;
@@ -57,7 +60,7 @@ const collapsed = ref(false)
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px 6px;
+  padding: 8px 12px 7px;
   border-bottom: 1px solid var(--hud-line);
 }
 .collapsed .hud-frame-h { border-bottom: 0; }
@@ -65,7 +68,7 @@ const collapsed = ref(false)
 .en {
   font-family: var(--hud-mono);
   font-size: 12px;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.1em;
   color: var(--hud-accent);
   font-weight: 700;
 }
@@ -73,11 +76,18 @@ const collapsed = ref(false)
 .actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
 .fold {
   border: 1px solid var(--hud-line);
+  border-radius: var(--hud-radius-sm, 4px);
   background: transparent;
   color: var(--hud-muted);
   font-size: 11px;
-  padding: 2px 6px;
+  padding: 2px 7px;
   cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.fold:hover {
+  background: var(--hud-surface-hover);
+  border-color: var(--hud-line-strong);
+  color: var(--hud-text);
 }
 .hud-frame-b {
   flex: 1;

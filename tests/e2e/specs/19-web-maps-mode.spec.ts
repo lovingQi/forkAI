@@ -7,7 +7,7 @@ test('用例19：手机/PC 端统一车端地图管理、2D/3D 定位模式切�
   await pairViaUI(page)
 
   // 1. 进入手机/PC 端 /mapping，确认顶部具备「车端地图管理」与「2D/3D 定位」切换器
-  await page.getByRole('link', { name: '建图' }).click()
+  await page.getByRole('link', { name: '地图管理' }).click()
   await expect(page).toHaveURL(/#\/mapping/)
   await expect(page.getByTestId('web-maps-workspace')).toBeVisible({ timeout: 10_000 })
   await expect(page.getByTestId('remote-site-hint')).toBeVisible()
@@ -79,7 +79,7 @@ test('用例19：手机/PC 端统一车端地图管理、2D/3D 定位模式切�
     await expect(page.getByTestId('loc3d-anomaly-detail')).toContainText('WAITING_INITIAL_POSE')
 
     // 5a. 切回后台调试屏主页，验证车况面板「地图」显示 3D 目录名（asset3d）而非 project.json 内部名
-    await page.getByRole('link', { name: '主页' }).click()
+    await page.getByRole('link', { name: '监控总览' }).click()
     await expect(page.locator('.status-panel')).toContainText(asset3d, { timeout: 10_000 })
 
     // 5a-2. 用独立页面验证车载屏首页「当前地图」卡片同样显示 3D 目录名（asset3d），且顶栏显示「调试屏控制」
@@ -94,7 +94,7 @@ test('用例19：手机/PC 端统一车端地图管理、2D/3D 定位模式切�
     }
 
     // 切回手机/PC 端地图管理页继续后续验收
-    await page.getByRole('link', { name: '建图' }).click()
+    await page.getByRole('link', { name: '地图管理' }).click()
     await expect(page.getByTestId('web-maps-workspace')).toBeVisible({ timeout: 10_000 })
     await page.getByTestId('back-to-vehicle-maps').click()
     await expect(page.getByTestId('vehicle-map-library')).toBeVisible({ timeout: 10_000 })

@@ -1,20 +1,421 @@
-/* forkAI 战术终端主题。只覆盖令牌与 Element Plus 变量，不引入外部字体。 */
+/* forkAI 后台调试屏多主题视觉系统（支持深空蓝 / 精密白 / 钛灰橙 / 暖白工坊 / 战术黑绿）
+ * 严格限定在 :not([data-hmi-theme]) 下生效，与车载 HMI 主题完全隔离。不引入外部字体。 */
+
 :root {
+  --hud-mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, 'SFMono-Regular', monospace;
+  --hud-sans: 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif;
+
+  /* 默认回退令牌（深空石墨蓝 slate） */
+  --hud-bg: #0b101b;
+  --hud-bg-2: #0e1525;
+  --hud-surface-2: #151f32;
+  --hud-surface-inset: #0a101d;
+  --hud-surface-hover: rgba(148, 163, 184, 0.1);
+  --hud-header-bg: rgba(13, 19, 34, 0.94);
+  --hud-nav-bg: rgba(12, 18, 32, 0.96);
+  --hud-panel: rgba(17, 24, 39, 0.88);
+  --hud-caption-bg: rgba(11, 16, 27, 0.88);
+  --hud-line: rgba(148, 163, 184, 0.16);
+  --hud-line-strong: rgba(56, 189, 248, 0.42);
+  --hud-accent: #38bdf8;
+  --hud-accent-solid: #3b82f6;
+  --hud-accent-contrast: #ffffff;
+  --hud-accent-soft: rgba(59, 130, 246, 0.16);
+  --hud-accent-hover: rgba(59, 130, 246, 0.24);
+  --hud-accent-glow: rgba(56, 189, 248, 0.22);
+  --hud-brand-text: #f1f5f9;
+  --hud-brand-dot: #38bdf8;
+  --hud-text: #f1f5f9;
+  --hud-text-2: #cbd5e1;
+  --hud-muted: #8b9bb4;
+  --hud-done: #34d399;
+  --hud-warn: #f59e0b;
+  --hud-danger: #f87171;
+  --hud-info: #38bdf8;
+  --hud-skip: #64748b;
+
+  --hud-radius: 8px;
+  --hud-radius-sm: 6px;
+  --hud-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --hud-frame-inset: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --hud-corner-display: none;
+  --hud-scanline-opacity: 0;
+  --hud-map-bg: #090e1a;
+  --hud-map-grid: rgba(56, 189, 248, 0.08);
+  --hud-overlay-mask: rgba(6, 10, 18, 0.72);
+
+  /* Trace 日志分类语义色（暗色默认） */
+  --trace-hear: #38bdf8;
+  --trace-nlu: #c084fc;
+  --trace-plan: #60a5fa;
+  --trace-ask: #fbbf24;
+  --trace-guard: #f87171;
+  --trace-act: #2dd4bf;
+  --trace-task: #4ade80;
+  --trace-obs: #fde047;
+  --trace-say: #67e8f9;
+  --trace-link: #fb923c;
+
+  /* Element Plus 默认（深空蓝） */
+  --el-color-primary: #3b82f6;
+  --el-color-primary-light-3: #60a5fa;
+  --el-color-primary-light-5: #93c5fd;
+  --el-color-primary-light-7: #bfdbfe;
+  --el-color-primary-light-8: #dbeafe;
+  --el-color-primary-light-9: #eff6ff;
+  --el-color-primary-dark-2: #2563eb;
+  --el-color-success: #10b981;
+  --el-color-warning: #f59e0b;
+  --el-color-danger: #ef4444;
+  --el-color-info: #64748b;
+  --el-bg-color: #111827;
+  --el-bg-color-overlay: #162033;
+  --el-bg-color-page: #0b101b;
+  --el-fill-color-blank: #111827;
+  --el-fill-color-light: #1a253a;
+  --el-text-color-primary: #f1f5f9;
+  --el-text-color-regular: #cbd5e1;
+  --el-text-color-secondary: #8b9bb4;
+  --el-text-color-placeholder: #64748b;
+  --el-border-color: rgba(148, 163, 184, 0.22);
+  --el-border-color-light: rgba(148, 163, 184, 0.14);
+  --el-border-color-lighter: rgba(148, 163, 184, 0.09);
+  --el-mask-color: rgba(6, 10, 18, 0.65);
+}
+
+/* =========================================================
+ * 主题 1：深空石墨蓝（slate · Foxglove / Linear 现代暗色）
+ * ========================================================= */
+html:not([data-hmi-theme])[data-console-theme='slate'] {
+  color-scheme: dark;
+  --hud-bg: #0b101b;
+  --hud-bg-2: #0e1525;
+  --hud-surface-2: #151f32;
+  --hud-surface-inset: #0a101d;
+  --hud-surface-hover: rgba(148, 163, 184, 0.1);
+  --hud-header-bg: rgba(13, 19, 34, 0.94);
+  --hud-nav-bg: rgba(12, 18, 32, 0.96);
+  --hud-panel: rgba(17, 24, 39, 0.88);
+  --hud-caption-bg: rgba(11, 16, 27, 0.9);
+  --hud-line: rgba(148, 163, 184, 0.16);
+  --hud-line-strong: rgba(56, 189, 248, 0.44);
+  --hud-accent: #38bdf8;
+  --hud-accent-solid: #3b82f6;
+  --hud-accent-contrast: #ffffff;
+  --hud-accent-soft: rgba(59, 130, 246, 0.16);
+  --hud-accent-hover: rgba(59, 130, 246, 0.25);
+  --hud-accent-glow: rgba(56, 189, 248, 0.22);
+  --hud-brand-text: #f1f5f9;
+  --hud-brand-dot: #38bdf8;
+  --hud-text: #f1f5f9;
+  --hud-text-2: #cbd5e1;
+  --hud-muted: #8b9bb4;
+  --hud-done: #34d399;
+  --hud-warn: #f59e0b;
+  --hud-danger: #f87171;
+  --hud-info: #38bdf8;
+  --hud-skip: #64748b;
+  --hud-radius: 8px;
+  --hud-radius-sm: 6px;
+  --hud-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --hud-frame-inset: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --hud-corner-display: none;
+  --hud-scanline-opacity: 0;
+  --hud-map-bg: #090e1a;
+  --hud-map-grid: rgba(56, 189, 248, 0.08);
+  --hud-overlay-mask: rgba(6, 10, 18, 0.72);
+}
+
+/* =========================================================
+ * 主题 2：精密工业白（light · 承接 HMI 玖物深海蓝家族风）
+ * ========================================================= */
+html:not([data-hmi-theme])[data-console-theme='light'] {
+  color-scheme: light;
+  --hud-bg: #e9eff6;
+  --hud-bg-2: #f4f7fb;
+  --hud-surface-2: #ffffff;
+  --hud-surface-inset: #eef3f9;
+  --hud-surface-hover: rgba(29, 78, 216, 0.07);
+  --hud-header-bg: rgba(255, 255, 255, 0.96);
+  --hud-nav-bg: #f6f9fc;
+  --hud-panel: rgba(255, 255, 255, 0.97);
+  --hud-caption-bg: rgba(15, 23, 42, 0.88);
+  --hud-line: rgba(15, 29, 54, 0.11);
+  --hud-line-strong: rgba(29, 78, 216, 0.34);
+  --hud-accent: #1d4ed8;
+  --hud-accent-solid: #2563eb;
+  --hud-accent-contrast: #ffffff;
+  --hud-accent-soft: rgba(37, 99, 235, 0.11);
+  --hud-accent-hover: rgba(37, 99, 235, 0.16);
+  --hud-accent-glow: rgba(37, 99, 235, 0.18);
+  --hud-brand-text: #1e3268;
+  --hud-brand-dot: #c42426;
+  --hud-text: #0f172a;
+  --hud-text-2: #334155;
+  --hud-muted: #64748b;
+  --hud-done: #059669;
+  --hud-warn: #d97706;
+  --hud-danger: #dc2626;
+  --hud-info: #0284c7;
+  --hud-skip: #94a3b8;
+  --hud-radius: 10px;
+  --hud-radius-sm: 8px;
+  --hud-shadow: 0 4px 16px rgba(15, 29, 54, 0.06), 0 1px 3px rgba(15, 29, 54, 0.05);
+  --hud-frame-inset: inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --hud-corner-display: none;
+  --hud-scanline-opacity: 0;
+  --hud-map-bg: #0f172a;
+  --hud-map-grid: rgba(56, 189, 248, 0.11);
+  --hud-overlay-mask: rgba(15, 23, 42, 0.45);
+
+  --trace-hear: #0284c7;
+  --trace-nlu: #7c3aed;
+  --trace-plan: #1d4ed8;
+  --trace-ask: #b45309;
+  --trace-guard: #dc2626;
+  --trace-act: #0f766e;
+  --trace-task: #059669;
+  --trace-obs: #a16207;
+  --trace-say: #0891b2;
+  --trace-link: #ea580c;
+
+  --el-color-primary: #2563eb;
+  --el-color-primary-light-3: #3b82f6;
+  --el-color-primary-light-5: #60a5fa;
+  --el-color-primary-light-7: #93c5fd;
+  --el-color-primary-light-8: #bfdbfe;
+  --el-color-primary-light-9: #eff6ff;
+  --el-color-primary-dark-2: #1d4ed8;
+  --el-color-success: #059669;
+  --el-color-warning: #d97706;
+  --el-color-danger: #dc2626;
+  --el-color-info: #475569;
+  --el-bg-color: #ffffff;
+  --el-bg-color-overlay: #ffffff;
+  --el-bg-color-page: #e9eff6;
+  --el-fill-color-blank: #ffffff;
+  --el-fill-color-light: #f1f5f9;
+  --el-text-color-primary: #0f172a;
+  --el-text-color-regular: #334155;
+  --el-text-color-secondary: #64748b;
+  --el-text-color-placeholder: #94a3b8;
+  --el-border-color: rgba(15, 29, 54, 0.16);
+  --el-border-color-light: rgba(15, 29, 54, 0.11);
+  --el-border-color-lighter: rgba(15, 29, 54, 0.07);
+  --el-mask-color: rgba(15, 23, 42, 0.42);
+}
+
+/* =========================================================
+ * 主题 3：钛灰工程橙（titanium · DJI Enterprise / Polestar）
+ * ========================================================= */
+html:not([data-hmi-theme])[data-console-theme='titanium'] {
+  color-scheme: dark;
+  --hud-bg: #131417;
+  --hud-bg-2: #17191d;
+  --hud-surface-2: #1e2025;
+  --hud-surface-inset: #101215;
+  --hud-surface-hover: rgba(255, 255, 255, 0.06);
+  --hud-header-bg: rgba(22, 24, 28, 0.96);
+  --hud-nav-bg: #16181c;
+  --hud-panel: rgba(27, 29, 34, 0.92);
+  --hud-caption-bg: rgba(18, 20, 24, 0.92);
+  --hud-line: #2b2e35;
+  --hud-line-strong: rgba(255, 107, 26, 0.52);
+  --hud-accent: #ff7a2e;
+  --hud-accent-solid: #ff6b1a;
+  --hud-accent-contrast: #ffffff;
+  --hud-accent-soft: rgba(255, 107, 26, 0.15);
+  --hud-accent-hover: rgba(255, 107, 26, 0.24);
+  --hud-accent-glow: rgba(255, 107, 26, 0.24);
+  --hud-brand-text: #f4f4f5;
+  --hud-brand-dot: #ff6b1a;
+  --hud-text: #f4f4f5;
+  --hud-text-2: #d4d4d8;
+  --hud-muted: #9ca3af;
+  --hud-done: #22c55e;
+  --hud-warn: #f59e0b;
+  --hud-danger: #f43f5e;
+  --hud-info: #38bdf8;
+  --hud-skip: #71717a;
+  --hud-radius: 4px;
+  --hud-radius-sm: 3px;
+  --hud-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
+  --hud-frame-inset: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --hud-corner-display: none;
+  --hud-scanline-opacity: 0;
+  --hud-map-bg: #101114;
+  --hud-map-grid: rgba(255, 107, 26, 0.075);
+  --hud-overlay-mask: rgba(10, 11, 13, 0.74);
+
+  --trace-hear: #38bdf8;
+  --trace-nlu: #c084fc;
+  --trace-plan: #ff7a2e;
+  --trace-ask: #fbbf24;
+  --trace-guard: #fb7185;
+  --trace-act: #fb923c;
+  --trace-task: #4ade80;
+  --trace-obs: #fde047;
+  --trace-say: #5eead4;
+  --trace-link: #f97316;
+
+  --el-color-primary: #ff6b1a;
+  --el-color-primary-light-3: #ff8542;
+  --el-color-primary-light-5: #ffa370;
+  --el-color-primary-light-7: #ffc4a3;
+  --el-color-primary-light-8: #ffd6bf;
+  --el-color-primary-light-9: #fff0e8;
+  --el-color-primary-dark-2: #e0560d;
+  --el-color-success: #22c55e;
+  --el-color-warning: #f59e0b;
+  --el-color-danger: #f43f5e;
+  --el-color-info: #71717a;
+  --el-bg-color: #1b1d22;
+  --el-bg-color-overlay: #22252b;
+  --el-bg-color-page: #131417;
+  --el-fill-color-blank: #181a1f;
+  --el-fill-color-light: #252830;
+  --el-text-color-primary: #f4f4f5;
+  --el-text-color-regular: #d4d4d8;
+  --el-text-color-secondary: #9ca3af;
+  --el-text-color-placeholder: #71717a;
+  --el-border-color: #32363f;
+  --el-border-color-light: #282b33;
+  --el-border-color-lighter: #20232a;
+  --el-mask-color: rgba(10, 11, 13, 0.7);
+}
+
+/* =========================================================
+ * 主题 4：包豪斯暖白工坊（warm · Braun / Teenage Engineering）
+ * ========================================================= */
+html:not([data-hmi-theme])[data-console-theme='warm'] {
+  color-scheme: light;
+  --hud-bg: #f1efe9;
+  --hud-bg-2: #f6f4ee;
+  --hud-surface-2: #fbfaf7;
+  --hud-surface-inset: #e8e5dc;
+  --hud-surface-hover: rgba(24, 24, 27, 0.055);
+  --hud-header-bg: #f7f5f0;
+  --hud-nav-bg: #f5f3ed;
+  --hud-panel: #fbfaf7;
+  --hud-caption-bg: rgba(24, 24, 27, 0.9);
+  --hud-line: #d8d4ca;
+  --hud-line-strong: rgba(232, 83, 30, 0.48);
+  --hud-accent: #e8531e;
+  --hud-accent-solid: #18181b;
+  --hud-accent-contrast: #ffffff;
+  --hud-accent-soft: rgba(232, 83, 30, 0.1);
+  --hud-accent-hover: rgba(232, 83, 30, 0.16);
+  --hud-accent-glow: rgba(232, 83, 30, 0.16);
+  --hud-brand-text: #18181b;
+  --hud-brand-dot: #e8531e;
+  --hud-text: #18181b;
+  --hud-text-2: #3f3f46;
+  --hud-muted: #71717a;
+  --hud-done: #0f766e;
+  --hud-warn: #c27803;
+  --hud-danger: #dc2626;
+  --hud-info: #0369a1;
+  --hud-skip: #a1a1aa;
+  --hud-radius: 6px;
+  --hud-radius-sm: 4px;
+  --hud-shadow: 0 1px 2px rgba(24, 24, 27, 0.04);
+  --hud-frame-inset: none;
+  --hud-corner-display: none;
+  --hud-scanline-opacity: 0;
+  --hud-map-bg: #1c1f23;
+  --hud-map-grid: rgba(232, 83, 30, 0.09);
+  --hud-overlay-mask: rgba(24, 24, 27, 0.42);
+
+  --trace-hear: #0369a1;
+  --trace-nlu: #6d28d9;
+  --trace-plan: #c2410c;
+  --trace-ask: #b45309;
+  --trace-guard: #dc2626;
+  --trace-act: #0f766e;
+  --trace-task: #15803d;
+  --trace-obs: #a16207;
+  --trace-say: #0e7490;
+  --trace-link: #ea580c;
+
+  --el-color-primary: #18181b;
+  --el-color-primary-light-3: #3f3f46;
+  --el-color-primary-light-5: #52525b;
+  --el-color-primary-light-7: #a1a1aa;
+  --el-color-primary-light-8: #d4d4d8;
+  --el-color-primary-light-9: #f4f4f5;
+  --el-color-primary-dark-2: #09090b;
+  --el-color-success: #0f766e;
+  --el-color-warning: #d97706;
+  --el-color-danger: #dc2626;
+  --el-color-info: #52525b;
+  --el-bg-color: #fbfaf7;
+  --el-bg-color-overlay: #ffffff;
+  --el-bg-color-page: #f1efe9;
+  --el-fill-color-blank: #fbfaf7;
+  --el-fill-color-light: #edeae2;
+  --el-text-color-primary: #18181b;
+  --el-text-color-regular: #3f3f46;
+  --el-text-color-secondary: #71717a;
+  --el-text-color-placeholder: #a1a1aa;
+  --el-border-color: #d6d2c8;
+  --el-border-color-light: #e2dfd6;
+  --el-border-color-lighter: #ebe8e0;
+  --el-mask-color: rgba(24, 24, 27, 0.42);
+}
+
+/* =========================================================
+ * 主题 5：战术终端黑绿（tactical · 经典保留主题）
+ * ========================================================= */
+html:not([data-hmi-theme])[data-console-theme='tactical'] {
+  color-scheme: dark;
   --hud-bg: #050806;
   --hud-bg-2: #0a0f0b;
-  --hud-panel: rgba(8, 12, 9, 0.78);
+  --hud-surface-2: #0d140f;
+  --hud-surface-inset: #070b08;
+  --hud-surface-hover: rgba(182, 255, 59, 0.08);
+  --hud-header-bg: rgba(5, 8, 6, 0.92);
+  --hud-nav-bg: rgba(5, 8, 6, 0.94);
+  --hud-panel: rgba(8, 12, 9, 0.8);
+  --hud-caption-bg: rgba(5, 8, 6, 0.82);
   --hud-line: rgba(182, 255, 59, 0.22);
   --hud-line-strong: rgba(182, 255, 59, 0.55);
   --hud-accent: #b6ff3b;
+  --hud-accent-solid: #b6ff3b;
+  --hud-accent-contrast: #06100a;
+  --hud-accent-soft: rgba(182, 255, 59, 0.12);
+  --hud-accent-hover: rgba(182, 255, 59, 0.18);
+  --hud-accent-glow: rgba(182, 255, 59, 0.2);
+  --hud-brand-text: #b6ff3b;
+  --hud-brand-dot: #b6ff3b;
   --hud-text: #e8f5e1;
+  --hud-text-2: #c5d4c2;
   --hud-muted: #7f8f84;
   --hud-done: #7ee787;
   --hud-warn: #ffc53d;
   --hud-danger: #ff4d4f;
   --hud-info: #39c5ff;
   --hud-skip: #4b5563;
-  --hud-mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, 'SFMono-Regular', monospace;
-  --hud-sans: 'PingFang SC', 'Microsoft YaHei', 'Segoe UI', sans-serif;
+  --hud-radius: 0px;
+  --hud-radius-sm: 0px;
+  --hud-shadow: none;
+  --hud-frame-inset: inset 0 0 0 1px rgba(0, 0, 0, 0.35);
+  --hud-corner-display: block;
+  --hud-scanline-opacity: 0.04;
+  --hud-map-bg: #050806;
+  --hud-map-grid: rgba(182, 255, 59, 0.07);
+  --hud-overlay-mask: rgba(5, 8, 6, 0.72);
+
+  --trace-hear: #39c5ff;
+  --trace-nlu: #b48cff;
+  --trace-plan: #b6ff3b;
+  --trace-ask: #ffc53d;
+  --trace-guard: #ff4d4f;
+  --trace-act: #d4ff7a;
+  --trace-task: #7ee787;
+  --trace-obs: #ffe066;
+  --trace-say: #5eead4;
+  --trace-link: #ff9f43;
+
   --el-color-primary: #b6ff3b;
   --el-color-primary-light-3: #c8ff6c;
   --el-color-primary-light-5: #dbff9d;
@@ -30,6 +431,7 @@
   --el-bg-color-overlay: #101712;
   --el-bg-color-page: #050806;
   --el-fill-color-blank: #101712;
+  --el-fill-color-light: #162119;
   --el-text-color-primary: #e8f5e1;
   --el-text-color-regular: #c5d4c2;
   --el-text-color-secondary: #7f8f84;
@@ -48,7 +450,8 @@ body,
   font-family: var(--hud-sans);
 }
 
-html:not([data-hmi-theme]) body {
+/* 背景纹理按主题区分 */
+html:not([data-hmi-theme])[data-console-theme='tactical'] body {
   background-image:
     radial-gradient(1200px 600px at 20% -10%, rgba(182, 255, 59, 0.08), transparent 55%),
     linear-gradient(rgba(182, 255, 59, 0.035) 1px, transparent 1px),
@@ -57,13 +460,36 @@ html:not([data-hmi-theme]) body {
   background-color: var(--hud-bg);
 }
 
+html:not([data-hmi-theme])[data-console-theme='slate'] body {
+  background-image: radial-gradient(1000px 480px at 18% -12%, rgba(59, 130, 246, 0.09), transparent 58%);
+  background-color: var(--hud-bg);
+}
+
+html:not([data-hmi-theme])[data-console-theme='light'] body {
+  background-image:
+    radial-gradient(920px 460px at 14% -8%, rgba(30, 64, 175, 0.07), transparent 62%),
+    radial-gradient(640px 420px at 88% 108%, rgba(14, 165, 233, 0.06), transparent 60%);
+  background-color: var(--hud-bg);
+}
+
+html:not([data-hmi-theme])[data-console-theme='titanium'] body {
+  background-image: radial-gradient(960px 420px at 22% -10%, rgba(255, 107, 26, 0.06), transparent 56%);
+  background-color: var(--hud-bg);
+}
+
+html:not([data-hmi-theme])[data-console-theme='warm'] body {
+  background-image: none;
+  background-color: var(--hud-bg);
+}
+
+/* 仅战术黑绿开启 CRT 扫描线 */
 html:not([data-hmi-theme]) body::before {
   content: '';
   pointer-events: none;
   position: fixed;
   inset: 0;
   z-index: 80;
-  opacity: 0.04;
+  opacity: var(--hud-scanline-opacity, 0);
   background: repeating-linear-gradient(
     to bottom,
     rgba(255, 255, 255, 0.5) 0,
@@ -73,58 +499,77 @@ html:not([data-hmi-theme]) body::before {
   );
 }
 
-html.dark:not([data-hmi-theme]) .el-button--primary:not(.is-plain):not(.is-link):not(.is-text) {
-  --el-button-text-color: #06100a;
-  --el-button-hover-text-color: #06100a;
-  --el-button-active-text-color: #06100a;
-  color: #06100a;
+/* Element Plus 主按钮对比度按主题令牌自动适配 */
+html:not([data-hmi-theme]) .el-button--primary:not(.is-plain):not(.is-link):not(.is-text) {
+  --el-button-text-color: var(--hud-accent-contrast);
+  --el-button-hover-text-color: var(--hud-accent-contrast);
+  --el-button-active-text-color: var(--hud-accent-contrast);
+  color: var(--hud-accent-contrast);
   font-weight: 700;
 }
 
-html.dark:not([data-hmi-theme]) .el-button--primary.is-plain {
+html:not([data-hmi-theme]) .el-button--primary.is-plain {
   --el-button-text-color: var(--hud-accent);
-  --el-button-bg-color: rgba(182, 255, 59, 0.12);
-  --el-button-border-color: rgba(182, 255, 59, 0.45);
-  --el-button-hover-text-color: #06100a;
-  --el-button-hover-bg-color: var(--hud-accent);
-  --el-button-hover-border-color: var(--hud-accent);
-  --el-button-active-text-color: #06100a;
+  --el-button-bg-color: var(--hud-accent-soft);
+  --el-button-border-color: var(--hud-line-strong);
+  --el-button-hover-text-color: var(--hud-accent-contrast);
+  --el-button-hover-bg-color: var(--hud-accent-solid);
+  --el-button-hover-border-color: var(--hud-accent-solid);
+  --el-button-active-text-color: var(--hud-accent-contrast);
   --el-button-active-bg-color: var(--el-color-primary-dark-2);
   --el-button-active-border-color: var(--el-color-primary-dark-2);
 }
 
-html.dark:not([data-hmi-theme]) .el-button--danger {
+html:not([data-hmi-theme]) .el-button--danger {
   --el-button-text-color: #fff;
   color: #fff;
 }
 
-.auth-dialog.el-dialog {
-  background: rgba(8, 12, 9, 0.94);
+/* 弹窗与下拉菜单主题化 */
+html:not([data-hmi-theme]) .auth-dialog.el-dialog {
+  background: var(--hud-panel);
   border: 1px solid var(--hud-line-strong);
-  box-shadow: 0 0 24px rgba(182, 255, 59, 0.12);
+  border-radius: var(--hud-radius);
+  box-shadow: var(--hud-shadow);
 }
 
-.auth-dialog .el-dialog__title {
+html:not([data-hmi-theme]) .auth-dialog .el-dialog__title {
   font-family: var(--hud-mono);
   letter-spacing: 0.04em;
   color: var(--hud-accent);
 }
 
-.auth-dialog .el-dialog__body {
+html:not([data-hmi-theme]) .auth-dialog .el-dialog__body {
   color: var(--hud-text);
   font-family: var(--hud-sans);
 }
 
-.auth-dialog .auth-code {
+html:not([data-hmi-theme]) .auth-dialog .auth-code {
   font-family: var(--hud-mono);
   font-size: 28px;
   letter-spacing: 0.18em;
   color: var(--hud-accent);
 }
 
-.auth-dialog .auth-hint {
+html:not([data-hmi-theme]) .auth-dialog .auth-hint {
   color: var(--hud-muted);
   font-size: 12px;
+}
+
+/* 统一滚动条质感 */
+html:not([data-hmi-theme]) ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+html:not([data-hmi-theme]) ::-webkit-scrollbar-track {
+  background: transparent;
+}
+html:not([data-hmi-theme]) ::-webkit-scrollbar-thumb {
+  background: var(--hud-line);
+  border-radius: 999px;
+}
+html:not([data-hmi-theme]) ::-webkit-scrollbar-thumb:hover {
+  background: var(--hud-line-strong);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -92,7 +92,7 @@
 
   <!-- 桌面端（>= 1200px）：完整三栏 HUD 悬浮布局 -->
   <div v-else class="dashboard" :style="desktopStyle">
-    <div class="dash-map" :class="{ 'hud-on': trace.hudVisible }">
+    <div class="dash-map" :class="{ 'hud-on': trace.hudVisible, 'map-framed': trace.hudVisible && consoleTheme.theme !== 'tactical' }">
       <CanvasView :show-map="true" enable-relocate enable-route-nav />
     </div>
     <template v-if="trace.hudVisible">
@@ -128,12 +128,14 @@ import MissionTimeline from '@/components/hud/MissionTimeline.vue'
 import ModelPanel from '@/components/hud/ModelPanel.vue'
 import NowCaption from '@/components/hud/NowCaption.vue'
 import TracePanel from '@/components/hud/TracePanel.vue'
+import { useConsoleThemeStore } from '@/stores/consoleTheme'
 import { useTraceStore } from '@/stores/trace'
 
 type MobileTab = 'map' | 'mission' | 'status' | 'trace' | 'model'
 type DrawerTab = 'mission' | 'status' | 'trace' | 'model'
 
 const trace = useTraceStore()
+const consoleTheme = useConsoleThemeStore()
 const width = ref(window.innerWidth)
 const isMobile = computed(() => width.value < 768)
 const isTablet = computed(() => width.value >= 768 && width.value < 1200)
@@ -157,6 +159,11 @@ const desktopStyle = computed(() => ({
     hudCaptionHeight.value > 0
       ? DESKTOP_LEGEND_BASE + hudCaptionHeight.value + CAPTION_GAP
       : DESKTOP_LEGEND_BASE
+  }px`,
+  '--hud-framed-legend-bottom': `${
+    hudCaptionHeight.value > 0
+      ? 12 + hudCaptionHeight.value + CAPTION_GAP
+      : 12
   }px`
 }))
 const tabletStyle = computed(() => ({
@@ -234,37 +241,69 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   height: 100%;
   min-height: 0;
   overflow: hidden;
+  background: var(--hud-bg);
 }
 .dash-map {
   position: absolute;
   inset: 0;
 }
-.dash-map.hud-on :deep(.canvas-top-stack) {
+.dash-map.hud-on.map-framed {
+  top: 16px;
+  left: 448px;
+  right: 488px;
+  bottom: 208px;
+  border-radius: var(--hud-radius, 8px);
+  border: 1px solid var(--hud-line);
+  box-shadow: var(--hud-shadow, none);
+  overflow: hidden;
+}
+.dash-map.hud-on.map-framed :deep(.canvas-wrap) {
+  border-radius: 0;
+}
+.dash-map.hud-on:not(.map-framed) :deep(.canvas-top-stack) {
   top: 16px;
   left: 452px;
   right: 492px;
+}
+.dash-map.hud-on.map-framed :deep(.canvas-top-stack) {
+  top: 10px;
+  left: 10px;
+  right: 10px;
 }
 .dash-map :deep(.canvas-legend) {
   left: 16px;
   bottom: 212px;
   transition: bottom 0.2s ease, left 0.2s ease;
 }
-.dash-map.hud-on :deep(.canvas-legend) {
+.dash-map.hud-on:not(.map-framed) :deep(.canvas-legend) {
   left: 452px;
   bottom: var(--hud-legend-bottom, 224px);
+}
+.dash-map.hud-on.map-framed :deep(.canvas-legend) {
+  left: 10px;
+  bottom: var(--hud-framed-legend-bottom, 12px);
 }
 .dash-map :deep(.fpv-panel) {
   right: 16px;
   bottom: 212px;
 }
-.dash-map.hud-on :deep(.fpv-panel) {
+.dash-map.hud-on:not(.map-framed) :deep(.fpv-panel) {
   right: 492px;
   bottom: var(--hud-legend-bottom, 224px);
   width: min(360px, max(240px, calc(100% - 960px)));
   max-height: calc(100% - 310px);
 }
-.dash-map.hud-on :deep(.fpv-panel.expanded) {
+.dash-map.hud-on.map-framed :deep(.fpv-panel) {
+  right: 10px;
+  bottom: var(--hud-framed-legend-bottom, 12px);
+  width: min(340px, max(220px, calc(100% - 20px)));
+  max-height: calc(100% - 100px);
+}
+.dash-map.hud-on:not(.map-framed) :deep(.fpv-panel.expanded) {
   width: min(560px, max(280px, calc(100% - 960px)));
+}
+.dash-map.hud-on.map-framed :deep(.fpv-panel.expanded) {
+  width: min(520px, calc(100% - 20px));
 }
 .hud-left,
 .hud-right {
@@ -307,17 +346,18 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 @media (max-width: 1599px) {
   .hud-left { width: 360px; }
   .hud-right { width: 400px; }
-  .dash-map.hud-on :deep(.canvas-top-stack) { left: 392px; right: 432px; }
-  .dash-map.hud-on :deep(.canvas-legend) { left: 392px; }
-  .dash-map.hud-on :deep(.fpv-panel) {
+  .dash-map.hud-on.map-framed { left: 388px; right: 428px; }
+  .dash-map.hud-on:not(.map-framed) :deep(.canvas-top-stack) { left: 392px; right: 432px; }
+  .dash-map.hud-on:not(.map-framed) :deep(.canvas-legend) { left: 392px; }
+  .dash-map.hud-on:not(.map-framed) :deep(.fpv-panel) {
     right: 432px;
     width: min(300px, max(220px, calc(100% - 840px)));
     max-height: calc(100% - 310px);
   }
-  .dash-map.hud-on :deep(.fpv-panel.expanded) {
+  .dash-map.hud-on:not(.map-framed) :deep(.fpv-panel.expanded) {
     width: min(440px, max(240px, calc(100% - 840px)));
   }
-  .hud-caption { left: 392px; right: 432px; }
+  .hud-caption { left: 396px; right: 436px; }
   .hud-bottom { grid-template-columns: 1fr 600px; }
 }
 
@@ -355,12 +395,15 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   z-index: 4;
   display: flex;
   gap: 6px;
-  background: rgba(5, 8, 6, 0.86);
+  background: var(--hud-panel);
   border: 1px solid var(--hud-line);
+  border-radius: var(--hud-radius-sm, 6px);
   padding: 4px;
+  backdrop-filter: blur(8px);
 }
 .t-pill {
   border: 1px solid transparent;
+  border-radius: var(--hud-radius-sm, 4px);
   background: transparent;
   color: var(--hud-muted);
   font-size: 13px;
@@ -369,11 +412,16 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.t-pill:hover:not(.active) {
+  background: var(--hud-surface-hover);
+  color: var(--hud-text);
 }
 .t-pill.active {
   color: var(--hud-accent);
   border-color: var(--hud-line-strong);
-  background: rgba(182, 255, 59, 0.1);
+  background: var(--hud-accent-soft);
 }
 .t-drawer {
   position: absolute;
@@ -417,7 +465,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 4px;
   padding: 6px 8px;
-  background: rgba(5, 8, 6, 0.94);
+  background: var(--hud-header-bg);
   border-bottom: 1px solid var(--hud-line);
 }
 .m-tab {
@@ -431,12 +479,12 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   align-items: center;
   justify-content: center;
   gap: 4px;
-  border-radius: 4px;
+  border-radius: var(--hud-radius-sm, 4px);
 }
 .m-tab.active {
   color: var(--hud-accent);
   border-color: var(--hud-line-strong);
-  background: rgba(182, 255, 59, 0.1);
+  background: var(--hud-accent-soft);
   font-weight: 700;
 }
 .m-stage {
@@ -476,7 +524,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 .m-voice-dock {
   flex: none;
   padding: 8px 10px;
-  background: rgba(8, 12, 9, 0.96);
+  background: var(--hud-header-bg);
   border-top: 1px solid var(--hud-line-strong);
 }
 

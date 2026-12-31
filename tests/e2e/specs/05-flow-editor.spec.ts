@@ -42,7 +42,7 @@ test('用例5：任务流编辑器', async ({ page, request }) => {
   }
 
   // a. 进入编辑器
-  await page.getByRole('link', { name: '任务流' }).click()
+  await page.getByRole('link', { name: '任务编排' }).click()
   await expect(page).toHaveURL(/#\/flow/)
 
   // b. 加三个节点并填参（面板按钮限定在左侧面板内，避免与画布节点角色冲突）

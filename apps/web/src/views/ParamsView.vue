@@ -1004,10 +1004,10 @@ onBeforeUnmount(() => {
   max-height: 520px;
   display: flex;
   flex-direction: column;
-  background: #0b110d;
-  border: 1px solid rgba(182, 255, 59, 0.36);
-  border-radius: 8px;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+  background: var(--hud-surface-2);
+  border: 1px solid var(--hud-line-strong);
+  border-radius: var(--hud-radius, 8px);
+  box-shadow: var(--hud-shadow, 0 14px 36px rgba(0, 0, 0, 0.45));
   z-index: 40;
   overflow: hidden;
 }
@@ -1017,14 +1017,14 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
-  background: rgba(182, 255, 59, 0.08);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--hud-accent-soft);
+  border-bottom: 1px solid var(--hud-line);
   font-size: 12px;
-  color: #e2e8f0;
+  color: var(--hud-text);
 }
 .sd-summary {
   font-size: 11px;
-  color: #94a3b8;
+  color: var(--hud-muted);
   white-space: nowrap;
 }
 .sd-body {
@@ -1059,8 +1059,8 @@ onBeforeUnmount(() => {
   gap: 4px;
 }
 .sd-item:hover {
-  background: rgba(182, 255, 59, 0.1);
-  border-color: rgba(182, 255, 59, 0.35);
+  background: var(--hud-accent-soft);
+  border-color: var(--hud-line-strong);
 }
 .sd-item-top {
   display: flex;
@@ -1071,13 +1071,13 @@ onBeforeUnmount(() => {
 .sd-name {
   font-size: 13px;
   font-weight: 600;
-  color: #f8fafc;
+  color: var(--hud-text);
   white-space: nowrap;
 }
 .sd-key {
   font-size: 11px;
-  color: #93c5fd;
-  background: rgba(255, 255, 255, 0.06);
+  color: var(--hud-info);
+  background: var(--hud-surface-inset);
   padding: 1px 5px;
   border-radius: 3px;
   overflow: hidden;
@@ -1090,7 +1090,7 @@ onBeforeUnmount(() => {
 .sd-val {
   margin-left: auto;
   font-size: 12px;
-  color: #b6ff3b;
+  color: var(--hud-accent);
   font-weight: 600;
   white-space: nowrap;
   max-width: 160px;
@@ -1102,7 +1102,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   font-size: 11px;
-  color: #94a3b8;
+  color: var(--hud-muted);
   min-width: 0;
 }
 .sd-desc,
@@ -1118,8 +1118,8 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 .sd-badge.card {
-  background: rgba(182, 255, 59, 0.16);
-  color: #b6ff3b;
+  background: var(--hud-accent-soft);
+  color: var(--hud-accent);
 }
 .sd-badge.rt {
   background: rgba(56, 189, 248, 0.16);
@@ -1275,9 +1275,9 @@ onBeforeUnmount(() => {
 .quick-card {
   min-width: 0;
   text-align: left;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 8px;
+  background: var(--hud-panel);
+  border: 1px solid var(--hud-line);
+  border-radius: var(--hud-radius, 8px);
   padding: 10px 12px;
   color: inherit;
   cursor: pointer;
@@ -1287,13 +1287,13 @@ onBeforeUnmount(() => {
   transition: border-color 0.15s, background 0.15s;
 }
 .quick-card:hover {
-  border-color: rgba(182, 255, 59, 0.35);
-  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--hud-line-strong);
+  background: var(--hud-surface-hover);
 }
 .quick-card.active {
-  border-color: #b6ff3b;
-  background: rgba(182, 255, 59, 0.09);
-  box-shadow: 0 0 0 1px rgba(182, 255, 59, 0.25);
+  border-color: var(--hud-accent);
+  background: var(--hud-accent-soft);
+  box-shadow: 0 0 0 1px var(--hud-line-strong);
 }
 .card-top {
   display: flex;
@@ -1304,19 +1304,19 @@ onBeforeUnmount(() => {
 .card-title {
   font-size: 14px;
   font-weight: 700;
-  color: #f8fafc;
+  color: var(--hud-text);
 }
 .card-id {
   font-size: 10px;
-  color: #94a3b8;
-  background: rgba(255, 255, 255, 0.06);
+  color: var(--hud-muted);
+  background: var(--hud-surface-inset);
   padding: 1px 5px;
   border-radius: 3px;
 }
 .card-sub {
   margin: 0;
   font-size: 11px;
-  color: var(--hud-muted, #8b9a90);
+  color: var(--hud-muted);
   line-height: 1.35;
 }
 .card-metrics {
@@ -1325,7 +1325,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   margin-top: 2px;
   padding-top: 6px;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  border-top: 1px solid var(--hud-line);
 }
 .metric {
   display: flex;
@@ -1334,11 +1334,11 @@ onBeforeUnmount(() => {
 }
 .m-label {
   font-size: 10px;
-  color: #94a3b8;
+  color: var(--hud-muted);
 }
 .m-val {
   font-size: 12px;
-  color: #b6ff3b;
+  color: var(--hud-accent);
 }
 .advanced-wrap {
   width: 100%;
@@ -1400,9 +1400,9 @@ onBeforeUnmount(() => {
 .log-card {
   padding: 8px 10px;
   margin-bottom: 8px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: var(--hud-radius-sm, 6px);
+  background: var(--hud-surface-inset);
+  border: 1px solid var(--hud-line);
 }
 .log-head {
   display: flex;
@@ -1413,17 +1413,17 @@ onBeforeUnmount(() => {
 }
 .log-act {
   font-weight: 600;
-  color: #b6ff3b;
+  color: var(--hud-accent);
 }
 .log-time {
   margin-left: auto;
   font-size: 11px;
-  color: #94a3b8;
+  color: var(--hud-muted);
 }
 .log-pre {
   margin: 6px 0 0;
   white-space: pre-wrap;
   font-size: 11px;
-  color: #cbd5e1;
+  color: var(--hud-text-2);
 }
 </style>

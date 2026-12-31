@@ -202,8 +202,8 @@ const alarmText = computed(() => {
 .kv-grid span { color: var(--hud-muted); }
 .kv-grid b { font-family: var(--hud-mono); font-weight: 600; color: var(--hud-text); }
 .kv-grid b.accent { color: var(--hud-accent); }
-.kv-grid b.ok { color: #4ade80; }
-.kv-grid b.warn { color: #fbbf24; }
+.kv-grid b.ok { color: var(--hud-done); }
+.kv-grid b.warn { color: var(--hud-warn); }
 .kv-grid b.bad { color: var(--hud-danger); }
 .kv-grid b.span-3 { grid-column: 2 / -1; word-break: break-word; }
 .loc-detail-box {

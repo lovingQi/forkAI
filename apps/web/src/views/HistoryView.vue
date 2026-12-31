@@ -1209,12 +1209,14 @@ watch(
 .view-tabs {
   display: inline-flex;
   border: 1px solid var(--hud-line);
-  background: rgba(5, 8, 6, 0.8);
+  border-radius: var(--hud-radius-sm, 6px);
+  background: var(--hud-surface-inset);
   padding: 2px;
   gap: 2px;
 }
 .vtab {
   border: 1px solid transparent;
+  border-radius: var(--hud-radius-sm, 4px);
   background: transparent;
   color: var(--hud-muted);
   padding: 5px 14px;
@@ -1223,11 +1225,16 @@ watch(
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.vtab:hover:not(.active) {
+  background: var(--hud-surface-hover);
+  color: var(--hud-text);
 }
 .vtab.active {
   color: var(--hud-accent);
   border-color: var(--hud-line-strong);
-  background: rgba(182, 255, 59, 0.1);
+  background: var(--hud-accent-soft);
   font-weight: 700;
 }
 .vtab .badge {
@@ -1286,7 +1293,8 @@ watch(
   font-family: var(--hud-mono);
   color: var(--hud-accent);
   border: 1px solid var(--hud-line-strong);
-  background: rgba(182, 255, 59, 0.1);
+  border-radius: var(--hud-radius-sm, 4px);
+  background: var(--hud-accent-soft);
 }
 .hour-chip button {
   border: 0;
@@ -1334,17 +1342,18 @@ watch(
 .rec-item {
   padding: 10px 12px;
   border: 1px solid var(--hud-line);
-  background: rgba(0, 0, 0, 0.28);
+  border-radius: var(--hud-radius-sm, 6px);
+  background: var(--hud-surface-inset);
   display: flex;
   flex-direction: column;
   gap: 6px;
   cursor: pointer;
-  transition: border-color 0.15s ease;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
-.rec-item:hover { border-color: var(--hud-line-strong); }
+.rec-item:hover { border-color: var(--hud-line-strong); background: var(--hud-surface-hover); }
 .rec-item.selected {
   border-color: var(--hud-accent);
-  background: rgba(182, 255, 59, 0.07);
+  background: var(--hud-accent-soft);
 }
 .rec-top {
   display: flex;
@@ -1616,7 +1625,7 @@ watch(
 .mini-seg button.active {
   color: var(--hud-accent);
   border-color: var(--hud-line-strong);
-  background: rgba(182, 255, 59, 0.1);
+  background: var(--hud-accent-soft);
   font-weight: 700;
 }
 .period-ctrl,

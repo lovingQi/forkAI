@@ -201,14 +201,16 @@ onBeforeUnmount(() => {
 .cfg-btn {
   font-size: 11px;
   color: var(--hud-accent);
-  background: rgba(182, 255, 59, 0.08);
+  background: var(--hud-accent-soft);
   border: 1px solid var(--hud-line);
-  padding: 1px 8px;
+  border-radius: var(--hud-radius-sm, 4px);
+  padding: 2px 8px;
   cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
 .cfg-btn:hover {
   border-color: var(--hud-accent);
-  background: rgba(182, 255, 59, 0.16);
+  background: var(--hud-accent-hover);
 }
 .cards {
   display: grid;
@@ -217,6 +219,8 @@ onBeforeUnmount(() => {
 }
 .card {
   border: 1px solid var(--hud-line);
+  border-radius: var(--hud-radius-sm, 4px);
+  background: var(--hud-surface-inset);
   padding: 6px 8px;
   min-width: 0;
 }
@@ -227,7 +231,7 @@ onBeforeUnmount(() => {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #243028;
+  background: var(--hud-line);
   box-shadow: none;
 }
 .lamp.on { background: var(--hud-accent); box-shadow: 0 0 8px var(--hud-accent); }

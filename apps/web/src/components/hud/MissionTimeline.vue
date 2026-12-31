@@ -105,9 +105,14 @@ onBeforeUnmount(() => clearInterval(timer))
   color: var(--hud-accent);
   text-decoration: none;
   border: 1px solid var(--hud-line);
-  padding: 1px 6px;
+  border-radius: var(--hud-radius-sm, 4px);
+  padding: 2px 7px;
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
-.hist-link:hover { border-color: var(--hud-line-strong); }
+.hist-link:hover {
+  border-color: var(--hud-line-strong);
+  background: var(--hud-accent-soft);
+}
 .empty { color: var(--hud-muted); padding: 8px 2px; }
 .head { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
 .title { font-size: 22px; font-weight: 700; line-height: 1.25; }
@@ -132,12 +137,13 @@ onBeforeUnmount(() => clearInterval(timer))
   gap: 8px;
   padding: 8px 10px 10px;
   border: 1px solid var(--hud-line);
-  background: rgba(0, 0, 0, 0.25);
+  border-radius: var(--hud-radius-sm, 4px);
+  background: var(--hud-surface-inset, rgba(0, 0, 0, 0.25));
   overflow: hidden;
 }
 .step.running {
   border-color: var(--hud-accent);
-  box-shadow: 0 0 12px rgba(182, 255, 59, 0.35);
+  box-shadow: 0 0 12px var(--hud-accent-glow, rgba(182, 255, 59, 0.35));
 }
 .step.done, .step.sent { border-color: rgba(126, 231, 135, 0.45); }
 .step.failed { border-color: var(--hud-danger); }

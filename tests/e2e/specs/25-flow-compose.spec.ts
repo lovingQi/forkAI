@@ -61,7 +61,7 @@ test('用例25：任务流编辑器载入组合已有任务流（自动分配ID�
     createdIds.push(flow2.id)
 
     // 2. 进入任务流编辑器
-    await page.getByRole('link', { name: '任务流' }).click()
+    await page.getByRole('link', { name: '任务编排' }).click()
     await expect(page).toHaveURL(/#\/flow/)
     await expect(page.getByTestId('flow-append-btn')).toBeEnabled({ timeout: 10_000 })
 

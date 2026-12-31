@@ -5,7 +5,7 @@ test('用例9：参数修改与备份', async ({ page, request }) => {
   await ensureSetupCompleted(request)
   await pairViaUI(page)
   await unlockSiteViaUI(page, request)
-  await page.getByRole('link', { name: '参数', exact: true }).click()
+  await page.getByRole('link', { name: '参数配置', exact: true }).click()
   await expect(page).toHaveURL(/#\/params/)
 
   await expect(page.getByTestId('vehicle-param-view')).toBeVisible()
@@ -35,7 +35,7 @@ test('用例9B：快捷卡片、文件级参数与高级目录树 JSON 编辑', 
   await ensureSetupCompleted(request)
   await pairViaUI(page)
   await unlockSiteViaUI(page, request)
-  await page.getByRole('link', { name: '参数', exact: true }).click()
+  await page.getByRole('link', { name: '参数配置', exact: true }).click()
   await expect(page).toHaveURL(/#\/params/)
 
   // 6 大常用快捷卡片均应展示
@@ -77,7 +77,7 @@ test('用例9C：全局搜索框与高级目录树按参数名检索定位', asy
   await ensureSetupCompleted(request)
   await pairViaUI(page)
   await unlockSiteViaUI(page, request)
-  await page.getByRole('link', { name: '参数', exact: true }).click()
+  await page.getByRole('link', { name: '参数配置', exact: true }).click()
   await expect(page).toHaveURL(/#\/params/)
 
   // 1. 在首页快捷卡片页，顶部全局搜索跨卡片与运行段参数 key（默认选中 avoid，搜 robot 的 size_width）

@@ -7,6 +7,9 @@ import './styles/theme.css'
 import * as ElementPlusIconsVue from '@element-plus/icons-vue'
 import App from './App.vue'
 import router from './router'
+import { initConsoleTheme } from './stores/consoleTheme'
+
+initConsoleTheme()
 
 const app = createApp(App)
 app.use(createPinia())

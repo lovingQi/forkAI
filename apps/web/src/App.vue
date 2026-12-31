@@ -2,7 +2,10 @@
   <div class="app-root">
     <header v-if="route.name !== 'boot' && !isHmi" class="app-header" :class="{ 'is-mobile': isMobile }">
       <div class="brand">
-        <span class="brand-mark">EASYFORK</span>
+        <span class="brand-mark">
+          <i class="brand-dot" aria-hidden="true" />
+          EASYFORK
+        </span>
         <span v-if="isMobile" class="conn-dot" :class="{ ok: robot.connected }" :title="robot.connected ? '车端已连接' : '车端未连接'" />
         <span v-if="isMobile && robot.isManualMode" data-testid="mobile-manual-pill" class="mobile-manual-pill">手动</span>
         <span v-if="isMobile && session.iAmHolder" class="mobile-site-pill">现场 {{ remainMin }}m</span>
@@ -11,6 +14,7 @@
 
       <!-- 手机端紧凑顶栏：急停常驻 + 状态与现场锁抽屉 -->
       <div v-if="isMobile" class="meta mobile-meta">
+        <ConsoleThemeSwitcher compact />
         <template v-if="session.paired">
           <el-button size="small" @click="mobileMenuOpen = true">
             {{ session.iAmHolder ? '现场/状态' : '状态' }}
@@ -56,8 +60,9 @@
             收回控制权
           </el-button>
           <el-button v-if="showHudToggle && !isTablet" size="small" @click="trace.hudVisible = !trace.hudVisible">HUD</el-button>
-          <EstopButton />
         </template>
+        <ConsoleThemeSwitcher :compact="isTablet" />
+        <EstopButton v-if="session.paired" />
       </div>
     </header>
 
@@ -136,13 +141,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AppNav from '@/components/AppNav.vue'
+import ConsoleThemeSwitcher from '@/components/ConsoleThemeSwitcher.vue'
 import EstopButton from '@/components/EstopButton.vue'
 import QrJoinPanel from '@/components/QrJoinPanel.vue'
 import { useConsoleStore } from '@/stores/console'
+import { useConsoleThemeStore } from '@/stores/consoleTheme'
 import { useRobotStore } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
 import { useTraceStore } from '@/stores/trace'
@@ -150,6 +157,7 @@ import { useTraceStore } from '@/stores/trace'
 const robot = useRobotStore()
 const session = useSessionStore()
 const consoleStore = useConsoleStore()
+const consoleTheme = useConsoleThemeStore()
 const trace = useTraceStore()
 const route = useRoute()
 const router = useRouter()
@@ -175,6 +183,14 @@ const isDash = computed(() => route.name === 'dashboard')
 const isHmi = computed(() => route.path.startsWith('/hmi'))
 const showHudToggle = computed(() => route.name === 'dashboard')
 const canForce = computed(() => consoleStore.isKiosk || !!consoleStore.status?.allowRemoteForce)
+
+watch(
+  isHmi,
+  (inHmi) => {
+    if (!inHmi) consoleTheme.syncDom()
+  },
+  { immediate: true }
+)
 
 function onResize() {
   viewportWidth.value = window.innerWidth
@@ -334,18 +350,29 @@ body,
   align-items: center;
   justify-content: space-between;
   padding: 0 16px;
-  background: rgba(5, 8, 6, 0.92);
+  background: var(--hud-header-bg, var(--hud-bg-2));
   color: var(--hud-text);
-  border-bottom: 1px solid var(--hud-line, rgba(182, 255, 59, 0.22));
+  border-bottom: 1px solid var(--hud-line);
   z-index: 5;
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
 }
-.brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .brand-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-family: var(--hud-mono, Consolas, monospace);
   font-weight: 800;
   letter-spacing: 0.14em;
-  color: var(--hud-accent, #b6ff3b);
+  color: var(--hud-brand-text, var(--hud-accent));
   white-space: nowrap;
+}
+.brand-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--hud-brand-dot, var(--hud-accent));
+  flex: none;
 }
 .brand-sub { color: var(--hud-muted, #7f8f84); font-size: 13px; white-space: nowrap; }
 .conn-dot {

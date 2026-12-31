@@ -75,9 +75,10 @@ onMounted(() => {
 .gate { height: 100%; display: grid; place-items: center; }
 .gate-card {
   width: min(560px, 92vw);
-  background: rgba(8, 12, 9, 0.92);
-  border: 1px solid var(--hud-line-strong, rgba(182, 255, 59, 0.55));
-  box-shadow: 0 0 28px rgba(182, 255, 59, 0.08);
+  background: var(--hud-panel);
+  border: 1px solid var(--hud-line-strong);
+  border-radius: var(--hud-radius, 8px);
+  box-shadow: var(--hud-shadow, 0 0 28px var(--hud-accent-glow));
   padding: 18px 18px 16px;
 }
 .term-bar {

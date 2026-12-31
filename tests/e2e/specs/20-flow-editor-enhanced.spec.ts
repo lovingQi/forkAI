@@ -32,7 +32,7 @@ test('用例20：任务流插齿伸缩、连线删除、拖拽插入与首尾循
     }
   }
 
-  await page.getByRole('link', { name: '任务流' }).click()
+  await page.getByRole('link', { name: '任务编排' }).click()
   await expect(page).toHaveURL(/#\/flow/)
 
   // 1. 添加「插齿伸缩」节点，校验英文键名保留且悬浮展示中文说明，点击快捷预设

@@ -74,7 +74,7 @@ test.afterAll(() => {
 test('用例11：建图页入口、预检和现场锁', async ({ page, request }) => {
   await ensureSetupCompleted(request)
   await pairViaUI(page)
-  await page.getByRole('link', { name: '建图' }).click()
+  await page.getByRole('link', { name: '地图管理' }).click()
   await expect(page).toHaveURL(/#\/mapping/)
   await expect(page.getByRole('button', { name: '离线建图' })).toBeDisabled()
   await expect(page.getByRole('button', { name: '扩建' })).toBeDisabled()
@@ -91,9 +91,9 @@ test('用例11：建图页入口、预检和现场锁', async ({ page, request }
   await expect(page.getByText('建图中')).toBeVisible({ timeout: 15000 })
   await expect(page.getByRole('button', { name: '前进', exact: true })).toBeVisible()
   const stop = page.waitForRequest((req) => req.url().includes('/api/console/drive/stop') && req.method() === 'POST')
-  await page.getByRole('link', { name: '基本控制' }).click()
+  await page.getByRole('link', { name: '手动遥控' }).click()
   await stop
-  await page.getByRole('link', { name: '建图' }).click()
+  await page.getByRole('link', { name: '地图管理' }).click()
   await expect(page.getByText('建图中')).toBeVisible()
   await page.getByRole('button', { name: '取消建图' }).click()
   await page.getByRole('button', { name: '确定' }).click()

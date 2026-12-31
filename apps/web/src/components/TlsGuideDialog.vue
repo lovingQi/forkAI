@@ -155,9 +155,9 @@ async function openHttpsDirectly() {
 }
 
 .os-tab.active {
-  border-color: var(--hud-accent, #b6ff3b);
-  color: var(--hud-accent, #b6ff3b);
-  background: rgba(182, 255, 59, 0.1);
+  border-color: var(--hud-accent);
+  color: var(--hud-accent);
+  background: var(--hud-accent-soft);
   font-weight: 700;
 }
 

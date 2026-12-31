@@ -17,25 +17,27 @@ const meta = computed(() => catMeta(entry.value?.cat || ''))
 
 <style scoped>
 .caption {
-  background: rgba(5, 8, 6, 0.78);
-  border: 1px solid var(--hud-line);
+  background: var(--hud-caption-bg, rgba(11, 16, 27, 0.88));
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: var(--hud-radius-sm, 6px);
   padding: 8px 14px;
-  backdrop-filter: blur(6px);
+  backdrop-filter: blur(8px);
   animation: fade 0.35s ease;
   max-height: 36vh;
   overflow-y: auto;
+  color: #f8fafc;
 }
 .caption.asking {
-  border-color: rgba(255, 197, 61, 0.75);
-  box-shadow: 0 0 18px rgba(255, 197, 61, 0.18);
+  border-color: rgba(255, 197, 61, 0.78);
+  box-shadow: 0 0 18px rgba(255, 197, 61, 0.2);
 }
-.msg { font-size: 24px; font-weight: 700; line-height: 1.3; word-break: break-word; }
+.msg { font-size: 24px; font-weight: 700; line-height: 1.3; word-break: break-word; color: #f8fafc; }
 .en {
   margin-top: 2px;
   font-family: var(--hud-mono);
   font-size: 12px;
   letter-spacing: 0.08em;
-  color: var(--hud-muted);
+  color: #94a3b8;
 }
 @keyframes fade {
   from { opacity: 0; transform: translateY(6px); }

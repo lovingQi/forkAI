@@ -215,6 +215,7 @@
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useConsoleStore } from '@/stores/console'
+import { useConsoleThemeStore } from '@/stores/consoleTheme'
 import { useRobotStore, type Point } from '@/stores/robot'
 import { useSessionStore } from '@/stores/session'
 import { TOP_VIEW, topCenterZ, vehicleTopImage } from '@/vehicle/topView'
@@ -274,6 +275,7 @@ const emit = defineEmits<{ (e: 'select-replay-point', point: ReplayPoint): void 
 const store = useRobotStore()
 const session = useSessionStore()
 const consoleStore = useConsoleStore()
+const consoleTheme = useConsoleThemeStore()
 const fpvOpen = ref(false)
 const showFpvToggle = computed(() => props.enableFpv && !consoleStore.isKiosk)
 const visiblePallet = computed(() => store.visiblePalletDetect)
@@ -1203,12 +1205,15 @@ async function onRouteSlot() {
 }
 
 function drawGrid(target: CanvasRenderingContext2D, w: number, h: number, cw: Point, sc: number) {
-  target.fillStyle = '#050806'
+  const styles = typeof document !== 'undefined' ? getComputedStyle(document.documentElement) : null
+  const mapBg = styles?.getPropertyValue('--hud-map-bg').trim() || '#090e1a'
+  const mapGrid = styles?.getPropertyValue('--hud-map-grid').trim() || 'rgba(56,189,248,0.08)'
+  target.fillStyle = mapBg
   target.fillRect(0, 0, w, h)
   const stepMm = 1000
   const stepPx = stepMm * sc
   if (stepPx < 6) return
-  target.strokeStyle = 'rgba(182,255,59,0.07)'
+  target.strokeStyle = mapGrid
   target.lineWidth = 1
   const startX = w / 2 - (cw.x % stepMm) * sc
   const startY = h / 2 + (cw.y % stepMm) * sc
@@ -1398,7 +1403,7 @@ function drawMap(target: CanvasRenderingContext2D, w: number, h: number, cw: Poi
 
 function drawStaticLayer(c: HTMLCanvasElement, cw: Point, sc: number) {
   if (!ctx || c.width <= 0 || c.height <= 0) return
-  const key = `${c.width}x${c.height}|${sc.toFixed(6)}|${Math.round(cw.x)}|${Math.round(cw.y)}|${mapCacheRev}|${props.showMap ? 1 : 0}`
+  const key = `${c.width}x${c.height}|${sc.toFixed(6)}|${Math.round(cw.x)}|${Math.round(cw.y)}|${mapCacheRev}|${props.showMap ? 1 : 0}|${consoleTheme.theme}`
   if (!staticCanvas) {
     staticCanvas = document.createElement('canvas')
     staticCtx = staticCanvas.getContext('2d')
@@ -2058,6 +2063,7 @@ function onVisibilityChange() {
 }
 
 watch(() => store.laserVersion, () => scheduleRender(false))
+watch(() => consoleTheme.theme, () => scheduleRender(true))
 watch(
   () => [store.pose[0], store.pose[1], store.pose[2]] as const,
   ([x, y, th]) => {
@@ -2167,8 +2173,8 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100%;
   min-height: 240px;
-  background: #050806;
-  border-radius: 8px;
+  background: var(--hud-map-bg, #090e1a);
+  border-radius: var(--hud-radius, 8px);
   overflow: hidden;
 }
 .canvas-el {
@@ -2213,9 +2219,9 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 3px;
   padding: 6px 8px;
-  background: rgba(8, 12, 9, 0.78);
-  border: 1px solid rgba(182, 255, 59, 0.22);
-  border-radius: 0;
+  background: rgba(11, 16, 27, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: var(--hud-radius-sm, 4px);
 }
 @media (max-width: 767px) {
   .canvas-wrap {
@@ -2451,20 +2457,22 @@ onBeforeUnmount(() => {
 .ctx-menu {
   position: absolute;
   z-index: 20;
-  background: rgba(8, 12, 9, 0.95);
-  border: 1px solid rgba(182, 255, 59, 0.45);
-  border-radius: 0;
+  background: var(--hud-surface-2, rgba(17, 24, 39, 0.96));
+  border: 1px solid var(--hud-line-strong);
+  border-radius: var(--hud-radius-sm, 6px);
+  box-shadow: var(--hud-shadow, 0 8px 24px rgba(0, 0, 0, 0.32));
   padding: 4px;
   min-width: 96px;
 }
 .ctx-menu-item {
   padding: 6px 10px;
-  color: #e8f5e1;
+  color: var(--hud-text);
   font-size: 13px;
   cursor: pointer;
-  border-radius: 4px;
+  border-radius: var(--hud-radius-sm, 4px);
 }
 .ctx-menu-item:hover {
-  background: rgba(182, 255, 59, 0.12);
+  background: var(--hud-accent-soft);
+  color: var(--hud-accent);
 }
 </style>

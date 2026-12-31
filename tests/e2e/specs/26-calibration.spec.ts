@@ -15,7 +15,7 @@ test('用例26：后台调试屏与车载屏 3D 自动标定工作台（含 3D �
 
   // 1. 后台调试屏：配对、进入「自动标定」页、检查 3D 舞台与全部步骤条
   await pairViaUI(page)
-  await page.getByRole('link', { name: '自动标定' }).click()
+  await page.getByRole('link', { name: '车辆标定' }).click()
   await expect(page).toHaveURL(/#\/calibration/)
   await expect(page.getByTestId('calibration-workbench')).toBeVisible({ timeout: 10_000 })
   await expect(page.getByTestId('calibration-3d-stage')).toBeVisible()

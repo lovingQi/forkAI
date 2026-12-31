@@ -8,7 +8,7 @@ test('用例8：基本控制', async ({ page, request }) => {
   await expect(page.getByTestId('header-auto-mode')).toContainText('自动模式')
   await expect(page.getByTestId('status-auto-mode')).toContainText('自动模式')
 
-  await page.getByRole('link', { name: '基本控制' }).click()
+  await page.getByRole('link', { name: '手动遥控' }).click()
   await expect(page).toHaveURL(/#\/control/)
   await expect(page.getByTestId('control-auto-mode')).toContainText('自动模式')
 
@@ -50,7 +50,7 @@ test('用例8b：陀螺仪体感沙盒预览不发送控车指令', async ({ pag
     if (req.url().includes('/api/console/drive')) driveRequests.push(req.url())
   })
 
-  await page.getByRole('link', { name: '基本控制' }).click()
+  await page.getByRole('link', { name: '手动遥控' }).click()
   await expect(page).toHaveURL(/#\/control/)
 
   await page.getByTestId('control-mode-gyro').click()

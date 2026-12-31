@@ -418,7 +418,7 @@ onBeforeUnmount(() => {
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
-.actions .holding { box-shadow: 0 0 12px rgba(182, 255, 59, 0.45); }
+.actions .holding { box-shadow: 0 0 12px var(--hud-accent-glow, rgba(182, 255, 59, 0.45)); }
 .partial { font-size: 14px; color: var(--hud-info); min-height: 20px; font-family: var(--hud-mono); }
 .utter {
   font-size: 16px;
