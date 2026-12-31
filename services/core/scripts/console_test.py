@@ -410,9 +410,9 @@ async def main() -> int:
         gyro_limits = (final.get("limits") or {}).get("gyro") or {}
         check(
             "17.控制台状态透出陀螺仪硬限值",
-            gyro_limits.get("maxTrans") == 400
+            gyro_limits.get("maxTrans") == 1000
             and gyro_limits.get("maxRot") == 50
-            and gyro_limits.get("watchdogMs") == 600
+            and gyro_limits.get("watchdogMs") == 1000
             and gyro_limits.get("heartbeatMs") == 200
             and gyro_limits.get("requireAvoid") is True
             and gyro_limits.get("allowSpinInPlace") is True,
@@ -449,7 +449,7 @@ async def main() -> int:
         clamped = await c.post(
             f"{BASE}/api/console/drive/vector",
             headers=ph,
-            json={"trans": 999, "rot": -120, "start": False, "sessionId": sid_a, "seq": 2},
+            json={"trans": 1500, "rot": -120, "start": False, "sessionId": sid_a, "seq": 2},
         )
         st_clamped = (await c.get(f"{BASE}/api/state", headers=ph)).json()
         vel_clamped = [float(x) for x in str(st_clamped.get("vel", "0,0,0")).split(",")]
@@ -490,9 +490,9 @@ async def main() -> int:
             hs.status_code == 200
             and hs.json().get("stopped") is True
             and clamped.status_code == 200
-            and clamped.json().get("trans") == 400
+            and clamped.json().get("trans") == 1000
             and clamped.json().get("rot") == -50
-            and abs(vel_clamped[0] - 400) < 1e-3
+            and abs(vel_clamped[0] - 1000) < 1e-3
             and vel_clamped[2] < 0
             and stale_seq.status_code == 200
             and stale_seq.json().get("ignored") == "stale_seq"
@@ -516,14 +516,14 @@ async def main() -> int:
             f"dz={vel_dz} late={late_after_stop.json()} vel_after={vel_after_stop}",
         )
 
-        # 600ms 专属看门狗自动停机 + 会话失效
+        # 1000ms 专属看门狗自动停机 + 会话失效
         sid_wd = f"gyro_wd_{int(time.time() * 1000)}"
         await c.post(
             f"{BASE}/api/console/drive/vector",
             headers=ph,
             json={"trans": 250, "rot": 0, "start": True, "sessionId": sid_wd, "seq": 1},
         )
-        await asyncio.sleep(0.95)
+        await asyncio.sleep(1.35)
         st_wd = (await c.get(f"{BASE}/api/state", headers=ph)).json()
         vel_wd = [float(x) for x in str(st_wd.get("vel", "0,0,0")).split(",")]
         cs_wd = (await c.get(f"{BASE}/api/console/status", headers=ph)).json()
@@ -533,7 +533,7 @@ async def main() -> int:
             json={"trans": 250, "rot": 0, "start": False, "sessionId": sid_wd, "seq": 2},
         )
         check(
-            "20.陀螺仪 600ms 专属看门狗自动停机并失效会话",
+            "20.陀螺仪 1000ms 专属看门狗自动停机并失效会话",
             abs(vel_wd[0]) < 1e-3
             and abs(vel_wd[2]) < 1e-3
             and cs_wd.get("chassisMoving") is False

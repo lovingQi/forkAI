@@ -211,7 +211,7 @@
 | POST | /api/console/setup/reset | 需控制权 |
 | GET | /api/console/status | 急停锁、避障、货叉忙、底盘动、限值（含 `limits.gyro:{heartbeatMs,watchdogMs,maxTrans,maxRot,requireAvoid,allowSpinInPlace}`）、`allowRemoteForce` |
 | POST | /api/console/drive | `{direction,trans,start?}`。direction：`fwd/back/fwd_left/fwd_right/back_left/back_right/spin_left/spin_right` |
-| POST | /api/console/drive/vector | 手机陀螺仪实车连续向量控车：`{trans,rot,start?,sessionId,seq}`。需现场锁（`403 no_site`）；强制避障开启（`409 avoid_disabled`）；与标定/自动定位/任务流/急停/货叉/手动模式互斥（`409`）；参数非法 `400 invalid_params`。服务端硬限幅（默认 `±400 mm/s`、`±50`）、600ms 专属看门狗、`sessionId/seq` 防乱序防松手复动；任意外部停车（语音 `STOP`、`/api/control/stop`、看门狗超时、急停、失锁抢占）即时失效会话。正常返回 `{succeed:true,trans,rot,watchdogMs,stopped?,ignored?}`（`trans=0,rot=0` 返回 `stopped:true` 并保持会话；过期/乱序/已停会话返回 HTTP 200 + `ignored:"stale_session"\|"stale_seq"\|"session_inactive"` 且不触发运动） |
+| POST | /api/console/drive/vector | 手机陀螺仪实车连续向量控车：`{trans,rot,start?,sessionId,seq}`。需现场锁（`403 no_site`）；强制避障开启（`409 avoid_disabled`）；与标定/自动定位/任务流/急停/货叉/手动模式互斥（`409`）；参数非法 `400 invalid_params`。服务端硬限幅（默认 `±1000 mm/s`、`±50`）、1000ms 专属看门狗、`sessionId/seq` 防乱序防松手复动；任意外部停车（语音 `STOP`、`/api/control/stop`、看门狗超时、急停、失锁抢占）即时失效会话。正常返回 `{succeed:true,trans,rot,watchdogMs,stopped?,ignored?}`（`trans=0,rot=0` 返回 `stopped:true` 并保持会话；过期/乱序/已停会话返回 HTTP 200 + `ignored:"stale_session"\|"stale_seq"\|"session_inactive"` 且不触发运动） |
 | POST | /api/console/drive/stop | 松手停车（可选 `{sessionId}` 立即关闭对应体感会话防迟到包复动）；非点动运动态且标定/自动定位/货叉/任务流运行中返回 `ignored` 不误停活跃任务；若避障关着则恢复 |
 | POST | /api/console/avoid | `{enabled,confirm?}`。关闭必须 confirm，车在动时 `409 robot_moving` |
 | POST | /api/console/fork | `{axis:lift\|extend,mode:step\|target,delta?,pos?,confirm?}` |

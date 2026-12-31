@@ -162,13 +162,13 @@ test('用例8c：陀螺仪实车控制模式切换、禁拖拽、真实传感下
     await page.mouse.down()
     await expect(deadman).toContainText('实车体感行驶中')
 
-    // 平滑前倾 20°（beta 45 -> 25）、左倾 18°（gamma 0 -> -18）
+    // 正常较快前倾 20°（beta 45 -> 25）、左倾 18°（gamma 0 -> -18），不应误触发姿态突变保护
     await page.evaluate(async () => {
       const w = window as any
-      for (let i = 1; i <= 10; i++) {
-        w.__imuBeta = 45 - 2 * i
-        w.__imuGamma = -1.8 * i
-        await new Promise((r) => setTimeout(r, 40))
+      for (let i = 1; i <= 5; i++) {
+        w.__imuBeta = 45 - 4 * i
+        w.__imuGamma = -3.6 * i
+        await new Promise((r) => setTimeout(r, 30))
       }
     })
 
@@ -176,7 +176,7 @@ test('用例8c：陀螺仪实车控制模式切换、禁拖拽、真实传感下
       .poll(
         () =>
           vectorPayloads.some(
-            (p) => Number(p.trans) > 0 && Number(p.trans) <= 400 && Number(p.rot) > 0 && Number(p.rot) <= 50
+            (p) => Number(p.trans) > 0 && Number(p.trans) <= 1000 && Number(p.rot) > 0 && Number(p.rot) <= 50
           ),
         { timeout: 3000 }
       )
@@ -207,7 +207,7 @@ test('用例8c：陀螺仪实车控制模式切换、禁拖拽、真实传感下
       })
       .toBe(true)
 
-    // 多指误触死人区应直接 fail-safe 停车而不重标零点
+    // 多指误触死人区应静默忽略（保持行驶、不重标零点、不无故急停）
     await page.mouse.down()
     await expect(deadman).toContainText('实车体感行驶中')
     await page.evaluate(() => {
@@ -216,17 +216,17 @@ test('用例8c：陀螺仪实车控制模式切换、禁拖拽、真实传感下
         btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 99, pointerType: 'touch', button: 0 }))
       }
     })
-    await expect(deadman).toContainText('多指误触保护')
+    await expect(deadman).toContainText('实车体感行驶中')
     await page.mouse.up()
 
-    // 传感器数据流中断 >350ms 应自动安全停车，禁止冻结倾角续期看门狗
+    // 传感器数据流中断 >1500ms 应自动安全停车，禁止冻结倾角续期看门狗
     await page.mouse.down()
     await expect(deadman).toContainText('实车体感行驶中')
     await page.evaluate(() => {
       const w = window as any
       w.__imuRunning = false
     })
-    await expect(deadman).toContainText('传感器数据中断', { timeout: 3000 })
+    await expect(deadman).toContainText('传感器数据中断', { timeout: 4000 })
     await page.mouse.up()
 
     const stateRes = await request.get('http://127.0.0.1:8080/api/state')

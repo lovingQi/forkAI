@@ -217,8 +217,8 @@ console:
     unsafeMaxTrans: 300
   gyro:
     heartbeatMs: 200
-    watchdogMs: 600
-    maxTrans: 400
+    watchdogMs: 1000
+    maxTrans: 1000
     maxRot: 50
     requireAvoid: true
     allowSpinInPlace: true

@@ -220,7 +220,9 @@ class JarvisClient:
             return {}
 
     async def control(self, action: str, payload: dict | None = None, timeout: float | None = None):
-        self._state_cache_at = 0.0
+        # 高频点动/体感 drive 不清空状态缓存，避免 200ms 心跳把 max_age_s=0.4 缓存打穿导致额外 RTT
+        if action != "drive":
+            self._state_cache_at = 0.0
         try:
             kwargs: dict = {"json": payload or {}}
             if timeout is not None:

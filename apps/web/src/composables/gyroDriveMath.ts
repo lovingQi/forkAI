@@ -51,7 +51,7 @@ export const DEFAULT_GYRO_TUNING: GyroTuning = {
   deadzoneDeg: 6,
   maxTiltDeg: 28,
   curve: 'quadratic',
-  maxTrans: 400,
+  maxTrans: 500,
   maxRot: 50,
   emaAlpha: 0.35,
   invertSteerOnReverse: true
@@ -78,14 +78,14 @@ export function normalizeScreenAngle(angle: number): 0 | 90 | 180 | 270 {
  */
 export function orientationToScreenTilt(beta: number, gamma: number, screenAngle: number): ScreenTilt {
   const angle = normalizeScreenAngle(screenAngle)
-  const nearGimbalLock = Math.abs(beta) > 78
+  const nearGimbalLock = Math.abs(beta) > 84
   switch (angle) {
     case 90:
       // 逆时针横屏（顶边在左）：前倾对应 gamma 变化，右倾对应 beta 变化
-      return { pitchDeg: gamma, rollDeg: beta, nearGimbalLock: Math.abs(gamma) > 78 }
+      return { pitchDeg: gamma, rollDeg: beta, nearGimbalLock: Math.abs(gamma) > 84 }
     case 270:
       // 顺时针横屏（顶边在右）
-      return { pitchDeg: -gamma, rollDeg: -beta, nearGimbalLock: Math.abs(gamma) > 78 }
+      return { pitchDeg: -gamma, rollDeg: -beta, nearGimbalLock: Math.abs(gamma) > 84 }
     case 180:
       return { pitchDeg: beta, rollDeg: -gamma, nearGimbalLock }
     case 0:
@@ -160,22 +160,26 @@ export function computeGyroDriveSample(
   }
 }
 
-/** 检测姿态突变（例如手机脱手、甩动或异常跳变）。 */
+/**
+ * 检测姿态突变（例如手机脱手摔落、猛甩或欧拉角翻转跳变）。
+ * 必须使用相邻原始倾角比较（不能用 EMA 滞后值），并设置最小角幅门槛避免手腕正常快打方向或高频微抖误触发。
+ */
 export function isSuddenTiltJump(
   prevPitch: number | null,
   prevRoll: number | null,
   nextPitch: number,
   nextRoll: number,
   dtMs: number,
-  maxJumpDeg = 32,
-  maxRateDegPerSec = 240
+  maxJumpDeg = 55,
+  maxRateDegPerSec = 700,
+  minDeltaForRateDeg = 15
 ): boolean {
   if (prevPitch === null || prevRoll === null) return false
   const dp = Math.abs(nextPitch - prevPitch)
   const dr = Math.abs(nextRoll - prevRoll)
   const delta = Math.hypot(dp, dr)
   if (delta >= maxJumpDeg) return true
-  if (dtMs > 5 && dtMs < 500) {
+  if (delta >= minDeltaForRateDeg && dtMs > 8 && dtMs < 500) {
     const rate = (delta / dtMs) * 1000
     if (rate >= maxRateDegPerSec) return true
   }

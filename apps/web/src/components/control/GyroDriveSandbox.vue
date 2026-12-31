@@ -256,12 +256,8 @@
             </div>
           </div>
           <div class="sw-item">
-            <span>姿态突变/防摔保护{{ isLive ? '（实车强制开启）' : '' }}</span>
-            <el-switch
-              :model-value="isLive ? true : shockGuardEnabled"
-              :disabled="isLive"
-              @update:model-value="(v: string | number | boolean) => { if (!isLive) shockGuardEnabled = Boolean(v) }"
-            />
+            <span>姿态突变/防摔保护</span>
+            <el-switch v-model="shockGuardEnabled" />
           </div>
           <div class="sw-item">
             <span>后退转向反向（对齐车端）</span>
@@ -339,13 +335,13 @@ const {
   disengage,
   setVirtualTilt
 } = useGyroSandbox({
-  maxTrans: () => (typeof props.maxTrans === 'number' ? props.maxTrans : 400),
+  maxTrans: () => (typeof props.maxTrans === 'number' ? props.maxTrans : 500),
   gyroLimits: () => props.gyroLimits,
   liveBlockedReason: () => externalLiveBlock.value,
   onLiveError: (msg) => ElMessage.error(msg)
 })
 
-const speedSliderMax = computed(() => (isLive.value ? liveSpeedCap.value : 500))
+const speedSliderMax = computed(() => (isLive.value ? liveSpeedCap.value : 1000))
 const rotSliderMax = computed(() => (isLive.value ? resolvedLimits.value.maxRot : 80))
 
 watch(
@@ -480,14 +476,8 @@ function toggleSimulateDrag() {
 function onDeadmanDown(ev: PointerEvent) {
   if (ev.pointerType === 'mouse' && ev.button !== 0) return
   if (!canEngage.value || (!isLive.value && simulateDrag.value)) return
-  // 防多指重入：行进中第二指误触死人区禁止重标零点，实车态直接 fail-safe 停车
-  if (engaged.value || activeDeadmanPointer !== null) {
-    if (isLive.value) {
-      activeDeadmanPointer = null
-      disengage('多指误触保护，已安全停车', true)
-    }
-    return
-  }
+  // 忽略多余手指/手掌误触：既防止行进中重标零点与劫持释放指针，又避免误触导致无故急停
+  if (engaged.value || activeDeadmanPointer !== null) return
   const el = ev.currentTarget as HTMLElement
   el.setPointerCapture?.(ev.pointerId)
   activeDeadmanPointer = ev.pointerId

@@ -49,11 +49,11 @@ type DeviceMotionCtor = typeof DeviceMotionEvent & {
 
 const SIM_HEARTBEAT_MS = 100
 const SIM_WATCHDOG_MS = 500
-const SENSOR_STALE_MS = 350
+const SENSOR_STALE_MS = 1500
 const DEFAULT_GYRO_LIMITS: GyroLimits = {
   heartbeatMs: 200,
-  watchdogMs: 600,
-  maxTrans: 400,
+  watchdogMs: 1000,
+  maxTrans: 1000,
   maxRot: 50,
   requireAvoid: true,
   allowSpinInPlace: true
@@ -147,6 +147,8 @@ export function useGyroSandbox(optionsOrMaxTrans?: number | UseGyroOptions) {
   let noDataTimer: number | null = null
   let tickTimer: number | null = null
   let lastSampleTs = 0
+  let prevRawPitch: number | null = null
+  let prevRawRoll: number | null = null
   let hzWindowStart = 0
   let hzCount = 0
   let prevEngagedDeadzone = true
@@ -319,7 +321,7 @@ export function useGyroSandbox(optionsOrMaxTrans?: number | UseGyroOptions) {
       disengage(`安全门控停车：${blocked}`, true)
       return
     }
-    // 传感器数据流鲜度保护：IMU 断流 >350ms 立即停车，防止冻结倾角持续喂狗
+    // 传感器数据流鲜度保护：IMU 断流 >1500ms 立即停车，兼顾手机静止批处理节流与防冻结喂狗
     if (lastSampleTs <= 0 || performance.now() - lastSampleTs > SENSOR_STALE_MS) {
       disengage('传感器数据中断，已安全停车', true)
       return
@@ -568,20 +570,21 @@ export function useGyroSandbox(optionsOrMaxTrans?: number | UseGyroOptions) {
     const tilt = orientationToScreenTilt(ev.beta, ev.gamma, angle)
     nearGimbalLock.value = tilt.nearGimbalLock
 
-    // 实车行进中持续监测万向锁区（手机接近竖直超过 78° 立即停车，防 gamma 翻转突变）
+    // 实车行进中持续监测万向锁区（手机接近竖直超过 84° 立即停车，防 gamma 翻转突变）
     if (engaged.value && isLive.value && tilt.nearGimbalLock) {
       disengage('手机接近竖直（万向锁保护），已安全停车', true)
     }
 
-    // 突变防摔保护（实车模式强制开启，不可关闭）
-    const shockActive = isLive.value || shockGuardEnabled.value
-    if (engaged.value && (!simulateDrag.value || isLive.value) && shockActive) {
+    // 突变防摔保护：仅比较相邻原始倾角（禁止与滞后 EMA 值比较），并尊重用户开关
+    if (engaged.value && (!simulateDrag.value || isLive.value) && shockGuardEnabled.value) {
       const dt = lastSampleTs > 0 ? now - lastSampleTs : 16
-      if (isSuddenTiltJump(filteredPitch.value, filteredRoll.value, tilt.pitchDeg, tilt.rollDeg, dt)) {
+      if (isSuddenTiltJump(prevRawPitch, prevRawRoll, tilt.pitchDeg, tilt.rollDeg, dt)) {
         disengage('姿态突变保护触发（已急停归零，松手后可重按）', true)
       }
     }
 
+    prevRawPitch = tilt.pitchDeg
+    prevRawRoll = tilt.rollDeg
     filteredPitch.value = emaFilter(filteredPitch.value, tilt.pitchDeg, tuning.emaAlpha)
     filteredRoll.value = emaFilter(filteredRoll.value, tilt.rollDeg, tuning.emaAlpha)
     lastSampleTs = now
@@ -597,15 +600,14 @@ export function useGyroSandbox(optionsOrMaxTrans?: number | UseGyroOptions) {
   }
 
   function onMotion(ev: DeviceMotionEvent) {
-    const shockActive = isLive.value || shockGuardEnabled.value
-    if (!engaged.value || (!isLive.value && simulateDrag.value) || !shockActive) return
+    if (!engaged.value || (!isLive.value && simulateDrag.value) || !shockGuardEnabled.value) return
     const acc = ev.acceleration
     if (!acc) return
     const ax = acc.x ?? 0
     const ay = acc.y ?? 0
     const az = acc.z ?? 0
     const mag = Math.hypot(ax, ay, az)
-    if (mag > 14) {
+    if (mag > 28) {
       disengage(`剧烈冲击/脱手保护触发（${mag.toFixed(1)} m/s²，已停车）`, true)
     }
   }
