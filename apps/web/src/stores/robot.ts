@@ -285,6 +285,7 @@ export const useRobotStore = defineStore('robot', {
     steerAngle: null as number | null,
     wheelSpeed: null as number | null,
     pose: [0, 0, 0] as [number, number, number],
+    poseKnown: false,
     laserGroups: markRaw([]) as LaserGroup[],
     laserNames: [] as string[],
     laserVersion: 0,
@@ -404,6 +405,7 @@ export const useRobotStore = defineStore('robot', {
       if (msg.pose) {
         const nextPose = parseTriple(msg.pose)
         if (tripleChanged(this.pose, nextPose)) this.pose = nextPose
+        if (!this.poseKnown) this.poseKnown = true
       }
       if (laserConsumers > 0 && msg.laser_data && Array.isArray(msg.laser_data.data)) {
         const now = performance.now()
@@ -669,6 +671,7 @@ export const useRobotStore = defineStore('robot', {
         wsClient = null
       }
       this.connected = false
+      this.poseKnown = false
       this.localizationMode = ''
       this.steerAngle = null
       this.wheelSpeed = null

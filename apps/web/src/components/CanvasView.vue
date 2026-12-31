@@ -1,5 +1,5 @@
 <template>
-  <div ref="wrap" class="canvas-wrap">
+  <div ref="wrap" class="canvas-wrap" :data-follow="followVehicle ? '1' : '0'">
     <canvas ref="cv" class="canvas-el" :class="{ 'relocate-cursor': relocateMode || routeNavMode }"></canvas>
     <div class="canvas-top-stack">
       <div class="canvas-toolbar">
@@ -58,7 +58,15 @@
           title="清除当前地图上的栈板标注（下次识别自动重新显示）"
           @click="clearPalletOverlay"
         >清除栈板</el-button>
-        <el-button size="small" @click="recenter">回中</el-button>
+        <el-button
+          size="small"
+          data-testid="btn-follow-vehicle"
+          :type="followVehicle ? 'primary' : 'default'"
+          :aria-pressed="followVehicle"
+          :title="followVehicle ? '视角正在跟随车辆，点击切回自由视角（拖动画布也会自动退出跟随）' : '开启视角跟随，镜头实时锁定车辆中心'"
+          @click="toggleFollowVehicle"
+        >{{ followVehicle ? '跟随中' : '视角跟随' }}</el-button>
+        <el-button size="small" data-testid="btn-recenter" @click="recenter">回中</el-button>
         <el-button size="small" @click="zoom(1.2)">放大</el-button>
         <el-button size="small" @click="zoom(1 / 1.2)">缩小</el-button>
         <el-tag size="small" type="info">{{ (scale * 1000).toFixed(1) }} px/m</el-tag>
@@ -377,7 +385,7 @@ const autoLocBlockReason = computed(() => {
 
 function focusCandidate(cand: AutoLocalizeCandidate) {
   userInteracted = true
-  follow = false
+  followVehicle.value = false
   panX = cand.poseX
   panY = cand.poseY
   if (scale.value < 0.04) scale.value = 0.045
@@ -535,15 +543,39 @@ let laserStampGen = 0
 let lastClearancesSrc: Point[] | null = null
 let cachedClearanceOutline: Point[] = []
 
-// 视图状态：scale 为 px/mm，pan 为附加在跟随中心上的世界偏移(mm)
-// 初始分辨率约 35px/m(0.035 px/mm)，以机器人为中心，其余区域靠拖动查看
+// 视图状态：scale 为 px/mm；跟随模式下 pan 为相对车辆的世界偏移(mm)，自由视角下 pan 为视图中心世界坐标(mm)
+// 初始分辨率约 35px/m(0.035 px/mm)，进入页面直接以车辆为中心
 const INIT_SCALE = 0.035
+const MIN_INITIAL_SCALE = 0.024
+const MAX_INITIAL_SCALE = 0.055
+const FOLLOW_STORAGE_KEY = 'forkai.canvas.followVehicle'
+
+function loadFollowPref(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage.getItem(FOLLOW_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function saveFollowPref(on: boolean) {
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(FOLLOW_STORAGE_KEY, on ? '1' : '0')
+    }
+  } catch {
+    // 忽略浏览器存储受限异常
+  }
+}
+
 const scale = ref(INIT_SCALE)
+const followVehicle = ref(loadFollowPref())
 let panX = 0
 let panY = 0
-let follow = true
 // 用户是否已手动交互(交互后不再自动套用初始视图)
 let userInteracted = false
+let initialScaleApplied = false
+let centeredOnLivePose = false
 let topImage: HTMLImageElement | null = null
 let topFailed = false
 
@@ -776,7 +808,7 @@ function buildMapCache() {
   }
   hasChargePoints.value = mapChargePoints.length > 0
 
-  // 地图首次就绪且用户尚未手动交互时，套用初始视图(整图自适应)
+  // 地图首次就绪且用户尚未手动交互时，套用初始视图（以车辆为中心）
   if (!userInteracted) initialView()
   scheduleRender(true)
 }
@@ -786,6 +818,8 @@ watch(
   ([nextName], [prevName]) => {
     if (nextName && prevName && nextName !== prevName) {
       userInteracted = false
+      initialScaleApplied = false
+      centeredOnLivePose = false
       cancelAutoPreview()
     }
     buildMapCache()
@@ -794,7 +828,7 @@ watch(
 )
 
 function centerWorld(): Point {
-  if (follow) {
+  if (followVehicle.value) {
     return { x: store.pose[0] + panX, y: store.pose[1] + panY }
   }
   return { x: panX, y: panY }
@@ -926,12 +960,40 @@ function fillCircleLocal(
   ctx.stroke()
 }
 
-// 以机器人当前位置为中心(跟随)，缩放保持不变 —— 用户主动「回中」
+function hasLivePose(): boolean {
+  return store.poseKnown
+}
+
+// 单次回中到机器人当前位置，缩放与当前跟随模式保持不变
 function recenter() {
   userInteracted = true
-  follow = true
-  panX = 0
-  panY = 0
+  centeredOnLivePose = true
+  if (followVehicle.value) {
+    panX = 0
+    panY = 0
+  } else {
+    panX = store.pose[0]
+    panY = store.pose[1]
+  }
+  scheduleRender(true)
+}
+
+// 切换「视角跟随」模式：开启时立刻锁定车辆中心并持续跟随；关闭时定格在当前视图中心不跳动
+function toggleFollowVehicle() {
+  userInteracted = true
+  centeredOnLivePose = true
+  if (followVehicle.value) {
+    const c = centerWorld()
+    followVehicle.value = false
+    panX = c.x
+    panY = c.y
+    saveFollowPref(false)
+  } else {
+    followVehicle.value = true
+    panX = 0
+    panY = 0
+    saveFollowPref(true)
+  }
   scheduleRender(true)
 }
 
@@ -941,12 +1003,10 @@ function zoom(factor: number) {
   scheduleRender(true)
 }
 
-/** 固定地图视角：不跟随车；有地图则 fit 包围盒，无则定格当前 pose */
-function fitMapView() {
-  follow = false
+/** 结合地图尺寸计算合适的初始缩放，确保车辆与周边点位一眼可见 */
+function computeInitialScale(): { value: number; fromMap: boolean } {
   const c = cv.value
   const pad = 40
-  // 优先 mapMeta（与离屏缓存一致）
   let minX: number | null = null
   let maxX: number | null = null
   let minY: number | null = null
@@ -986,28 +1046,34 @@ function fitMapView() {
     c.width > 0 &&
     c.height > 0
   ) {
-    const cx = (minX + maxX) / 2
-    const cy = (minY + maxY) / 2
     const worldW = maxX - minX
     const worldH = maxY - minY
     const sx = (c.width - pad * 2) / worldW
     const sy = (c.height - pad * 2) / worldH
-    scale.value = Math.min(2, Math.max(0.001, Math.min(sx, sy)))
-    panX = cx
-    panY = cy
-    scheduleRender(true)
-    return
+    const fitScale = Math.min(sx, sy)
+    return {
+      value: Math.min(MAX_INITIAL_SCALE, Math.max(MIN_INITIAL_SCALE, fitScale)),
+      fromMap: true
+    }
   }
-  // 无地图：定格机器人位置，不跟随
-  panX = store.pose[0]
-  panY = store.pose[1]
-  scale.value = INIT_SCALE
-  scheduleRender(true)
+  return { value: INIT_SCALE, fromMap: false }
 }
 
-// 初始视图：固定地图（不跟车），便于演示路径全程可见
+// 初始视图：直接以车辆为中心，避免大地图或离群点把车挤出可视区
 function initialView() {
-  fitMapView()
+  const nextScale = computeInitialScale()
+  scale.value = nextScale.value
+  initialScaleApplied = nextScale.fromMap
+  if (followVehicle.value) {
+    panX = 0
+    panY = 0
+    centeredOnLivePose = true
+  } else {
+    panX = store.pose[0]
+    panY = store.pose[1]
+    centeredOnLivePose = hasLivePose()
+  }
+  scheduleRender(true)
 }
 
 function onWheel(e: WheelEvent) {
@@ -1081,14 +1147,16 @@ function onMove(e: MouseEvent) {
   if (!dragging) return
   const dx = e.clientX - lastX
   const dy = e.clientY - lastY
+  if (dx === 0 && dy === 0) return
   lastX = e.clientX
   lastY = e.clientY
-  if (follow) {
+  if (followVehicle.value) {
     // 拖动即脱离跟随，固定到当前中心
     const c = centerWorld()
-    follow = false
+    followVehicle.value = false
     panX = c.x
     panY = c.y
+    saveFollowPref(false)
   }
   panX -= dx / scale.value
   panY += dy / scale.value
@@ -1416,12 +1484,16 @@ function drawStaticLayer(c: HTMLCanvasElement, cw: Point, sc: number) {
       }
       drawGrid(staticCtx, c.width, c.height, cw, sc)
       drawMap(staticCtx, c.width, c.height, cw, sc)
+      c.dataset.viewCx = String(Math.round(cw.x))
+      c.dataset.viewCy = String(Math.round(cw.y))
       lastStaticKey = key
     }
     ctx.drawImage(staticCanvas, 0, 0)
   } else {
     drawGrid(ctx, c.width, c.height, cw, sc)
     drawMap(ctx, c.width, c.height, cw, sc)
+    c.dataset.viewCx = String(Math.round(cw.x))
+    c.dataset.viewCy = String(Math.round(cw.y))
   }
 }
 
@@ -2065,8 +2137,17 @@ function onVisibilityChange() {
 watch(() => store.laserVersion, () => scheduleRender(false))
 watch(() => consoleTheme.theme, () => scheduleRender(true))
 watch(
-  () => [store.pose[0], store.pose[1], store.pose[2]] as const,
+  () => [store.pose[0], store.pose[1], store.pose[2], store.poseKnown] as const,
   ([x, y, th]) => {
+    if (!userInteracted && !centeredOnLivePose && hasLivePose()) {
+      centeredOnLivePose = true
+      if (!followVehicle.value) {
+        panX = x
+        panY = y
+      }
+      scheduleRender(true)
+      return
+    }
     const sc = scale.value
     const pxMoved =
       !Number.isFinite(lastDrawnPose[0]) ||
@@ -2101,7 +2182,11 @@ function resize() {
     c.width = w.clientWidth
     c.height = w.clientHeight
     lastStaticKey = ''
-    scheduleRender(true)
+    if (!userInteracted && !initialScaleApplied && c.width > 0 && c.height > 0) {
+      initialView()
+    } else {
+      scheduleRender(true)
+    }
   }
 }
 
