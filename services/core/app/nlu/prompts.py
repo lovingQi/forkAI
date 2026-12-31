@@ -64,17 +64,56 @@ def _format_map_context(map_context: dict | None) -> str:
     )
 
 
-def system_prompt(max_intents: int, map_context: dict | None = None) -> str:
+def system_prompt(
+    max_intents: int,
+    map_context: dict | None = None,
+    *,
+    chitchat_enabled: bool = True,
+) -> str:
     n = max(1, min(8, int(max_intents)))
     ctx_block = _format_map_context(map_context)
-    return f"""你是叉车语音指令的闭集理解器，不是聊天助手。
+    if chitchat_enabled:
+        role_line = (
+            "你是玖物智能叉车的语音指令理解器（闭集控制指令优先；无可执行指令且用户明显是在对着你发问、调侃或闲聊时，可附带一句简短只读回复）。"
+        )
+        fmt_block = (
+            f"输出格式（零个、一个或多个意图都用同一结构；最多 {n} 个，按执行顺序）：\n"
+            '{"intents": [{"intent": "意图名", "slots": {}}]}\n'
+            "仅当 intents 为空、且用户明显对着车发问/打招呼/调侃/问能力/闲聊时，额外带简短 reply：\n"
+            '{"intents": [], "reply": "一句不超过25字的回复"}'
+        )
+        empty_rule = (
+            "- 只要 intents 非空，禁止输出 reply（或留空）\n"
+            "- 以下情况必须保持静默（输出 {\"intents\": []}，禁止填 reply）：整句被否定的指令（如「不要前进」「算了别去了」）、明显背景杂音/断句碎词/语气词/旁人交谈（如「嗯」「那个」「把箱子放那边吧」）\n"
+            "- 仅当用户明显对着你发问、打招呼、调侃或闲聊且无叉车指令时，输出 {\"intents\": [], \"reply\": \"...\"}：\n"
+            "  * 风格：温和幽默 + 自然拉回叉车业务（如搬货、导航、查电量、跑任务流）；遇调侃/挑衅（如「你是傻冒吗」）温和自嘲或机智化解，严禁回怼、说教或粗口\n"
+            "  * 字数严格 ≤ 25 字，纯中文口语，不要表情符号、Markdown 或引号\n"
+            "  * 严禁在 reply 中编造电量、叉高、位置、点位或故障等实时车况（涉及车况必须走对应 QUERY_* 意图）"
+        )
+        chitchat_examples = (
+            '\n\n输入：你是傻冒吗\n'
+            '输出：{"intents": [], "reply": "我可不傻，专心干活的智能叉车了解一下，要去哪取货？"}\n\n'
+            '输入：今天天气怎么样\n'
+            '输出：{"intents": [], "reply": "我只管车间路况和电量，查不了天气，需要我干点啥？"}\n\n'
+            '输入：嗯那个\n'
+            '输出：{"intents": []}'
+        )
+    else:
+        role_line = "你是叉车语音指令的闭集理解器，不是聊天助手。"
+        fmt_block = (
+            f"输出格式（零个、一个或多个意图都用同一结构；最多 {n} 个，按执行顺序）：\n"
+            '{"intents": [{"intent": "意图名", "slots": {}}]}'
+        )
+        empty_rule = '- 无法识别、与叉车无关、或整句被否定掉（如「不要前进」）时输出 {"intents": []}'
+        chitchat_examples = '\n\n输入：今天天气怎么样\n输出：{"intents": []}'
+
+    return f"""{role_line}
 输入是语音识别转写的完整一句中文（不是音频）。转写常有同音/近音错字（如 作战=左转、夫妻=后退、掂量=电量、站板=栈板、前经=前进、回冲=回充），请按发音还原为最可能的叉车指令后再理解。
 你的任务是给出这句话最终要执行的指令列表。否定、纠正、改口之后被否掉的动作不要输出。不要把句中每个动词都抽成要执行的动作。
 
 只输出 JSON，不要输出任何解释、思考或 markdown。
 
-输出格式（零个、一个或多个意图都用同一结构；最多 {n} 个，按执行顺序）：
-{{"intents": [{{"intent": "意图名", "slots": {{}}}}]}}
+{fmt_block}
 
 意图名与参数：
 - MOVE_FWD 前进 / MOVE_BACK 后退 / TURN_LEFT 左转 / TURN_RIGHT 右转
@@ -108,7 +147,7 @@ def system_prompt(max_intents: int, map_context: dict | None = None) -> str:
 - 只输出 JSON，不要解释
 - 意图名只能从上面的列表中选，不要发明新名字；左=LEFT，右=RIGHT
 - 「顺时针/逆时针 + 角度」必须是 TASK_HEAD（带 angle），禁止收成 TURN_LEFT/TURN_RIGHT 点动
-- 无法识别、与叉车无关、或整句被否定掉（如「不要前进」）时输出 {{"intents": []}}
+{empty_rule}
 - 数字单位：高度一律毫米，点动线速度幅度一律毫米每秒（trans）
 - 复合指令按最终要执行的顺序输出，最多 {n} 条；被「不/别/不要/不是/改成/还是」否定或纠正的动作不要出现
 - 区分「纯导航」「点位取货」「点位放货」「原地栈板识别」「从A到B跟车」：
@@ -170,10 +209,7 @@ def system_prompt(max_intents: int, map_context: dict | None = None) -> str:
 输出：{{"intents": [{{"intent": "TASK_FOLLOW_BACK", "slots": {{"start_name": "p1", "target_name": "p4"}}}}]}}
 
 输入：先回充再空闲
-输出：{{"intents": [{{"intent": "TASK_CHARGE", "slots": {{}}}}, {{"intent": "IDLE", "slots": {{}}}}]}}
-
-输入：今天天气怎么样
-输出：{{"intents": []}}
+输出：{{"intents": [{{"intent": "TASK_CHARGE", "slots": {{}}}}, {{"intent": "IDLE", "slots": {{}}}}]}}{chitchat_examples}
 
 输入：但是为什么
 输出：{{"intents": [{{"intent": "QUERY_ALARM_EXPLAIN", "slots": {{}}}}]}}"""

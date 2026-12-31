@@ -17,7 +17,7 @@ import time
 from ..jarvis.fork_limits import resolve_fork_extend_limits, resolve_fork_lift_limits
 from ..jarvis.station_names import resolve_goal_point_name, resolve_station_name
 from ..taskflow.matcher import match_flow_name
-from .llm import LLMClient
+from .llm import LLMClient, sanitize_chitchat_reply
 from .prompts import INTENT_NAMES
 from .rules import norm, parse_intent_rule
 
@@ -114,6 +114,11 @@ def is_immediate_stop(text: str) -> bool:
 def rules_enabled(cfg: dict | None) -> bool:
     nlu = (cfg or {}).get("nlu") or {}
     return bool(nlu.get("rules_enabled", True))
+
+
+def chitchat_enabled(cfg: dict | None) -> bool:
+    nlu = (cfg or {}).get("nlu") or {}
+    return bool(nlu.get("chitchat_enabled", True))
 
 
 def _greedy_slot_polluted(first: dict) -> bool:
@@ -422,6 +427,23 @@ async def parse_intent(
             )
             _log("rule", text, [i["name"] for i in rule_fallback_intents])
             return rule_fallback_intents
+        # 仅在纯空意图（无丢弃的非法/缺槽指令）、未命中被否定的叉车动作且开关启用时采纳只读闲聊回复
+        negated_command = has_negation(text) and rule_candidate not in (None, "UNKNOWN")
+        chitchat_reply = (
+            sanitize_chitchat_reply(info.get("reply"))
+            if (chitchat_enabled(cfg) and not dropped and not negated_command)
+            else ""
+        )
+        if chitchat_reply:
+            _fill_meta(
+                meta,
+                via="llm_chitchat",
+                chitchatReply=chitchat_reply,
+                error=None,
+                **common,
+            )
+            _log("llm_chitchat", text, [])
+            return []
         _fill_meta(meta, via="llm_empty", error=None, **common)
         _log("llm_empty", text, [])
         return []

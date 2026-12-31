@@ -131,6 +131,21 @@ def _emit_nlu(tracer, trace_id, meta, intent_list, cfg) -> None:
                 **preview,
             },
         )
+    elif via == "llm_chitchat":
+        reply_preview = str((meta or {}).get("chitchatReply") or "").strip()
+        _emit(
+            tracer,
+            "NLU",
+            f"LLM {model} 闲聊回复：{reply_preview}" if reply_preview else f"LLM {model} 闲聊回复",
+            status="info",
+            dur_ms=ms,
+            trace_id=trace_id,
+            data={
+                "metric": {"kind": "llm", "model": model, "where": "cloud", "ok": True, "ms": ms},
+                "chitchatReply": reply_preview,
+                **preview,
+            },
+        )
     elif via == "llm_empty":
         _emit(
             tracer,
@@ -316,6 +331,9 @@ def _record_utterance_audit(
     if dlg_before == "confirm" and first_name in ("CONFIRM", "CANCEL"):
         user_decision = "confirmed" if first_name == "CONFIRM" else "cancelled"
         reply_to = audit.pop_pending(client_id)
+    elif out.get("chitchat") and dlg_before == "confirm":
+        # 待确认期间插入闲聊：保留原待确认记录，不覆盖也不清空
+        pass
     elif awaiting:
         audit.mark_awaiting(client_id, trace_id, corrected, str(out.get("utterance") or ""))
     elif dlg_before == "confirm":
@@ -347,6 +365,7 @@ def _record_utterance_audit(
             "rawContent": nlu_meta.get("rawContent"),
             "reasoningPreview": nlu_meta.get("reasoningPreview"),
             "rawExtracted": nlu_meta.get("rawExtracted"),
+            "chitchatReply": nlu_meta.get("chitchatReply"),
             "droppedIntents": nlu_meta.get("droppedIntents") or [],
             "finalIntents": wire_intents,
         },
@@ -539,9 +558,58 @@ async def run_utterance(
 
     if not intent_list:
         unknown = {"name": "UNKNOWN", "slots": {}, "raw_text": corrected}
+        chitchat_reply = (
+            str(nlu_meta.get("chitchatReply") or "").strip()
+            if nlu_meta.get("via") == "llm_chitchat"
+            else ""
+        )
+        still_awaiting = False
+        if chitchat_reply:
+            chitchat_intent = {"name": "CHITCHAT", "slots": {}, "raw_text": corrected}
+            target = "vehicle" if channel == "cabin" else "device"
+            spoken = await synthesize(chitchat_reply, "ok", cfg)
+            still_awaiting = dlg_before == "confirm"
+            if still_awaiting:
+                executor._dialogue.touch(client_id)
+            bus.broadcast(
+                "intent",
+                {
+                    "clientId": client_id,
+                    "channel": channel,
+                    "intent": _wire_intent(chitchat_intent),
+                    "ok": True,
+                    "utterance": chitchat_reply,
+                    "chitchat": True,
+                },
+            )
+            bus.broadcast(
+                "tts",
+                {
+                    "text": spoken["text"],
+                    "style": "ok",
+                    "target": target,
+                    "audioBase64": spoken["audio_base64"],
+                    "ttsEngine": spoken["engine"],
+                    "ttsMs": spoken.get("ms"),
+                    "clientId": client_id,
+                },
+            )
+            out_empty = {
+                "succeed": True,
+                "intent": _wire_intent(chitchat_intent),
+                "utterance": chitchat_reply,
+                "intents": [],
+                "target": target,
+                "chitchat": True,
+                "awaiting": still_awaiting,
+            }
+            if spoken["audio_base64"] is not None:
+                out_empty["audioBase64"] = spoken["audio_base64"]
+            if spoken["engine"]:
+                out_empty["ttsEngine"] = spoken["engine"]
         # PTT 主动按键说话且非否定句时给出轻提示，避免操作员误以为系统卡死或 LLM 失败；
         # 否定句（如「不要前进」）与 cabin 通道保持静默，防背景人声误报。
-        if channel == "ptt" and not has_negation(corrected):
+        elif channel == "ptt" and not has_negation(corrected):
             utterance = render("fail_ununderstood")
             spoken = await synthesize(utterance, "fail", cfg)
             bus.broadcast(
@@ -563,6 +631,7 @@ async def run_utterance(
                     "target": "device",
                     "audioBase64": spoken["audio_base64"],
                     "ttsEngine": spoken["engine"],
+                    "ttsMs": spoken.get("ms"),
                     "clientId": client_id,
                 },
             )
@@ -602,7 +671,7 @@ async def run_utterance(
             plan_segments=None,
             plan_nodes=None,
             out=out_empty,
-            awaiting=False,
+            awaiting=still_awaiting,
             t_start=t_start,
         )
         return out_empty
@@ -1517,6 +1586,38 @@ def is_vehicle_motion_or_task_active(app) -> bool:
     return False
 
 
+def _chitchat_max_streak(cfg: dict | None) -> int:
+    try:
+        v = int(((cfg or {}).get("nlu") or {}).get("chitchat_max_streak", 2))
+    except (TypeError, ValueError):
+        v = 2
+    return max(1, v)
+
+
+def _next_wake_after_utterance(
+    out: dict,
+    *,
+    cont_s: int,
+    chitchat_streak: int,
+    max_chitchat_streak: int,
+) -> tuple[str, int]:
+    """根据本轮语音结果更新连续闲聊计数，决定播报后继续聆听或退回待命。"""
+    is_awaiting = bool(out.get("awaiting"))
+    is_chitchat = bool(out.get("chitchat"))
+    if is_chitchat:
+        next_streak = chitchat_streak + 1
+    elif out.get("intents") or is_awaiting:
+        next_streak = 0
+    else:
+        next_streak = chitchat_streak
+
+    if is_awaiting:
+        return "listening", next_streak
+    if is_chitchat and next_streak >= max(1, int(max_chitchat_streak)):
+        return "standby", next_streak
+    return ("listening" if cont_s > 0 else "standby"), next_streak
+
+
 def _has_unacked_flow_failure(app) -> bool:
     """判断当前是否存在未确认的任务流报错（供离线快捷指令静默保护使用）。"""
     state = getattr(app, "state", None)
@@ -1623,6 +1724,7 @@ async def ws_wake(ws: WebSocket):
     paused = False
     tts_speaking = False
     empty_streak = 0
+    chitchat_streak = 0
     ws_closed = False
     ws_send_lock = asyncio.Lock()
     recog_gen = 0
@@ -1727,9 +1829,10 @@ async def ws_wake(ws: WebSocket):
 
     async def _trigger_offline_stop(hit: str) -> None:
         """离线 KWS 命中免唤醒急停词：跳过句尾静音与云端 ASR，打断识别/播报并立即触发 STOP。"""
-        nonlocal state, next_after_tts, next_listening_hint, next_listening_min_s, wait_tts_deadline, empty_streak, active_until_mono, was_motion_active
+        nonlocal state, next_after_tts, next_listening_hint, next_listening_min_s, wait_tts_deadline, empty_streak, chitchat_streak, active_until_mono, was_motion_active
         _cancel_recog_task()
         empty_streak = 0
+        chitchat_streak = 0
         active_until_mono = 0.0
         was_motion_active = False
         vad.reset()
@@ -1758,12 +1861,13 @@ async def ws_wake(ws: WebSocket):
 
     async def _trigger_offline_quick_command(hit: str, cont_s: int) -> None:
         """聆听态离线 KWS 命中快捷短指令（只读查询/交互/流程控）：跳过静音与云端 ASR 本地直达。"""
-        nonlocal state, next_after_tts, next_listening_hint, next_listening_min_s, wait_tts_deadline, empty_streak
+        nonlocal state, next_after_tts, next_listening_hint, next_listening_min_s, wait_tts_deadline, empty_streak, chitchat_streak
         # 无待确认报错时静默忽略「清除报错/确认报错/知道了」离线快捷指令，避免闲聊/噪声误触打断
         parsed_quick = parse_intent_rule(hit)
         if parsed_quick.get("name") == "ACK_FAILURE" and not _has_unacked_flow_failure(ws.app):
             return
         empty_streak = 0
+        chitchat_streak = 0
         vad.reset()
         silence_gate.reset()
         _reset_kws_streams()
@@ -1794,9 +1898,10 @@ async def ws_wake(ws: WebSocket):
             await _enter_standby("done")
 
     async def _enter_standby(reason: str = "") -> None:
-        nonlocal state, empty_streak
+        nonlocal state, empty_streak, chitchat_streak
         _cancel_recog_task()
         empty_streak = 0
+        chitchat_streak = 0
         vad.reset()
         silence_gate.reset()
         _reset_kws_streams()
@@ -1808,7 +1913,7 @@ async def ws_wake(ws: WebSocket):
 
     async def _run_cloud_asr_and_utterance(pcm: bytes, gen: int, cont_s: int) -> None:
         """后台协程执行云端 ASR + NLU/执行，主接收循环保持畅通以支持毫秒级离线急停抢占。"""
-        nonlocal state, next_after_tts, next_listening_hint, next_listening_min_s, wait_tts_deadline, empty_streak
+        nonlocal state, next_after_tts, next_listening_hint, next_listening_min_s, wait_tts_deadline, empty_streak, chitchat_streak
         try:
             stats = pcm16_stats(pcm, sr)
             model = current_asr_model(cfg)
@@ -1921,7 +2026,12 @@ async def ws_wake(ws: WebSocket):
                 }
             )
             is_awaiting = bool(out.get("awaiting"))
-            next_after_tts = "listening" if (cont_s > 0 or is_awaiting) else "standby"
+            next_after_tts, chitchat_streak = _next_wake_after_utterance(
+                out,
+                cont_s=cont_s,
+                chitchat_streak=chitchat_streak,
+                max_chitchat_streak=_chitchat_max_streak(cfg),
+            )
             next_listening_hint = (
                 "请核对任务，说「确认」或「取消」，也可点击下方按钮" if is_awaiting else ""
             )
@@ -2058,6 +2168,7 @@ async def ws_wake(ws: WebSocket):
                         await _trigger_offline_stop(hit)
                         continue
                     silence_gate.reset()
+                    chitchat_streak = 0
                     _arm_for_dialog(cont_s if cont_s > 0 else 10)
                     wake_text = render("wake_ack")
                     spoken = await synthesize(wake_text, "wake", cfg)

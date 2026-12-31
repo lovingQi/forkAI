@@ -37,9 +37,10 @@ def check(name: str, cond: bool, detail: str = "") -> None:
 
 
 class _FakeLLM:
-    def __init__(self, reply, raw_content: str):
+    def __init__(self, reply, raw_content: str, chitchat_reply: str = ""):
         self._reply = reply
         self._raw = raw_content
+        self._chitchat_reply = chitchat_reply
 
     async def extract_detailed(self, text: str, map_context: dict | None = None):
         return self._reply, {
@@ -48,6 +49,7 @@ class _FakeLLM:
             "error": None,
             "finish": "stop",
             "thinking": False,
+            "reply": self._chitchat_reply,
             "contentPreview": self._raw[:200],
             "rawContent": self._raw,
             "reasoningPreview": "",
@@ -345,6 +347,111 @@ def main() -> int:
             and "已释放控制权" in (r_rel.get("utterance") or "")
             and not sessions.has_site(cid),
             f"off={r_chg_off.get('utterance')!r} on={r_chg_on.get('utterance')!r} rel={r_rel.get('utterance')!r}",
+        )
+
+        # 9. 闲聊只读回复（cabin/ptt 播报、否定动作屏蔽、开关关闭静默、待确认期间保护与连续 2 次闲聊退回待命）
+        from app.nlu.llm import LLMClient, sanitize_chitchat_reply
+
+        cleaned = sanitize_chitchat_reply('**“我可不傻🤖”**\n专心干活中')
+        llm_parser = LLMClient(cfg)
+        p_chat, r_chat = llm_parser._parse_payload(
+            '{"intents":[],"reply":"我可不傻，专心干活的智能叉车了解一下，要去哪取货？"}'
+        )
+        p_mix, r_mix = llm_parser._parse_payload(
+            '{"intents":[{"intent":"MOVE_FWD","slots":{}}],"reply":"不应生效"}'
+        )
+        app.state.llm = _FakeLLM(
+            [],
+            '{"intents":[],"reply":"我可不傻，专心干活的智能叉车了解一下，要去哪取货？"}',
+            chitchat_reply="我可不傻，专心干活的智能叉车了解一下，要去哪取货？",
+        )
+        r_chat_cabin = client.post(
+            "/api/voice/text", headers=headers, json={"text": "你是傻冒吗？", "channel": "cabin"}
+        ).json()
+        r_chat_neg_q = client.post(
+            "/api/voice/text", headers=headers, json={"text": "你是不是傻？", "channel": "cabin"}
+        ).json()
+        r_chat_neg_cmd = client.post(
+            "/api/voice/text", headers=headers, json={"text": "不要前进", "channel": "cabin"}
+        ).json()
+        cfg["nlu"]["chitchat_enabled"] = False
+        r_chat_off = client.post(
+            "/api/voice/text", headers=headers, json={"text": "你是傻冒吗？", "channel": "cabin"}
+        ).json()
+        cfg["nlu"]["chitchat_enabled"] = True
+
+        # 待确认期间插入闲聊：保留原待确认会话，下一句说「取消」仍能取消原任务
+        sessions.unlock_site(cid, force=True, bypass_code=True)
+        app.state.llm = _FakeLLM(
+            [
+                {"intent": "GOTO_GOAL", "slots": {"goal": "p1"}},
+                {"intent": "GOTO_GOAL", "slots": {"goal": "p4"}},
+            ],
+            '{"intents":[{"intent":"GOTO_GOAL","slots":{"goal":"p1"}},{"intent":"GOTO_GOAL","slots":{"goal":"p4"}}]}',
+        )
+        client.post("/api/voice/text", headers=headers, json={"text": "去p1然后去p4"})
+        app.state.llm = _FakeLLM(
+            [],
+            '{"intents":[],"reply":"我正等你确认任务呢，要去的话说确认就行。"}',
+            chitchat_reply="我正等你确认任务呢，要去的话说确认就行。",
+        )
+        r_mid_chat = client.post(
+            "/api/voice/text", headers=headers, json={"text": "你会唱歌吗", "channel": "cabin"}
+        ).json()
+        r_after_cancel = client.post("/api/voice/text", headers=headers, json={"text": "取消"}).json()
+
+        # 连续闲聊状态机：第 1 次保持 listening，第 2 次退回 standby，中间有真指令清零计数，awaiting 永不退回 standby
+        n1, s1 = routes_voice._next_wake_after_utterance(
+            {"chitchat": True, "awaiting": False, "intents": []},
+            cont_s=15,
+            chitchat_streak=0,
+            max_chitchat_streak=2,
+        )
+        n2, s2 = routes_voice._next_wake_after_utterance(
+            {"chitchat": True, "awaiting": False, "intents": []},
+            cont_s=15,
+            chitchat_streak=s1,
+            max_chitchat_streak=2,
+        )
+        n_cmd, s_cmd = routes_voice._next_wake_after_utterance(
+            {"chitchat": False, "awaiting": False, "intents": [{"name": "QUERY_BATTERY"}]},
+            cont_s=15,
+            chitchat_streak=s1,
+            max_chitchat_streak=2,
+        )
+        n_wait, s_wait = routes_voice._next_wake_after_utterance(
+            {"chitchat": True, "awaiting": True, "intents": []},
+            cont_s=15,
+            chitchat_streak=1,
+            max_chitchat_streak=2,
+        )
+        qa_all = client.get("/api/voice/audit", headers=headers).json()
+        chat_rec = next((it for it in qa_all.get("items", []) if it.get("rawInput") == "你是傻冒吗？" and it["nlu"].get("via") == "llm_chitchat"), None)
+        check(
+            "9.闲聊只读回复+否定动作屏蔽+待确认保护+连续2次闲聊退回待命",
+            ("🤖" not in cleaned and "*" not in cleaned and "我可不傻" in cleaned)
+            and p_chat == []
+            and bool(r_chat)
+            and len(p_mix or []) == 1
+            and r_mix == ""
+            and r_chat_cabin.get("succeed") is True
+            and r_chat_cabin.get("chitchat") is True
+            and r_chat_cabin.get("target") == "vehicle"
+            and "不傻" in (r_chat_cabin.get("utterance") or "")
+            and r_chat_neg_q.get("chitchat") is True
+            and r_chat_neg_cmd.get("utterance") == ""
+            and not r_chat_neg_cmd.get("chitchat")
+            and r_chat_off.get("utterance") == ""
+            and r_mid_chat.get("chitchat") is True
+            and r_mid_chat.get("awaiting") is True
+            and "已取消" in (r_after_cancel.get("utterance") or "")
+            and (n1, s1) == ("listening", 1)
+            and (n2, s2) == ("standby", 2)
+            and (n_cmd, s_cmd) == ("listening", 0)
+            and (n_wait, s_wait) == ("listening", 2)
+            and chat_rec is not None
+            and chat_rec["nlu"].get("chitchatReply") == "我可不傻，专心干活的智能叉车了解一下，要去哪取货？",
+            f"cabin={r_chat_cabin.get('utterance')!r} neg_cmd={r_chat_neg_cmd.get('utterance')!r} mid={r_mid_chat.get('awaiting')} cancel={r_after_cancel.get('utterance')!r} wake={(n1,s1),(n2,s2),(n_cmd,s_cmd),(n_wait,s_wait)}",
         )
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)

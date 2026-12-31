@@ -37,6 +37,9 @@ LLM_CASES = [
     "前往p1点取货，取完货之后送到p2点，再回到待机点",
     "从一号厂区A库位拿料",
     "先帮我从一号厂区的A库位拿料，再帮我去二号厂区的B库位拿料",
+    "你是傻冒吗",
+    "今天天气怎么样",
+    "嗯那个",
 ]
 
 # 模拟地图与已保存任务流上下文（供待机点/站点/任务流对齐测试）
@@ -81,7 +84,14 @@ EXPECTED = {
         ("FLOW_START", {"name": "去一号厂区的A库位拿料"}),
         ("FLOW_START", {"name": "去二号厂区的B库位拿料"}),
     ],
+    "你是傻冒吗": [],
+    "今天天气怎么样": [],
+    "嗯那个": [],
 }
+
+# 期望触发闲聊回复（via=llm_chitchat 且 chitchatReply 非空）与严格静默（via=llm_empty）的用例
+CHITCHAT_EXPECT_REPLY = {"你是傻冒吗", "今天天气怎么样"}
+CHITCHAT_EXPECT_SILENT = {"不要前进", "嗯那个"}
 
 
 async def llm_raw(llm: LLMClient, text: str, map_context: dict | None = None) -> str:
@@ -110,13 +120,23 @@ async def main() -> int:
                 raw = await llm_raw(llm, text, map_context=MAP_CONTEXT)
             except Exception as e:
                 raw = f"<请求失败: {e}>"
-        intents = await parse_intent(text, llm, cfg, map_context=MAP_CONTEXT)
+        meta: dict = {}
+        intents = await parse_intent(text, llm, cfg, meta=meta, map_context=MAP_CONTEXT)
         got = [(i["name"], i["slots"]) for i in intents]
         exp = EXPECTED.get(text)
-        mark = "✓" if exp is not None and got == exp else "✗"
+        ok = exp is not None and got == exp
+        extra = ""
+        if text in CHITCHAT_EXPECT_REPLY:
+            reply = meta.get("chitchatReply") or ""
+            ok = ok and meta.get("via") == "llm_chitchat" and bool(reply)
+            extra = f" via={meta.get('via')} reply={reply!r}"
+        elif text in CHITCHAT_EXPECT_SILENT:
+            ok = ok and meta.get("via") == "llm_empty" and not meta.get("chitchatReply")
+            extra = f" via={meta.get('via')} reply={meta.get('chitchatReply')!r}"
+        mark = "✓" if ok else "✗"
         print(f"  {text!r} via={via}")
         print(f"    LLM原始输出: {raw.strip()[:200]!r}")
-        print(f"    最终意图: {got}  期望: {exp}  {mark}")
+        print(f"    最终意图: {got}  期望: {exp}{extra}  {mark}")
 
     await llm.close()
     return 0

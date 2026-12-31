@@ -250,7 +250,7 @@ def summarize_audit_records(rows: list[dict[str, Any]]) -> dict[str, Any]:
         nlu = r.get("nlu") or {}
         via = str(nlu.get("via") or "unknown")
         via_counts[via] = via_counts.get(via, 0) + 1
-        if via in ("llm", "llm_empty", "llm_fail") and isinstance(nlu.get("ms"), (int, float)):
+        if via in ("llm", "llm_chitchat", "llm_empty", "llm_fail") and isinstance(nlu.get("ms"), (int, float)):
             llm_latencies.append(int(nlu["ms"]))
         dropped = nlu.get("droppedIntents") or []
         if isinstance(dropped, list):

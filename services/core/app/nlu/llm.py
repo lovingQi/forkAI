@@ -29,6 +29,30 @@ _NON_CHAT_MODEL_RE = re.compile(
     r"(embed|embedding|rerank|whisper|transcrib|tts|speech|audio|dall-e|image|midjourney|flux|stable-diffusion|moderation|bge-|jina-)",
     re.IGNORECASE,
 )
+_REPLY_MD_RE = re.compile(r"[*_`#~>|]+")
+_REPLY_EMOJI_RE = re.compile(r"[\U00010000-\U0010ffff\u2600-\u27bf\ufe0f\u200d]")
+_REPLY_WS_RE = re.compile(r"\s+")
+_CHITCHAT_MAX_CHARS = 40
+
+
+def sanitize_chitchat_reply(raw: object, max_chars: int = _CHITCHAT_MAX_CHARS) -> str:
+    """清洗 LLM 返回的闲聊只读回复：去 Markdown/emoji/换行并做安全长度截断。"""
+    if not isinstance(raw, str):
+        return ""
+    s = _REPLY_EMOJI_RE.sub("", raw)
+    s = _REPLY_MD_RE.sub("", s)
+    s = _REPLY_WS_RE.sub(" ", s).strip().strip("\"'“”‘’「」")
+    if not s:
+        return ""
+    limit = max(8, int(max_chars))
+    if len(s) <= limit:
+        return s
+    cut = s[:limit]
+    for sep in ("。", "！", "？", "，", "；"):
+        idx = cut.rfind(sep)
+        if idx >= limit // 2:
+            return cut[: idx + 1]
+    return cut.rstrip("，,、；;：: ")
 
 # 兜底默认目录（离线或 /v1/models 不可达时使用；真实列表优先来自实时 /v1/models）
 DEFAULT_OFFICIAL_MODELS: tuple[str, ...] = (
@@ -223,6 +247,9 @@ class LLMClient:
             n = 5
         return max(1, min(8, n))
 
+    def _chitchat_enabled(self) -> bool:
+        return bool((self._cfg.get("nlu") or {}).get("chitchat_enabled", True))
+
     def _thinking_enabled(self) -> bool:
         return bool((self._cfg.get("llm") or {}).get("thinking_enabled", False))
 
@@ -397,11 +424,12 @@ class LLMClient:
         info["error"] = err
         if content is None:
             return None, info
-        parsed = self._parse(content)
+        parsed, reply = self._parse_payload(content)
         if parsed is None:
             info["error"] = info.get("error") or "非JSON"
             return None, info
         info["error"] = None
+        info["reply"] = reply if (reply and not parsed and self._chitchat_enabled()) else ""
         return parsed, info
 
     def _fallback_candidates(self, primary_model_id: str) -> list[str]:
@@ -507,7 +535,14 @@ class LLMClient:
         body: dict = {
             "model": upstream_model,
             "messages": [
-                {"role": "system", "content": system_prompt(self._max_intents(), map_context=map_context)},
+                {
+                    "role": "system",
+                    "content": system_prompt(
+                        self._max_intents(),
+                        map_context=map_context,
+                        chitchat_enabled=self._chitchat_enabled(),
+                    ),
+                },
                 {"role": "user", "content": text},
             ],
             "temperature": 0,
@@ -685,7 +720,14 @@ class LLMClient:
     def reset_warn(self) -> None:
         self._warned_unreachable = False
 
+    async def close(self) -> None:
+        await self._client.aclose()
+
     def _parse(self, content: str) -> list | None:
+        intents, _reply = self._parse_payload(content)
+        return intents
+
+    def _parse_payload(self, content: str) -> tuple[list | None, str]:
         s = content.strip()
         m = _FENCE_RE.search(s)
         if m:
@@ -695,14 +737,16 @@ class LLMClient:
         except json.JSONDecodeError:
             i, j = s.find("{"), s.rfind("}")
             if i < 0 or j <= i:
-                return None
+                return None, ""
             try:
                 obj = json.loads(s[i : j + 1])
             except json.JSONDecodeError:
-                return None
+                return None, ""
         if not isinstance(obj, dict):
-            return None
+            return None, ""
         intents = obj.get("intents")
         if not isinstance(intents, list):
-            return None
-        return [x for x in intents if isinstance(x, dict) and isinstance(x.get("intent"), str)]
+            return None, ""
+        valid_raw = [x for x in intents if isinstance(x, dict) and isinstance(x.get("intent"), str)]
+        reply = sanitize_chitchat_reply(obj.get("reply")) if not valid_raw else ""
+        return valid_raw, reply
