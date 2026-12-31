@@ -56,15 +56,17 @@ test('用例26：后台调试屏与车载屏 3D 自动标定工作台（含 3D �
   await page.getByRole('button', { name: '确认恢复' }).click()
   await expect(page.getByTestId('cal-verdict-card')).toContainText('已撤销恢复', { timeout: 10_000 })
 
-  // 4. 车载屏 Kiosk 视图验证：更多设置 -> 车辆标定 -> 3D 舞台与停止/返回完整渲染
+  // 4. 车载屏 Kiosk 视图验证：更多设置 -> 车辆标定 -> 2D 舞台与顶部状态栏返回完整渲染（无重复页内返回按钮）
   await page.getByTestId('cal-done-btn').click()
   await page.goto(`/?kiosk=${kioskToken()}#/hmi/settings`)
   await expect(page.getByRole('button', { name: '车辆标定' })).toBeVisible({ timeout: 15_000 })
   await page.getByRole('button', { name: '车辆标定' }).click()
   await expect(page).toHaveURL(/#\/hmi\/calibration/)
   await expect(page.getByTestId('hmi-calibration-page')).toBeVisible({ timeout: 10_000 })
-  await expect(page.getByTestId('calibration-3d-stage')).toBeVisible()
-  await expect(page.getByTestId('cal-hmi-back')).toBeVisible()
+  await expect(page.getByTestId('calibration-2d-stage')).toBeVisible()
+  await expect(page.getByTestId('cal-hmi-back')).toHaveCount(0)
+  await page.getByTestId('hmi-status-bar').getByRole('button', { name: '车辆标定' }).click()
+  await expect(page).toHaveURL(/#\/hmi\/settings/)
 
   await request.post(`${MOCK_URL}/api/debug/calibration`, {
     data: { reset: true, step_ms: 900, auto_mode: true }

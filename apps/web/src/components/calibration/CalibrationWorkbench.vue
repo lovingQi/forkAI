@@ -7,16 +7,6 @@
     <!-- 顶部精简状态栏 -->
     <header class="cal-header">
       <div class="head-left">
-        <button
-          v-if="mode === 'hmi'"
-          type="button"
-          class="hmi-back-btn"
-          :disabled="isRunning"
-          data-testid="cal-hmi-back"
-          @click="router.push('/hmi/settings')"
-        >
-          ‹ 更多设置
-        </button>
         <h1>{{ mode === 'hmi' ? '自动标定' : '3D 自动标定' }}</h1>
         <span class="pill mono">{{ robotSubType }}</span>
         <span class="pill mono">{{ locMode === '3d' ? '3D 定位' : '2D 定位' }}</span>
@@ -566,7 +556,6 @@
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import CalibrationVehicle2D from './CalibrationVehicle2D.vue'
 import type { CalibrationStageTheme } from './CalibrationVehicle3D.vue'
@@ -596,7 +585,6 @@ const props = withDefaults(
   { mode: 'web' }
 )
 
-const router = useRouter()
 const robot = useRobotStore()
 const session = useSessionStore()
 const consoleStore = useConsoleStore()
@@ -1237,18 +1225,6 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 18px;
   font-weight: 800;
-}
-
-.hmi-back-btn {
-  min-height: 40px;
-  padding: 0 14px;
-  border-radius: 12px;
-  border: 1px solid var(--cw-line);
-  background: var(--cw-panel-2);
-  color: var(--cw-text);
-  font-size: 14px;
-  font-weight: 700;
-  cursor: pointer;
 }
 
 .pill {
