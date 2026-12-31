@@ -50,6 +50,10 @@ async def site_unlock(request: Request, client_id: str = Depends(auth)):
             )
         return JSONResponse(status_code=400, content={"succeed": False, "error": "invalid"})
     session = result["session"]
+    if result.get("stolen"):
+        console = getattr(request.app.state, "console", None)
+        if console is not None:
+            await console.on_site_lost("stolen")
     now = now_ms()
     remaining_ms = max(0, int(session["expiresAt"]) - now)
     request.app.state.bus.broadcast(
@@ -79,5 +83,8 @@ async def site_end(request: Request, client_id: str = Depends(auth)):
     ok = request.app.state.sessions.end_site(client_id, force)
     if not ok:
         return JSONResponse(status_code=403, content={"succeed": False, "error": "not_holder"})
+    console = getattr(request.app.state, "console", None)
+    if console is not None:
+        await console.on_site_lost("end")
     request.app.state.bus.broadcast("site_changed", {"holderClientId": None})
     return {"succeed": True}

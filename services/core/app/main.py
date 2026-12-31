@@ -63,12 +63,26 @@ bus = EventBus()
 sessions = SessionManager(cfg)
 jarvis = JarvisClient(cfg)
 _drive = cfg.get("drive") or {}
+def _on_watchdog_stop() -> None:
+    bus.broadcast("watchdog_stop", {})
+    c = getattr(app.state, "console", None)
+    if c is not None:
+        c.on_watchdog_stop()
+
+
+def _on_any_watchdog_stop(from_watchdog: bool) -> None:
+    c = getattr(app.state, "console", None)
+    if c is not None:
+        c.on_external_stop(from_watchdog=from_watchdog)
+
+
 watchdog = MotionWatchdog(
     jarvis,
     cfg["watchdogMs"],
     cfg["speed"]["max"],
     cfg["speed"]["default"],
-    on_stop=lambda: bus.broadcast("watchdog_stop", {}),
+    on_stop=_on_watchdog_stop,
+    on_any_stop=_on_any_watchdog_stop,
     step=int(cfg["speed"].get("step", 100)),
     control_speed=int(_drive.get("control_speed", 50)),
     rot_mag=int(_drive.get("rot", 50)),
@@ -105,6 +119,7 @@ traverse_maps = TraverseMapDeployService(cfg)
 network = NetworkService(cfg, console_store.root)
 load_overrides(console_store.root / "utterance_overrides.json")
 console = ConsoleController(cfg, sessions, jarvis, watchdog, bus, flow_engine)
+executor.set_console(console)
 pallet_camera = PalletCameraService(cfg, jarvis, flow_engine)
 state_observer.set_pallet_camera(pallet_camera)
 flow_history.set_pallet_providers(pallet_camera=pallet_camera, diag_provider=state_observer.build_pallet_diag)

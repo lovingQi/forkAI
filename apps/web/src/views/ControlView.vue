@@ -40,11 +40,20 @@
               data-testid="control-mode-gyro"
               @click="driveMode = 'gyro-sandbox'"
             >
-              陀螺仪体感（沙盒）
+              陀螺仪体感
             </button>
           </div>
           <DrivePad v-if="driveMode === 'pad'" :disabled="padOff" :trans="speed" @stop="onSoftStop" />
-          <GyroDriveSandbox v-else :max-trans="speed" />
+          <GyroDriveSandbox
+            v-else
+            :max-trans="speed"
+            :disabled="padOff"
+            :avoid-enabled="avoidOn"
+            :manual-mode="robot.isManualMode"
+            :has-site="session.iAmHolder"
+            :gyro-limits="consoleStore.status?.limits.gyro"
+            @stop="onSoftStop"
+          />
           <div class="speed">
             <span>速度</span>
             <el-slider v-model="speed" :min="limits.min" :max="speedMax" :step="limits.step" />

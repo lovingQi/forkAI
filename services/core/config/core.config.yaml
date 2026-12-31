@@ -215,6 +215,13 @@ console:
     maxTrans: 1000
     stepTrans: 50
     unsafeMaxTrans: 300
+  gyro:
+    heartbeatMs: 200
+    watchdogMs: 600
+    maxTrans: 400
+    maxRot: 50
+    requireAvoid: true
+    allowSpinInPlace: true
   avoid:
     autoRestoreMs: 5000
   fork:

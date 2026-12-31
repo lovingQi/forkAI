@@ -1,4 +1,14 @@
-import { http } from '@/api/http'
+import { http, getPairToken } from '@/api/http'
+import { config } from '@/config'
+
+export type GyroLimits = {
+  heartbeatMs: number
+  watchdogMs: number
+  maxTrans: number
+  maxRot: number
+  requireAvoid: boolean
+  allowSpinInPlace: boolean
+}
 
 export type ConsoleStatus = {
   estopLatched: boolean
@@ -10,6 +20,7 @@ export type ConsoleStatus = {
   limits: {
     trans: { min: number; max: number; step: number; default: number; unsafeMax: number }
     rot: number
+    gyro?: GyroLimits
     forkLift: { min: number; max: number; step: number; confirmThreshold: number }
     forkExtend: { min: number; max: number; step: number; tolerance: number; confirmThreshold?: number }
   }
@@ -31,6 +42,9 @@ const ERROR_TEXT: Record<string, string> = {
   chassis_moving: '车体还在动',
   robot_moving: '车辆未停稳',
   flow_running: '任务流执行中',
+  calibration_running: '自动标定运行中，禁止控车',
+  auto_localize_busy: '自动定位校准进行中，禁止控车',
+  avoid_disabled: '实车体感控制要求避障处于开启状态，请先开启避障',
   manual_mode: '当前处于手动模式，请切回自动模式后再下发指令',
   confirm_required: '需要确认',
   not_supported: '当前车辆不支持',
@@ -141,9 +155,49 @@ export async function consoleDrive(body: { direction: string; trans: number; sta
   return data
 }
 
-export async function consoleDriveStop() {
-  const { data } = await http.post('/console/drive/stop')
+export async function consoleDriveVector(
+  body: {
+    trans: number
+    rot: number
+    start?: boolean
+    sessionId: string
+    seq: number
+  },
+  signal?: AbortSignal
+) {
+  const { data } = await http.post('/console/drive/vector', body, { timeout: 3000, signal })
+  return data as {
+    succeed: boolean
+    trans: number
+    rot: number
+    stopped?: boolean
+    ignored?: string
+    watchdogMs?: number
+  }
+}
+
+export async function consoleDriveStop(sessionId?: string) {
+  const { data } = await http.post('/console/drive/stop', sessionId ? { sessionId } : {})
   return data
+}
+
+/** 页面关闭/隐藏时兜底发停机请求（keepalive，避免浏览器取消 axios 请求）。 */
+export function consoleDriveStopKeepalive(sessionId?: string) {
+  if (typeof fetch !== 'function') return
+  const token = getPairToken()
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (token) headers.Authorization = `Bearer ${token}`
+  const url = `${config.apiBase.replace(/\/$/, '')}/console/drive/stop`
+  try {
+    void fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(sessionId ? { sessionId } : {}),
+      keepalive: true
+    }).catch(() => {})
+  } catch {
+    /* 忽略卸载期网络异常 */
+  }
 }
 
 export async function consoleAvoid(enabled: boolean, confirm = false) {

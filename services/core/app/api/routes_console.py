@@ -75,11 +75,29 @@ async def console_driver_status(request: Request, _client_id: str = Depends(auth
 @router.post("/api/console/drive")
 async def console_drive(request: Request, client_id: str = Depends(auth)):
     body = await read_body(request)
+    aloc = getattr(request.app.state, "auto_localize", None)
     result = await request.app.state.console.drive(
         client_id,
         str(body.get("direction") or ""),
         body.get("trans"),
         start=bool(body.get("start")),
+        auto_localize=aloc,
+    )
+    return _respond(result)
+
+
+@router.post("/api/console/drive/vector")
+async def console_drive_vector(request: Request, client_id: str = Depends(auth)):
+    body = await read_body(request)
+    aloc = getattr(request.app.state, "auto_localize", None)
+    result = await request.app.state.console.drive_vector(
+        client_id,
+        body.get("trans"),
+        body.get("rot"),
+        start=bool(body.get("start")),
+        session_id=str(body.get("sessionId") or ""),
+        seq=body.get("seq"),
+        auto_localize=aloc,
     )
     return _respond(result)
 
@@ -87,8 +105,11 @@ async def console_drive(request: Request, client_id: str = Depends(auth)):
 @router.post("/api/console/drive/stop")
 async def console_drive_stop(request: Request, client_id: str = Depends(auth)):
     ip = client_ip(request)
+    body = await read_body(request)
+    session_id = str(body.get("sessionId") or "").strip() or None
+    aloc = getattr(request.app.state, "auto_localize", None)
     print(f"[forkai-core] POST /api/console/drive/stop ip={ip} client={client_id}", flush=True)
-    return _respond(await request.app.state.console.drive_stop(client_id))
+    return _respond(await request.app.state.console.drive_stop(client_id, session_id=session_id, auto_localize=aloc))
 
 
 @router.post("/api/console/avoid")

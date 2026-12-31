@@ -208,6 +208,10 @@ class IntentExecutor:
         self._history = None
         self._point_profiles = None
         self._vehicle_maps = None
+        self._console = None
+
+    def set_console(self, console) -> None:
+        self._console = console
 
     def set_flow_engine(self, engine) -> None:
         self._flow_engine = engine
@@ -2022,6 +2026,11 @@ class IntentExecutor:
             self._act("site unlock failed", {"cmd": "site_unlock", "error": result.get("error")}, t0, False)
             return _fail(str(result.get("error") or "site_unlock"), "fail_no_site")
         sess = result["session"]
+        if result.get("stolen") and self._console is not None:
+            try:
+                await self._console.on_site_lost("voice_stolen")
+            except Exception:
+                pass
         now = now_ms()
         remaining_ms = max(0, int(sess["expiresAt"]) - now)
         if self._bus is not None:

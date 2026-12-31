@@ -406,6 +406,264 @@ async def main() -> int:
             f"estop={estop.status_code} motor_off={motor_off} site={site_cleared} rel={no_rel.status_code}/{rel.status_code} latch={final.get('estopLatched')} motor={motor_on}",
         )
 
+        # 13 手机陀螺仪实车连续向量控车（/api/console/drive/vector）
+        gyro_limits = (final.get("limits") or {}).get("gyro") or {}
+        check(
+            "17.控制台状态透出陀螺仪硬限值",
+            gyro_limits.get("maxTrans") == 400
+            and gyro_limits.get("maxRot") == 50
+            and gyro_limits.get("watchdogMs") == 600
+            and gyro_limits.get("heartbeatMs") == 200
+            and gyro_limits.get("requireAvoid") is True
+            and gyro_limits.get("allowSpinInPlace") is True,
+            f"gyro={gyro_limits}",
+        )
+
+        # 参数校验与无控制权拦截
+        no_site_vec = await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers={"Authorization": f"Bearer {stranger}"},
+            json={"trans": 100, "rot": 0, "start": True, "sessionId": "s_nosite", "seq": 1},
+        )
+        bad_vec = await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": 100, "rot": 0, "start": True, "sessionId": "", "seq": -1},
+        )
+        check(
+            "18.陀螺仪向量接口鉴权与参数校验",
+            no_site_vec.status_code == 403
+            and no_site_vec.json().get("error") == "no_site"
+            and bad_vec.status_code == 400
+            and bad_vec.json().get("error") == "invalid_params",
+            f"nosite={no_site_vec.status_code}/{no_site_vec.text[:80]} bad={bad_vec.status_code}/{bad_vec.text[:80]}",
+        )
+
+        # 握手 + 硬限幅裁剪 + 原地转向 + 死区即时刹停 + 防乱序/防松手复动
+        sid_a = f"gyro_test_{int(time.time() * 1000)}"
+        hs = await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": 0, "rot": 0, "start": True, "sessionId": sid_a, "seq": 1},
+        )
+        clamped = await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": 999, "rot": -120, "start": False, "sessionId": sid_a, "seq": 2},
+        )
+        st_clamped = (await c.get(f"{BASE}/api/state", headers=ph)).json()
+        vel_clamped = [float(x) for x in str(st_clamped.get("vel", "0,0,0")).split(",")]
+        stale_seq = await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": -300, "rot": 40, "start": False, "sessionId": sid_a, "seq": 2},
+        )
+        spin = await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": 0, "rot": 35, "start": False, "sessionId": sid_a, "seq": 3},
+        )
+        st_spin = (await c.get(f"{BASE}/api/state", headers=ph)).json()
+        vel_spin = [float(x) for x in str(st_spin.get("vel", "0,0,0")).split(",")]
+        dz = await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": 0, "rot": 0, "start": False, "sessionId": sid_a, "seq": 4},
+        )
+        st_dz = (await c.get(f"{BASE}/api/state", headers=ph)).json()
+        vel_dz = [float(x) for x in str(st_dz.get("vel", "0,0,0")).split(",")]
+        resumed = await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": -220, "rot": 20, "start": False, "sessionId": sid_a, "seq": 5},
+        )
+        stopped_a = await c.post(f"{BASE}/api/console/drive/stop", headers=ph, json={"sessionId": sid_a})
+        late_after_stop = await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": 300, "rot": 0, "start": True, "sessionId": sid_a, "seq": 6},
+        )
+        st_after_stop = (await c.get(f"{BASE}/api/state", headers=ph)).json()
+        vel_after_stop = [float(x) for x in str(st_after_stop.get("vel", "0,0,0")).split(",")]
+        check(
+            "19.陀螺仪连续向量限幅/原地转/死区即停/防乱序复动",
+            hs.status_code == 200
+            and hs.json().get("stopped") is True
+            and clamped.status_code == 200
+            and clamped.json().get("trans") == 400
+            and clamped.json().get("rot") == -50
+            and abs(vel_clamped[0] - 400) < 1e-3
+            and vel_clamped[2] < 0
+            and stale_seq.status_code == 200
+            and stale_seq.json().get("ignored") == "stale_seq"
+            and spin.status_code == 200
+            and spin.json().get("trans") == 0
+            and spin.json().get("rot") == 35
+            and abs(vel_spin[0]) < 1e-3
+            and vel_spin[2] > 0
+            and dz.status_code == 200
+            and dz.json().get("stopped") is True
+            and abs(vel_dz[0]) < 1e-3
+            and abs(vel_dz[2]) < 1e-3
+            and resumed.status_code == 200
+            and resumed.json().get("trans") == -220
+            and stopped_a.status_code == 200
+            and late_after_stop.status_code == 200
+            and late_after_stop.json().get("ignored") == "stale_session"
+            and abs(vel_after_stop[0]) < 1e-3
+            and abs(vel_after_stop[2]) < 1e-3,
+            f"clamped={clamped.json()} vel_c={vel_clamped} stale={stale_seq.json()} spin={vel_spin} "
+            f"dz={vel_dz} late={late_after_stop.json()} vel_after={vel_after_stop}",
+        )
+
+        # 600ms 专属看门狗自动停机 + 会话失效
+        sid_wd = f"gyro_wd_{int(time.time() * 1000)}"
+        await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": 250, "rot": 0, "start": True, "sessionId": sid_wd, "seq": 1},
+        )
+        await asyncio.sleep(0.95)
+        st_wd = (await c.get(f"{BASE}/api/state", headers=ph)).json()
+        vel_wd = [float(x) for x in str(st_wd.get("vel", "0,0,0")).split(",")]
+        cs_wd = (await c.get(f"{BASE}/api/console/status", headers=ph)).json()
+        after_wd = await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": 250, "rot": 0, "start": False, "sessionId": sid_wd, "seq": 2},
+        )
+        check(
+            "20.陀螺仪 600ms 专属看门狗自动停机并失效会话",
+            abs(vel_wd[0]) < 1e-3
+            and abs(vel_wd[2]) < 1e-3
+            and cs_wd.get("chassisMoving") is False
+            and after_wd.status_code == 200
+            and after_wd.json().get("ignored") in ("stale_session", "session_inactive"),
+            f"vel_wd={vel_wd} moving={cs_wd.get('chassisMoving')} after={after_wd.json()}",
+        )
+
+        # 避障关闭拒绝 + 手动模式拒绝 + 失锁/抢占立即停车
+        await c.post(f"{BASE}/api/console/avoid", headers=ph, json={"enabled": False, "confirm": True})
+        no_avoid_vec = await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": 200, "rot": 0, "start": True, "sessionId": f"gyro_noavoid_{int(time.time() * 1000)}", "seq": 1},
+        )
+        await c.post(f"{BASE}/api/console/avoid", headers=ph, json={"enabled": True})
+        try:
+            await c.post(f"{MOCK}/api/debug/state", json={"auto_mode": False, "omitAutoMode": False})
+            manual_vec = await c.post(
+                f"{BASE}/api/console/drive/vector",
+                headers=ph,
+                json={"trans": 200, "rot": 0, "start": True, "sessionId": f"gyro_manual_{int(time.time() * 1000)}", "seq": 1},
+            )
+        finally:
+            await c.post(f"{MOCK}/api/debug/state", json={"auto_mode": True, "omitAutoMode": False})
+
+        sid_steal = f"gyro_steal_{int(time.time() * 1000)}"
+        await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": 300, "rot": 0, "start": True, "sessionId": sid_steal, "seq": 1},
+        )
+        await c.post(f"{BASE}/api/site/unlock", headers=kiosk_h, json={"local": True, "force": True})
+        st_stolen = (await c.get(f"{BASE}/api/state", headers=kiosk_h)).json()
+        vel_stolen = [float(x) for x in str(st_stolen.get("vel", "0,0,0")).split(",")]
+        check(
+            "21.陀螺仪安全门控（关避障/手动模式拒绝 + 失锁抢占即停）",
+            no_avoid_vec.status_code == 409
+            and no_avoid_vec.json().get("error") == "avoid_disabled"
+            and manual_vec.status_code == 409
+            and manual_vec.json().get("error") == "manual_mode"
+            and abs(vel_stolen[0]) < 1e-3
+            and abs(vel_stolen[2]) < 1e-3,
+            f"no_avoid={no_avoid_vec.status_code}/{no_avoid_vec.text[:80]} "
+            f"manual={manual_vec.status_code}/{manual_vec.text[:80]} vel_stolen={vel_stolen}",
+        )
+
+        # 外部停机（/api/voice/stop 与 /api/control/stop）必须立刻关闭陀螺仪会话，杜绝 200ms 心跳复动
+        ph = await hold(c, phone)
+        sid_vstop = f"gyro_vstop_{int(time.time() * 1000)}"
+        await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": 260, "rot": 0, "start": True, "sessionId": sid_vstop, "seq": 1},
+        )
+        vs = await c.post(f"{BASE}/api/voice/stop", headers=ph)
+        after_vs = await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": 260, "rot": 0, "start": False, "sessionId": sid_vstop, "seq": 2},
+        )
+        st_vs = (await c.get(f"{BASE}/api/state", headers=ph)).json()
+        vel_vs = [float(x) for x in str(st_vs.get("vel", "0,0,0")).split(",")]
+
+        sid_cstop = f"gyro_cstop_{int(time.time() * 1000)}"
+        await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": 260, "rot": 0, "start": True, "sessionId": sid_cstop, "seq": 1},
+        )
+        cs_stop = await c.post(f"{BASE}/api/control/stop", headers=ph)
+        after_cs = await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": 260, "rot": 0, "start": False, "sessionId": sid_cstop, "seq": 2},
+        )
+        st_cs = (await c.get(f"{BASE}/api/state", headers=ph)).json()
+        vel_cs = [float(x) for x in str(st_cs.get("vel", "0,0,0")).split(",")]
+        check(
+            "22.语音 STOP 与 /api/control/stop 立即失效陀螺仪会话且禁止复动",
+            vs.status_code == 200
+            and after_vs.status_code == 200
+            and after_vs.json().get("ignored") in ("stale_session", "session_inactive")
+            and abs(vel_vs[0]) < 1e-3
+            and cs_stop.status_code == 200
+            and after_cs.status_code == 200
+            and after_cs.json().get("ignored") in ("stale_session", "session_inactive")
+            and abs(vel_cs[0]) < 1e-3,
+            f"after_vs={after_vs.json()} vel_vs={vel_vs} after_cs={after_cs.json()} vel_cs={vel_cs}",
+        )
+
+        # 迟到旧会话 drive_stop 不污染新会话 + 布尔/NaN 校验 + 释放控制权即停
+        sid_old = f"gyro_old_{int(time.time() * 1000)}"
+        sid_new = f"gyro_new_{int(time.time() * 1000)}"
+        await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": 0, "rot": 0, "start": True, "sessionId": sid_old, "seq": 1},
+        )
+        await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": 0, "rot": 0, "start": True, "sessionId": sid_new, "seq": 1},
+        )
+        await c.post(f"{BASE}/api/console/drive/stop", headers=ph, json={"sessionId": sid_old})
+        new_still_ok = await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": 200, "rot": 0, "start": False, "sessionId": sid_new, "seq": 2},
+        )
+        bool_bad = await c.post(
+            f"{BASE}/api/console/drive/vector",
+            headers=ph,
+            json={"trans": True, "rot": 0, "start": False, "sessionId": sid_new, "seq": 3},
+        )
+        end_res = await c.post(f"{BASE}/api/site/end", headers=ph)
+        st_end = (await c.get(f"{BASE}/api/state", headers=kiosk_h)).json()
+        vel_end = [float(x) for x in str(st_end.get("vel", "0,0,0")).split(",")]
+        check(
+            "23.旧会话迟到 stop 不污染新会话 + 异常类型校验 + 释放控制权即停",
+            new_still_ok.status_code == 200
+            and new_still_ok.json().get("trans") == 200
+            and not new_still_ok.json().get("ignored")
+            and bool_bad.status_code == 400
+            and end_res.status_code == 200
+            and abs(vel_end[0]) < 1e-3
+            and abs(vel_end[2]) < 1e-3,
+            f"new_ok={new_still_ok.json()} bool={bool_bad.status_code} end={end_res.status_code} vel_end={vel_end}",
+        )
+
     fails = [n for n, ok in RESULTS if not ok]
     print(
         f"[CONSOLE] ===== 汇总: {len(RESULTS) - len(fails)}/{len(RESULTS)} PASS"

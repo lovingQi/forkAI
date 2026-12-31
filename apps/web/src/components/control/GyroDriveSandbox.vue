@@ -1,8 +1,44 @@
 <template>
-  <section class="gyro-sandbox" data-testid="gyro-sandbox">
-    <div class="sandbox-banner" role="status">
+  <section class="gyro-sandbox" :class="{ 'is-live': isLive }" data-testid="gyro-sandbox">
+    <!-- 沙盒演练 / 实车控制切换栏（每次进页默认沙盒） -->
+    <div class="control-mode-bar" role="tablist" aria-label="陀螺仪输出模式">
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="!isLive"
+        class="cm-btn"
+        :class="{ active: !isLive }"
+        data-testid="gyro-mode-sandbox"
+        @click="switchToSandbox"
+      >
+        沙盒演练（不控车）
+      </button>
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="isLive"
+        class="cm-btn live"
+        :class="{ active: isLive }"
+        data-testid="gyro-mode-live"
+        @click="requestSwitchToLive"
+      >
+        实车控制
+      </button>
+    </div>
+
+    <div v-if="!isLive" class="sandbox-banner" role="status" data-testid="gyro-sandbox-banner">
       <span class="badge">沙盒预览</span>
       <span>仅测试体感手感，<strong>不会发送任何控车指令</strong></span>
+    </div>
+    <div v-else class="live-banner" role="alert" data-testid="gyro-live-banner">
+      <span class="badge">实车控制</span>
+      <span>
+        按住使能并倾斜将<strong>直接驱动实车</strong>（上限 {{ liveSpeedCap }} mm/s · 避障强制开启 · {{ resolvedLimits.watchdogMs }}ms 看门狗）
+      </span>
+    </div>
+
+    <div v-if="isLive && liveBlockedReason" class="live-block-banner" role="alert" data-testid="gyro-live-blocked">
+      {{ liveBlockedReason }}
     </div>
 
     <div class="sensor-bar">
@@ -22,6 +58,7 @@
           {{ sensorState === 'requesting' ? '授权中...' : '启用陀螺仪' }}
         </button>
         <button
+          v-if="!isLive"
           type="button"
           class="mini-btn"
           :class="{ active: simulateDrag }"
@@ -48,7 +85,7 @@
     <div
       ref="radarRef"
       class="radar-wrap"
-      :class="{ engaged, fault: faultLatched, draggable: simulateDrag }"
+      :class="{ engaged, live: isLive, fault: faultLatched, draggable: !isLive && simulateDrag }"
       @pointerdown="onRadarDown"
       @pointermove="onRadarMove"
       @pointerup="onRadarUp"
@@ -90,22 +127,27 @@
       </svg>
 
       <div class="radar-overlay-top">
-        <span class="intent-chip" :class="{ active: engaged && !sample.inDeadzone, fault: faultLatched }">
+        <span class="intent-chip" :class="{ active: engaged && !sample.inDeadzone, live: isLive, fault: faultLatched }">
           {{ sample.intentLabel }}
         </span>
-        <span v-if="simulateDrag" class="drag-tip">直接在圆盘上按住拖拽</span>
+        <span v-if="!isLive && simulateDrag" class="drag-tip">直接在圆盘上按住拖拽</span>
+        <span v-else-if="isLive && engaged" class="live-chip">LIVE {{ resolvedLimits.heartbeatMs }}ms</span>
       </div>
     </div>
 
-    <!-- 模拟控车输出遥测 -->
+    <!-- 控车输出遥测 -->
     <div class="telemetry-grid">
       <div class="metric">
-        <span class="k">模拟线速 trans</span>
-        <strong class="v" :class="{ active: sample.trans !== 0 }">{{ sample.trans }} <small>mm/s</small></strong>
+        <span class="k">{{ isLive ? '实车下发 trans' : '模拟线速 trans' }}</span>
+        <strong class="v" :class="{ active: sample.trans !== 0, live: isLive && sample.trans !== 0 }">
+          {{ sample.trans }} <small>mm/s</small>
+        </strong>
       </div>
       <div class="metric">
-        <span class="k">模拟转向 rot</span>
-        <strong class="v" :class="{ active: sample.rot !== 0 }">{{ sample.rot }}</strong>
+        <span class="k">{{ isLive ? '实车下发 rot' : '模拟转向 rot' }}</span>
+        <strong class="v" :class="{ active: sample.rot !== 0, live: isLive && sample.rot !== 0 }">
+          {{ sample.rot }}
+        </strong>
       </div>
       <div class="metric">
         <span class="k">相对倾角 Δ俯仰/Δ横滚</span>
@@ -115,22 +157,39 @@
 
     <!-- 大拇指死人开关（Hold-to-Enable） -->
     <button
-      v-if="!simulateDrag"
+      v-if="isLive || !simulateDrag"
       type="button"
       class="deadman-btn"
       data-testid="gyro-deadman-btn"
-      :class="{ engaged, fault: faultLatched }"
+      :class="{ engaged, live: isLive, fault: faultLatched }"
       :disabled="!canEngage"
+      @contextmenu.prevent
       @pointerdown.prevent="onDeadmanDown"
       @pointerup="onDeadmanUp"
       @pointercancel="onDeadmanUp"
       @lostpointercapture="onDeadmanUp"
     >
       <span class="deadman-title">
-        {{ engaged ? '体感已激活 · 松手立即停' : canEngage ? '按住启动体感（自动标定零点）' : '请先启用陀螺仪' }}
+        <template v-if="isLive">
+          {{
+            engaged
+              ? liveReady
+                ? '实车体感行驶中 · 松手立即停车'
+                : '正在安全握手校验...'
+              : canEngage
+                ? '按住启动实车体感（自动标定零点）'
+                : '实车体感未就绪'
+          }}
+        </template>
+        <template v-else>
+          {{ engaged ? '体感已激活 · 松手立即停' : canEngage ? '按住启动体感（自动标定零点）' : '请先启用陀螺仪' }}
+        </template>
       </span>
       <span class="deadman-sub">
-        <template v-if="engaged">
+        <template v-if="engaged && isLive">
+          实车已发帧 #{{ liveTxCount }} · 看门狗 {{ watchdogRemainMs }}ms
+        </template>
+        <template v-else-if="engaged">
           模拟 10Hz 帧 #{{ simFrameCount }} · 看门狗 {{ watchdogRemainMs }}ms
         </template>
         <template v-else>
@@ -139,6 +198,16 @@
       </span>
     </button>
     <p v-else class="stop-note">{{ lastStopReason }}</p>
+
+    <button
+      v-if="isLive"
+      type="button"
+      class="live-stop-btn"
+      data-testid="gyro-live-stop-btn"
+      @click="onEmergencyStopBtn"
+    >
+      立即停止
+    </button>
 
     <!-- 可折叠手感调参区 -->
     <details class="tuning-box">
@@ -155,14 +224,14 @@
           <span class="val">{{ tuning.maxTiltDeg }}°</span>
         </label>
         <label class="tune-row">
-          <span>模拟限速</span>
-          <el-slider v-model="tuning.maxTrans" :min="100" :max="500" :step="50" />
-          <span class="val">{{ tuning.maxTrans }}</span>
+          <span>{{ isLive ? '实车限速' : '模拟限速' }}</span>
+          <el-slider v-model="tuning.maxTrans" :min="Math.min(100, speedSliderMax)" :max="speedSliderMax" :step="50" />
+          <span class="val">{{ Math.min(tuning.maxTrans, speedSliderMax) }}</span>
         </label>
         <label class="tune-row">
           <span>转向幅度</span>
-          <el-slider v-model="tuning.maxRot" :min="20" :max="80" :step="5" />
-          <span class="val">{{ tuning.maxRot }}</span>
+          <el-slider v-model="tuning.maxRot" :min="Math.min(20, rotSliderMax)" :max="rotSliderMax" :step="5" />
+          <span class="val">{{ Math.min(tuning.maxRot, rotSliderMax) }}</span>
         </label>
         <div class="tune-switches">
           <div class="sw-item">
@@ -187,8 +256,12 @@
             </div>
           </div>
           <div class="sw-item">
-            <span>姿态突变/防摔保护</span>
-            <el-switch v-model="shockGuardEnabled" />
+            <span>姿态突变/防摔保护{{ isLive ? '（实车强制开启）' : '' }}</span>
+            <el-switch
+              :model-value="isLive ? true : shockGuardEnabled"
+              :disabled="isLive"
+              @update:model-value="(v: string | number | boolean) => { if (!isLive) shockGuardEnabled = Boolean(v) }"
+            />
           </div>
           <div class="sw-item">
             <span>后退转向反向（对齐车端）</span>
@@ -208,12 +281,40 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import type { GyroLimits } from '@/api/console'
 import { clamp } from '@/composables/gyroDriveMath'
 import { useGyroSandbox } from '@/composables/useGyroSandbox'
 
-const props = defineProps<{ maxTrans?: number }>()
+const props = defineProps<{
+  maxTrans?: number
+  disabled?: boolean
+  avoidEnabled?: boolean
+  manualMode?: boolean
+  hasSite?: boolean
+  gyroLimits?: GyroLimits
+}>()
+
+const emit = defineEmits<{ stop: [] }>()
+
+const externalLiveBlock = computed(() => {
+  if (props.hasSite === false) return '当前未持有控制权，禁止实车体感控车'
+  if (props.manualMode) return '当前车辆处于手动模式，请切回自动模式后再使用实车体感'
+  if (props.disabled) return '当前处于急停锁定或货叉动作中，禁止实车体感控车'
+  const requireAvoid = props.gyroLimits?.requireAvoid !== false
+  if (requireAvoid && props.avoidEnabled === false) {
+    return '实车体感控制要求避障处于开启状态，请先恢复避障开关'
+  }
+  return ''
+})
 
 const {
+  isLive,
+  resolvedLimits,
+  liveSpeedCap,
+  liveBlockedReason,
+  liveTxCount,
+  liveReady,
   isSecure,
   sensorState,
   sensorHint,
@@ -232,20 +333,43 @@ const {
   watchdogRemainMs,
   sample,
   canEngage,
+  setControlMode,
   enableSensor,
   engage,
   disengage,
   setVirtualTilt
-} = useGyroSandbox(props.maxTrans)
+} = useGyroSandbox({
+  maxTrans: () => (typeof props.maxTrans === 'number' ? props.maxTrans : 400),
+  gyroLimits: () => props.gyroLimits,
+  liveBlockedReason: () => externalLiveBlock.value,
+  onLiveError: (msg) => ElMessage.error(msg)
+})
+
+const speedSliderMax = computed(() => (isLive.value ? liveSpeedCap.value : 500))
+const rotSliderMax = computed(() => (isLive.value ? resolvedLimits.value.maxRot : 80))
 
 watch(
   () => props.maxTrans,
   (val) => {
     if (typeof val === 'number' && Number.isFinite(val)) {
-      tuning.maxTrans = clamp(val, 100, 500)
+      const cap = speedSliderMax.value
+      tuning.maxTrans = clamp(val, Math.min(100, cap), cap)
     }
   }
 )
+
+watch(speedSliderMax, (cap) => {
+  // 仅向下夹紧，不将用户手动调低的速度静默抬升
+  if (tuning.maxTrans > cap) tuning.maxTrans = cap
+})
+
+watch(rotSliderMax, (cap) => {
+  if (tuning.maxRot > cap) tuning.maxRot = cap
+})
+
+watch(engaged, (val) => {
+  if (!val) activeDeadmanPointer = null
+})
 
 const radarRef = ref<HTMLElement | null>(null)
 let activeDeadmanPointer: number | null = null
@@ -259,7 +383,7 @@ const httpsHintUrl = computed(() => {
 })
 
 const statusText = computed(() => {
-  if (simulateDrag.value) return '模拟拖拽模式'
+  if (!isLive.value && simulateDrag.value) return '模拟拖拽模式'
   const map: Record<string, string> = {
     idle: '传感器未启用',
     requesting: '等待权限确认',
@@ -273,7 +397,7 @@ const statusText = computed(() => {
 })
 
 const statusDotClass = computed(() => {
-  if (simulateDrag.value) return 'sim'
+  if (!isLive.value && simulateDrag.value) return 'sim'
   if (sensorState.value === 'active') return 'ok'
   if (sensorState.value === 'denied' || sensorState.value === 'insecure' || sensorState.value === 'unsupported') {
     return 'err'
@@ -325,23 +449,62 @@ function fmtNullable(v: number | null) {
   return v === null ? '--' : `${v.toFixed(1)}°`
 }
 
+function switchToSandbox() {
+  setControlMode('sandbox')
+}
+
+async function requestSwitchToLive() {
+  if (isLive.value) return
+  try {
+    await ElMessageBox.confirm(
+      `切入后按住使能区并倾斜手机将直接驱动真实叉车！\n\n安全限制：\n• 线速硬上限 ${resolvedLimits.value.maxTrans} mm/s，转向硬上限 ${resolvedLimits.value.maxRot}\n• 避障必须保持开启，断连 ${resolvedLimits.value.watchdogMs}ms 自动停车\n• 禁止拖拽模拟，仅支持真实手机陀螺仪\n\n请确认车身周围净空且急停触手可及。`,
+      '切入实车体感控制',
+      {
+        type: 'warning',
+        confirmButtonText: '确认切入实车',
+        cancelButtonText: '留在沙盒'
+      }
+    )
+  } catch {
+    return
+  }
+  setControlMode('live')
+}
+
 function toggleSimulateDrag() {
+  if (isLive.value) return
   disengage('切换模式归零')
   simulateDrag.value = !simulateDrag.value
 }
 
 function onDeadmanDown(ev: PointerEvent) {
-  if (!canEngage.value || simulateDrag.value) return
+  if (ev.pointerType === 'mouse' && ev.button !== 0) return
+  if (!canEngage.value || (!isLive.value && simulateDrag.value)) return
+  // 防多指重入：行进中第二指误触死人区禁止重标零点，实车态直接 fail-safe 停车
+  if (engaged.value || activeDeadmanPointer !== null) {
+    if (isLive.value) {
+      activeDeadmanPointer = null
+      disengage('多指误触保护，已安全停车', true)
+    }
+    return
+  }
   const el = ev.currentTarget as HTMLElement
   el.setPointerCapture?.(ev.pointerId)
   activeDeadmanPointer = ev.pointerId
-  engage()
+  if (!engage()) {
+    activeDeadmanPointer = null
+  }
 }
 
 function onDeadmanUp(ev: PointerEvent) {
   if (activeDeadmanPointer !== null && ev.pointerId !== activeDeadmanPointer) return
   activeDeadmanPointer = null
-  disengage('松手归零')
+  disengage(isLive.value ? '松手停车' : '松手归零')
+}
+
+function onEmergencyStopBtn() {
+  disengage('点击停止按钮停车')
+  emit('stop')
 }
 
 function updateDragFromEvent(ev: PointerEvent) {
@@ -356,7 +519,7 @@ function updateDragFromEvent(ev: PointerEvent) {
 }
 
 function onRadarDown(ev: PointerEvent) {
-  if (!simulateDrag.value) return
+  if (isLive.value || !simulateDrag.value) return
   ev.preventDefault()
   const el = ev.currentTarget as HTMLElement
   el.setPointerCapture?.(ev.pointerId)
@@ -366,12 +529,12 @@ function onRadarDown(ev: PointerEvent) {
 }
 
 function onRadarMove(ev: PointerEvent) {
-  if (!simulateDrag.value || activeDragPointer !== ev.pointerId || !engaged.value) return
+  if (isLive.value || !simulateDrag.value || activeDragPointer !== ev.pointerId || !engaged.value) return
   updateDragFromEvent(ev)
 }
 
 function onRadarUp(ev: PointerEvent) {
-  if (!simulateDrag.value || activeDragPointer !== ev.pointerId) return
+  if (isLive.value || !simulateDrag.value || activeDragPointer !== ev.pointerId) return
   activeDragPointer = null
   disengage('拖拽松手归零')
 }
@@ -386,12 +549,45 @@ function onRadarUp(ev: PointerEvent) {
   background: rgba(10, 16, 12, 0.9);
   padding: 10px;
 }
-.sandbox-banner {
+.gyro-sandbox.is-live {
+  border-color: rgba(248, 113, 113, 0.65);
+  box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.22);
+}
+.control-mode-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.cm-btn {
+  min-height: 34px;
+  border: 1px solid var(--hud-line, rgba(182, 255, 59, 0.25));
+  background: #101712;
+  color: var(--hud-muted, #94a3b8);
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.cm-btn.active {
+  border-color: rgba(245, 158, 11, 0.7);
+  background: rgba(245, 158, 11, 0.16);
+  color: #fde68a;
+}
+.cm-btn.live.active {
+  border-color: #f87171;
+  background: rgba(239, 68, 68, 0.22);
+  color: #fecaca;
+}
+.sandbox-banner,
+.live-banner {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 6px 8px;
   font-size: 12px;
+  line-height: 1.4;
+}
+.sandbox-banner {
   background: rgba(245, 158, 11, 0.12);
   border: 1px solid rgba(245, 158, 11, 0.45);
   color: #fde68a;
@@ -403,6 +599,28 @@ function onRadarUp(ev: PointerEvent) {
   background: rgba(245, 158, 11, 0.28);
   color: #fef3c7;
   border-radius: 3px;
+}
+.live-banner {
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(248, 113, 113, 0.7);
+  color: #fecaca;
+}
+.live-banner .badge {
+  flex: none;
+  padding: 1px 6px;
+  font-weight: 800;
+  background: #dc2626;
+  color: #fff;
+  border-radius: 3px;
+}
+.live-block-banner {
+  padding: 7px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.65);
+  color: #fbbf24;
 }
 .sensor-bar {
   display: flex;
@@ -487,6 +705,10 @@ function onRadarUp(ev: PointerEvent) {
 .radar-wrap.engaged {
   border-color: var(--hud-accent, #b6ff3b);
 }
+.radar-wrap.live.engaged {
+  border-color: #f87171;
+  background: radial-gradient(circle at center, rgba(239, 68, 68, 0.14) 0%, #0b0809 72%);
+}
 .radar-wrap.fault {
   border-color: var(--hud-danger, #ff4d4f);
 }
@@ -539,6 +761,11 @@ function onRadarUp(ev: PointerEvent) {
   border-color: var(--hud-accent, #b6ff3b);
   color: var(--hud-accent, #b6ff3b);
 }
+.intent-chip.live.active {
+  border-color: #f87171;
+  color: #fecaca;
+  background: rgba(127, 29, 29, 0.75);
+}
 .intent-chip.fault {
   border-color: var(--hud-danger, #ff4d4f);
   color: #fca5a5;
@@ -546,6 +773,15 @@ function onRadarUp(ev: PointerEvent) {
 .drag-tip {
   font-size: 11px;
   color: #38bdf8;
+}
+.live-chip {
+  font-family: var(--hud-mono, Consolas, monospace);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: #dc2626;
+  color: #fff;
 }
 .telemetry-grid {
   display: grid;
@@ -571,6 +807,9 @@ function onRadarUp(ev: PointerEvent) {
 }
 .metric .v.active {
   color: var(--hud-accent, #b6ff3b);
+}
+.metric .v.live {
+  color: #fca5a5;
 }
 .metric small {
   font-size: 10px;
@@ -600,11 +839,21 @@ function onRadarUp(ev: PointerEvent) {
     padding: 8px;
   }
 }
+.deadman-btn.live {
+  border-color: rgba(248, 113, 113, 0.7);
+  background: linear-gradient(180deg, #271316 0%, #150b0c 100%);
+}
 .deadman-btn.engaged {
   border-color: var(--hud-accent, #b6ff3b);
   background: linear-gradient(180deg, rgba(182, 255, 59, 0.25) 0%, rgba(182, 255, 59, 0.1) 100%);
   color: var(--hud-accent, #b6ff3b);
   box-shadow: 0 0 18px rgba(182, 255, 59, 0.2);
+}
+.deadman-btn.live.engaged {
+  border-color: #f87171;
+  background: linear-gradient(180deg, rgba(239, 68, 68, 0.34) 0%, rgba(185, 28, 28, 0.18) 100%);
+  color: #fecaca;
+  box-shadow: 0 0 18px rgba(239, 68, 68, 0.28);
 }
 .deadman-btn.fault {
   border-color: var(--hud-danger, #ff4d4f);
@@ -623,6 +872,23 @@ function onRadarUp(ev: PointerEvent) {
 }
 .deadman-btn.engaged .deadman-sub {
   color: #d9f99d;
+}
+.deadman-btn.live.engaged .deadman-sub {
+  color: #fee2e2;
+}
+.live-stop-btn {
+  min-height: 40px;
+  border: 1px solid rgba(248, 113, 113, 0.75);
+  background: rgba(220, 38, 38, 0.22);
+  color: #fecaca;
+  font-size: 14px;
+  font-weight: 700;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.live-stop-btn:active {
+  background: #dc2626;
+  color: #fff;
 }
 .tuning-box {
   border-top: 1px solid rgba(182, 255, 59, 0.16);
