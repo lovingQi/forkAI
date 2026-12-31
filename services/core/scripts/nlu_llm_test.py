@@ -53,6 +53,14 @@ LLM_CASES = [
     "怎么自动标定",
     "手机怎么连接后台调试屏",
     "怎么解除急停",
+    "急停后怎么恢复",
+    "这台叉车有什么功能",
+    "盲叉和栈板识别有什么区别",
+    "能不能一句话让你做多个任务",
+    "确认超时了会怎么样",
+    "任务流运行中电量低了会怎样",
+    "怎么查电量和当前定位",
+    "后台调试屏有哪些功能",
 ]
 
 # 模拟地图与已保存任务流上下文（供待机点/站点/任务流对齐测试）
@@ -112,6 +120,14 @@ EXPECTED = {
     "怎么自动标定": [("QUERY_HELP", None)],
     "手机怎么连接后台调试屏": [("QUERY_HELP", None)],
     "怎么解除急停": [("QUERY_HELP", None)],
+    "急停后怎么恢复": [("QUERY_HELP", None)],
+    "这台叉车有什么功能": [("QUERY_HELP", None)],
+    "盲叉和栈板识别有什么区别": [("QUERY_HELP", None)],
+    "能不能一句话让你做多个任务": [("QUERY_HELP", None)],
+    "确认超时了会怎么样": [("QUERY_HELP", None)],
+    "任务流运行中电量低了会怎样": [("QUERY_HELP", None)],
+    "怎么查电量和当前定位": [("QUERY_HELP", None)],
+    "后台调试屏有哪些功能": [("QUERY_HELP", None)],
 }
 
 # 期望触发闲聊回复（via=llm_chitchat 且 chitchatReply 非空）与严格静默（via=llm_empty）的用例
@@ -193,6 +209,8 @@ async def main() -> int:
         ("第一次用这台车怎么开始", "快速上手"),
         ("去哪建图", "建图"),
         ("怎么自动标定", "标定"),
+        ("默认待机点在哪设置", "待机点设置"),
+        ("车载屏密码忘了怎么重置", "忘记密码"),
     ]:
         ans = await answer_help_question(q, topic, cfg=cfg, llm=llm, live_ctx=live_ctx)
         print(f"  Q: {q!r} cards={ans['card_ids']} used_llm={ans['used_llm']}")
