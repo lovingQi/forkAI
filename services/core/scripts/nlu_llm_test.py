@@ -47,6 +47,13 @@ LLM_CASES = [
     "你昨天是不是出故障了",
     "嗯那个",
     "啊这",
+    "哦豁",
+    "这箱货贴完标签了吗",
+    "我先往前走两步看看",
+    "我待会儿去p1拿个扳手",
+    "你平时能举多高啊",
+    "在不在充电",
+    "现在充着电没",
     "第一次用这台车怎么开始",
     "怎么让你去p4取货",
     "去哪建图",
@@ -114,6 +121,13 @@ EXPECTED = {
     "你昨天是不是出故障了": [],
     "嗯那个": [],
     "啊这": [],
+    "哦豁": [],
+    "这箱货贴完标签了吗": [],
+    "我先往前走两步看看": [],
+    "我待会儿去p1拿个扳手": [],
+    "你平时能举多高啊": [],
+    "在不在充电": [("QUERY_CHARGE_DURATION", {})],
+    "现在充着电没": [("QUERY_CHARGE_DURATION", {})],
     "第一次用这台车怎么开始": [("QUERY_HELP", None)],
     "怎么让你去p4取货": [("QUERY_HELP", None)],
     "去哪建图": [("QUERY_HELP", None)],
@@ -139,8 +153,17 @@ CHITCHAT_EXPECT_REPLY = {
     "你充电费贵不贵",
     "你怎么这么慢",
     "你昨天是不是出故障了",
+    "你平时能举多高啊",
 }
-CHITCHAT_EXPECT_SILENT = {"不要前进", "嗯那个", "啊这"}
+CHITCHAT_EXPECT_SILENT = {
+    "不要前进",
+    "嗯那个",
+    "啊这",
+    "哦豁",
+    "这箱货贴完标签了吗",
+    "我先往前走两步看看",
+    "我待会儿去p1拿个扳手",
+}
 
 
 async def llm_raw(llm: LLMClient, text: str, map_context: dict | None = None) -> str:
@@ -253,6 +276,7 @@ async def main() -> int:
             },
         ),
         ("尾轮自然告别", "中午吃什么好", {**emb_ctx, "closing": True}),
+        ("情绪安慰不硬塞电量", "今天运气怎么这么背", emb_ctx),
     ]:
         m_emb: dict = {}
         its_emb = await parse_intent(
