@@ -98,3 +98,38 @@ test('用例27：后台调试屏 5 套主题一键切换、侧栏方案A文案�
   await expect(page).toHaveURL(/#\/diagnosis/)
   await expect(page.locator('h1')).toContainText('故障诊断')
 })
+
+test('用例27b：手机端视口（390×844）主题切换、底部图标导航与关键页无横向溢出', async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await ensureSetupCompleted(request)
+  await pairViaUI(page)
+
+  // 顶栏精简主题图标可打开并切至精密白
+  await page.getByTestId('console-theme-switcher').click()
+  await page.getByTestId('console-theme-option-light').click()
+  expect(await page.evaluate(() => document.documentElement.dataset.consoleTheme)).toBe('light')
+
+  // 手机端状态抽屉包含 5 套主题快选按钮
+  await page.getByRole('button', { name: /状态/ }).click()
+  const drawer = page.locator('.mobile-status-drawer')
+  await expect(drawer).toBeVisible()
+  await drawer.getByRole('button', { name: '钛灰橙' }).click()
+  expect(await page.evaluate(() => document.documentElement.dataset.consoleTheme)).toBe('titanium')
+  await page.keyboard.press('Escape')
+
+  // 算力与模型卡片在手机端不再挤成 5 列（应为 2 列，卡片宽度 >= 140px）
+  await page.getByRole('tab', { name: '算力' }).click()
+  const firstCardBox = await page.locator('.model-frame .card').first().boundingBox()
+  expect(firstCardBox).not.toBeNull()
+  expect(firstCardBox!.width).toBeGreaterThan(140)
+
+  // 任务编排页在手机端不撑爆屏宽，且画布宽度充满视口
+  await page.getByTestId('nav-item-flow').click()
+  await expect(page).toHaveURL(/#\/flow/)
+  const flowOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+  expect(flowOverflow).toBeLessThanOrEqual(2)
+  const canvasBox = await page.locator('.flow-editor .canvas').boundingBox()
+  expect(canvasBox).not.toBeNull()
+  expect(canvasBox!.width).toBeGreaterThan(320)
+  expect(canvasBox!.height).toBeGreaterThan(240)
+})

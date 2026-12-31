@@ -2015,4 +2015,25 @@ watch(
     grid-template-rows: minmax(220px, 44%) 1fr;
   }
 }
+@media (max-width: 767px) {
+  .history-page {
+    overflow-y: auto;
+  }
+  .split {
+    flex: none;
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto;
+    overflow: visible;
+  }
+  .list-col {
+    max-height: 320px;
+  }
+  .detail-col {
+    overflow: visible;
+    min-height: 320px;
+  }
+  .filter-bar > * {
+    flex: 1 1 130px;
+  }
+}
 </style>

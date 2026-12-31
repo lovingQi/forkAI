@@ -95,7 +95,8 @@ function onUp() {
 .pad-btn {
   min-height: 64px;
   border: 1px solid var(--hud-line, rgba(182, 255, 59, 0.22));
-  background: #101712;
+  border-radius: var(--hud-radius-sm, 6px);
+  background: var(--hud-surface-2, #101712);
   color: var(--hud-text, #e8f5e1);
   font-size: 14px;
   display: flex;
@@ -108,6 +109,11 @@ function onUp() {
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.pad-btn:hover:not(:disabled) {
+  border-color: var(--hud-line-strong);
+  background: var(--hud-surface-hover);
 }
 @media (max-width: 767px) {
   .pad-btn {

@@ -525,6 +525,11 @@ html:not([data-hmi-theme]) .el-button--danger {
   color: #fff;
 }
 
+html:not([data-hmi-theme]) .el-tag--dark {
+  --el-tag-text-color: #ffffff;
+  color: #ffffff;
+}
+
 /* 弹窗与下拉菜单主题化 */
 html:not([data-hmi-theme]) .auth-dialog.el-dialog {
   background: var(--hud-panel);

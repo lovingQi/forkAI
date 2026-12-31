@@ -209,7 +209,18 @@ onBeforeUnmount(() => {
 }
 .speed, .avoid { display: grid; grid-template-columns: 48px 1fr; gap: 8px; align-items: center; }
 .hint { grid-column: 1 / -1; color: var(--hud-muted); font-size: 12px; }
-.mask { position: absolute; inset: 0; display: grid; place-items: center; align-content: center; gap: 12px; background: var(--hud-overlay-mask, rgba(5, 8, 6, 0.72)); }
+.mask {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 12px;
+  background: var(--hud-panel);
+  backdrop-filter: blur(6px);
+  color: var(--hud-text);
+  font-weight: 600;
+}
 @media (max-width: 1199px) {
   .control { grid-template-columns: 1fr 350px; }
 }

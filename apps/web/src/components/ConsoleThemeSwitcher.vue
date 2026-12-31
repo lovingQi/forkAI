@@ -21,7 +21,7 @@
         aria-hidden="true"
       />
       <span v-if="!compact" class="trigger-prefix">主题:</span>
-      <span class="trigger-label">{{ themeStore.currentMeta.label }}</span>
+      <span v-if="!iconOnly" class="trigger-label">{{ themeStore.currentMeta.label }}</span>
       <svg class="trigger-caret" viewBox="0 0 12 12" fill="none" aria-hidden="true">
         <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
       </svg>
@@ -70,7 +70,7 @@
 <script setup lang="ts">
 import { useConsoleThemeStore, type ConsoleThemeId } from '@/stores/consoleTheme'
 
-defineProps<{ compact?: boolean }>()
+defineProps<{ compact?: boolean; iconOnly?: boolean }>()
 
 const themeStore = useConsoleThemeStore()
 

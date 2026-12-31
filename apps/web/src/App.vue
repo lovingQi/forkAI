@@ -14,7 +14,7 @@
 
       <!-- 手机端紧凑顶栏：急停常驻 + 状态与现场锁抽屉 -->
       <div v-if="isMobile" class="meta mobile-meta">
-        <ConsoleThemeSwitcher compact />
+        <ConsoleThemeSwitcher compact icon-only />
         <template v-if="session.paired">
           <el-button size="small" @click="mobileMenuOpen = true">
             {{ session.iAmHolder ? '现场/状态' : '状态' }}
@@ -121,6 +121,25 @@
           <el-tag :type="session.iAmHolder ? 'success' : 'info'" size="small">
             {{ session.iAmHolder ? `已持有（剩余 ${remainMin} 分钟）` : '未持有' }}
           </el-tag>
+        </div>
+        <div class="m-theme-box">
+          <span class="m-theme-lbl">界面主题</span>
+          <div class="m-theme-pills">
+            <button
+              v-for="t in consoleTheme.themes"
+              :key="t.id"
+              type="button"
+              class="m-theme-pill"
+              :class="{ active: consoleTheme.theme === t.id }"
+              @click="consoleTheme.setTheme(t.id)"
+            >
+              <span
+                class="m-theme-dot"
+                :style="{ background: `linear-gradient(135deg, ${t.bgSwatch} 50%, ${t.swatch} 50%)` }"
+              />
+              <span>{{ t.label }}</span>
+            </button>
+          </div>
         </div>
         <div class="m-actions">
           <el-button type="primary" @click="mobileMenuOpen = false; openSite()">现场解锁</el-button>
@@ -424,6 +443,44 @@ body,
   font-size: 13px;
 }
 .m-kv span { color: var(--hud-muted, #7f8f84); }
+.m-theme-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.m-theme-lbl {
+  font-size: 12px;
+  color: var(--hud-muted);
+}
+.m-theme-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.m-theme-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--hud-radius-sm, 6px);
+  border: 1px solid var(--hud-line);
+  background: var(--hud-surface-inset);
+  color: var(--hud-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.m-theme-pill.active {
+  border-color: var(--hud-accent);
+  background: var(--hud-accent-soft);
+  color: var(--hud-accent);
+  font-weight: 600;
+}
+.m-theme-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1px solid var(--hud-line-strong);
+}
 .m-actions {
   display: flex;
   flex-wrap: wrap;

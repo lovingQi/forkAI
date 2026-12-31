@@ -90,23 +90,41 @@ const maps = computed(() => props.maps || [])
 .home { padding: 16px; overflow: auto; height: 100%; }
 .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
 .tabs button, .card, li button {
-  border: 1px solid var(--hud-line, rgba(182, 255, 59, 0.22));
-  background: #101712;
-  color: var(--hud-text, #e8f5e1);
+  border: 1px solid var(--hud-line, var(--hmi-line, rgba(182, 255, 59, 0.22)));
+  border-radius: var(--hud-radius-sm, 6px);
+  background: var(--hud-surface-2, var(--hmi-surface-2, #101712));
+  color: var(--hud-text, var(--hmi-text, #e8f5e1));
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
-.tabs button { width: 60px; height: 36px; }
-.tabs button.on { border-color: var(--hud-accent, #b6ff3b); color: var(--hud-accent, #b6ff3b); }
+.tabs button { width: 64px; height: 36px; font-weight: 600; }
+.tabs button:hover:not(.on), .card:hover:not(:disabled), li button:hover, .list-head button:hover {
+  border-color: var(--hud-line-strong);
+  background: var(--hud-surface-hover);
+}
+.tabs button.on {
+  border-color: var(--hud-accent);
+  background: var(--hud-accent-soft);
+  color: var(--hud-accent);
+}
 .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 1000px; }
-.card { min-height: 96px; text-align: left; padding: 16px; display: flex; flex-direction: column; gap: 8px; }
-.card:disabled { opacity: 0.4; }
-.card span, .meta, .empty { color: var(--hud-muted, #7f8f84); font-size: 12px; }
+.card { min-height: 96px; text-align: left; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; font-weight: 600; }
+.card:disabled { opacity: 0.48; cursor: not-allowed; }
+.card span, .meta, .empty { color: var(--hud-muted, #7f8f84); font-size: 12px; font-weight: 400; }
 ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
 li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 li span:first-child { flex: 1; }
 h2 { font-size: 16px; margin: 24px 0 8px; }
 .list-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 24px 0 8px; }
 .list-head h2 { margin: 0; }
-.list-head button { border: 1px solid var(--hud-line, rgba(182, 255, 59, 0.22)); background: #101712; color: var(--hud-text, #e8f5e1); padding: 6px 12px; }
+.list-head button {
+  border: 1px solid var(--hud-line, var(--hmi-line, rgba(182, 255, 59, 0.22)));
+  border-radius: var(--hud-radius-sm, 6px);
+  background: var(--hud-surface-2, var(--hmi-surface-2, #101712));
+  color: var(--hud-text, var(--hmi-text, #e8f5e1));
+  padding: 6px 12px;
+  cursor: pointer;
+}
 .sr-only { display: none; }
 
 /* 车载屏座舱主题适配 */

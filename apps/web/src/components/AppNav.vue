@@ -173,7 +173,49 @@
         :data-testid="`nav-item-${item.id}`"
         @click="onNavClick($event, item.path)"
       >
-        <span>{{ compact ? item.short : item.label }}</span>
+        <span class="bottom-icon" aria-hidden="true">
+          <svg v-if="item.id === 'dashboard'" viewBox="0 0 20 20" fill="none">
+            <rect x="2.75" y="2.75" width="6.25" height="6.25" rx="1.4" stroke="currentColor" stroke-width="1.6" />
+            <rect x="11" y="2.75" width="6.25" height="4.25" rx="1.4" stroke="currentColor" stroke-width="1.6" />
+            <rect x="11" y="9" width="6.25" height="8.25" rx="1.4" stroke="currentColor" stroke-width="1.6" />
+            <rect x="2.75" y="11" width="6.25" height="6.25" rx="1.4" stroke="currentColor" stroke-width="1.6" />
+          </svg>
+          <svg v-else-if="item.id === 'flow'" viewBox="0 0 20 20" fill="none">
+            <rect x="2.5" y="3" width="5.5" height="4.5" rx="1.2" stroke="currentColor" stroke-width="1.6" />
+            <rect x="12" y="12.5" width="5.5" height="4.5" rx="1.2" stroke="currentColor" stroke-width="1.6" />
+            <rect x="12" y="3" width="5.5" height="4.5" rx="1.2" stroke="currentColor" stroke-width="1.6" />
+            <path d="M8 5.25H12M5.25 7.5V12.25C5.25 13.63 6.37 14.75 7.75 14.75H12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+          <svg v-else-if="item.id === 'history'" viewBox="0 0 20 20" fill="none">
+            <path d="M4 5.5H16M4 10H16M4 14.5H11.5" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" />
+            <circle cx="15" cy="14.5" r="2.2" stroke="currentColor" stroke-width="1.5" />
+          </svg>
+          <svg v-else-if="item.id === 'mapping'" viewBox="0 0 20 20" fill="none">
+            <path d="M2.75 5.2L7.5 3.3L12.5 5.3L17.25 3.4V14.8L12.5 16.7L7.5 14.7L2.75 16.6V5.2Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round" />
+            <path d="M7.5 3.5V14.7M12.5 5.3V16.5" stroke="currentColor" stroke-width="1.4" />
+          </svg>
+          <svg v-else-if="item.id === 'control'" viewBox="0 0 20 20" fill="none">
+            <rect x="2.5" y="5.25" width="15" height="9.5" rx="3.2" stroke="currentColor" stroke-width="1.6" />
+            <path d="M6.75 8.2V11.8M4.95 10H8.55" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            <circle cx="13.5" cy="9.1" r="1" fill="currentColor" />
+            <circle cx="15.1" cy="10.9" r="1" fill="currentColor" />
+          </svg>
+          <svg v-else-if="item.id === 'params'" viewBox="0 0 20 20" fill="none">
+            <path d="M3 5.5H17M3 10H17M3 14.5H17" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" />
+            <circle cx="7" cy="5.5" r="2" fill="var(--hud-nav-bg)" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="13.2" cy="10" r="2" fill="var(--hud-nav-bg)" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="8.5" cy="14.5" r="2" fill="var(--hud-nav-bg)" stroke="currentColor" stroke-width="1.6" />
+          </svg>
+          <svg v-else-if="item.id === 'calibration'" viewBox="0 0 20 20" fill="none">
+            <circle cx="10" cy="10" r="5.5" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="10" cy="10" r="1.7" fill="currentColor" />
+            <path d="M10 2.2V4.5M10 15.5V17.8M2.2 10H4.5M15.5 10H17.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+          <svg v-else viewBox="0 0 20 20" fill="none">
+            <path d="M2.5 10.5H5.8L7.6 5.2L10.6 14.8L12.6 9.5L14.2 10.5H17.5" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </span>
+        <span class="bottom-label">{{ compact ? item.short : item.label }}</span>
       </a>
     </template>
   </nav>
@@ -722,16 +764,39 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   gap: 4px;
 }
 .app-nav.bottom .bottom-item {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
   color: var(--hud-muted);
   text-decoration: none;
-  font-size: 13px;
+  font-size: 12px;
   white-space: nowrap;
   text-align: center;
-  padding: 8px 10px;
+  padding: 6px 8px;
+  min-width: 46px;
   border-radius: var(--hud-radius-sm, 6px);
   border: 1px solid transparent;
   touch-action: manipulation;
-  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 110ms ease;
+}
+.app-nav.bottom .bottom-icon {
+  width: 17px;
+  height: 17px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.app-nav.bottom .bottom-icon svg {
+  width: 17px;
+  height: 17px;
+}
+.app-nav.bottom .bottom-label {
+  line-height: 1.15;
+}
+.app-nav.bottom .bottom-item:active {
+  transform: scale(0.95);
 }
 .app-nav.bottom .bottom-item:hover:not(.on) {
   background: var(--hud-surface-hover);
@@ -749,14 +814,21 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   opacity: 0.78;
 }
 .app-nav.bottom.compact {
-  display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  overflow-x: hidden;
-  padding: 6px 4px max(6px, env(safe-area-inset-bottom, 0px));
+  display: flex;
+  justify-content: flex-start;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  padding: 5px 6px max(5px, env(safe-area-inset-bottom, 0px));
+  gap: 2px;
+}
+.app-nav.bottom.compact::-webkit-scrollbar {
+  display: none;
 }
 .app-nav.bottom.compact .bottom-item {
-  font-size: 12px;
-  padding: 8px 2px;
+  flex: 1 0 46px;
+  font-size: 11px;
+  padding: 5px 2px;
 }
 </style>
 

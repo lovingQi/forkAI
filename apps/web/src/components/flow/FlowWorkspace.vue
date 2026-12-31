@@ -1733,10 +1733,10 @@ defineExpose({
   display: flex;
   align-items: center;
   gap: 6px;
-  background: rgba(8, 12, 9, 0.92);
-  border: 1px solid rgba(182, 255, 59, 0.22);
+  background: var(--hud-panel);
+  border: 1px solid var(--hud-line);
   padding: 8px 12px;
-  border-radius: 0;
+  border-radius: var(--hud-radius, 6px);
   flex-wrap: wrap;
 }
 .name-field {
@@ -1747,23 +1747,24 @@ defineExpose({
 }
 .inline-chk {
   margin-right: 0;
-  color: #cfe3d5;
+  color: var(--hud-text-2);
 }
 .loop-cfg {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 2px 8px;
-  background: rgba(56, 189, 248, 0.1);
-  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: var(--hud-radius-sm, 4px);
+  background: var(--hud-accent-soft);
+  border: 1px solid var(--hud-line-strong);
 }
 .loop-badge {
-  color: #38bdf8;
+  color: var(--hud-info);
   font-size: 12px;
   font-weight: 700;
 }
 .loop-unit {
-  color: #93c5fd;
+  color: var(--hud-text-2);
   font-size: 12px;
 }
 .run-meta {
@@ -1772,11 +1773,12 @@ defineExpose({
   gap: 8px;
   margin-left: auto;
   padding: 2px 8px;
+  border-radius: var(--hud-radius-sm, 4px);
   font-size: 12px;
-  font-family: Consolas, monospace;
-  color: #b6ff3b;
-  background: rgba(182, 255, 59, 0.08);
-  border: 1px solid rgba(182, 255, 59, 0.28);
+  font-family: var(--hud-mono);
+  color: var(--hud-accent);
+  background: var(--hud-accent-soft);
+  border: 1px solid var(--hud-line-strong);
 }
 .tpl-opt {
   display: flex;
@@ -1786,7 +1788,7 @@ defineExpose({
 }
 .tpl-opt span {
   font-size: 11px;
-  color: #8ea396;
+  color: var(--hud-muted);
 }
 .body {
   flex: 1;
@@ -1796,9 +1798,9 @@ defineExpose({
 }
 .palette {
   width: 132px;
-  background: rgba(8, 12, 9, 0.9);
-  border: 1px solid rgba(182, 255, 59, 0.22);
-  border-radius: 0;
+  background: var(--hud-panel);
+  border: 1px solid var(--hud-line);
+  border-radius: var(--hud-radius, 6px);
   padding: 8px;
   display: flex;
   flex-direction: column;
@@ -1807,9 +1809,9 @@ defineExpose({
   flex-shrink: 0;
 }
 .palette-title {
-  font-family: Consolas, monospace;
+  font-family: var(--hud-mono);
   font-size: 11px;
-  color: #b6ff3b;
+  color: var(--hud-accent);
   letter-spacing: 0.06em;
   margin-bottom: 2px;
 }
@@ -1823,42 +1825,89 @@ defineExpose({
 .palette-tip {
   margin-top: auto;
   padding-top: 8px;
-  border-top: 1px solid rgba(182, 255, 59, 0.14);
+  border-top: 1px solid var(--hud-line);
   font-size: 11px;
   line-height: 1.45;
-  color: #7f8f84;
+  color: var(--hud-muted);
 }
 .canvas {
   flex: 1;
   min-width: 0;
-  background: #050806;
-  border: 1px solid rgba(182, 255, 59, 0.22);
-  border-radius: 0;
+  background: var(--hud-map-bg, #090e1a);
+  border: 1px solid var(--hud-line);
+  border-radius: var(--hud-radius, 6px);
   overflow: hidden;
 }
 .vue-flow {
   height: 100%;
-  background: #050806;
+  background: var(--hud-map-bg, #090e1a);
 }
 .vue-flow :deep(.vue-flow__pane) {
-  background: #050806;
+  background: var(--hud-map-bg, #090e1a);
 }
 .vue-flow :deep(.vue-flow__controls) {
-  border: 1px solid rgba(182, 255, 59, 0.28);
+  border: 1px solid var(--hud-line-strong);
   box-shadow: none;
 }
 .vue-flow :deep(.vue-flow__controls-button) {
-  background: #101712;
-  border-bottom: 1px solid rgba(182, 255, 59, 0.18);
-  fill: #e8f5e1;
+  background: var(--hud-surface-2);
+  border-bottom: 1px solid var(--hud-line);
+  fill: var(--hud-text);
 }
 .side {
   width: 280px;
-  background: rgba(8, 12, 9, 0.9);
-  border: 1px solid rgba(182, 255, 59, 0.22);
-  border-radius: 0;
+  background: var(--hud-panel);
+  border: 1px solid var(--hud-line);
+  border-radius: var(--hud-radius, 6px);
   overflow-y: auto;
   flex-shrink: 0;
+}
+@media (max-width: 900px) {
+  .flow-editor:not(.is-hmi) {
+    overflow-y: auto;
+    height: 100%;
+  }
+  .flow-editor:not(.is-hmi) .topbar {
+    padding: 8px;
+    gap: 6px;
+  }
+  .flow-editor:not(.is-hmi) .name-field,
+  .flow-editor:not(.is-hmi) .load-select {
+    flex: 1 1 136px;
+    width: auto;
+    min-width: 120px;
+  }
+  .flow-editor:not(.is-hmi) .body {
+    flex-direction: column;
+    flex: none;
+    overflow: visible;
+  }
+  .flow-editor:not(.is-hmi) .palette {
+    width: auto;
+    flex-direction: row;
+    align-items: center;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    padding: 6px 8px;
+  }
+  .flow-editor:not(.is-hmi) .palette-title,
+  .flow-editor:not(.is-hmi) .palette-tip {
+    display: none;
+  }
+  .flow-editor:not(.is-hmi) .palette-btn {
+    flex: none;
+  }
+  .flow-editor:not(.is-hmi) .canvas {
+    flex: none;
+    height: 320px;
+    min-height: 280px;
+  }
+  .flow-editor:not(.is-hmi) .side {
+    width: auto;
+    min-height: 200px;
+    overflow-y: visible;
+  }
 }
 
 /* ======== 车载屏 HMI 主题与触控适配 ======== */

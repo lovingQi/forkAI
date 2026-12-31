@@ -217,6 +217,15 @@ onBeforeUnmount(() => {
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 6px;
 }
+@media (max-width: 767px) {
+  .cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .card:last-child {
+    grid-column: 1 / -1;
+  }
+}
 .card {
   border: 1px solid var(--hud-line);
   border-radius: var(--hud-radius-sm, 4px);
