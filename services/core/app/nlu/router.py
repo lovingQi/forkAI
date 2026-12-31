@@ -26,6 +26,11 @@ LLM_FAIL = "LLM_FAIL"
 _CONNECTOR_RE = re.compile(r"然后|接着|随后|之后|并且|而且|顺便|先|再|又|就|，|,")
 _FILLER_RE = re.compile(r"啊+|吧+|呀+|哦+|呃+|嗯+|哎+|一下")
 _NEGATION_RE = re.compile(r"不要|不是|(?<![识分特区级])别|不|改成|还是")
+# 「A不A」正反问（如 想不想/贵不贵/能不能/是不是）用于从否定动作守卫中剔除，避免误吞正常闲聊
+_POLAR_QUESTION_RE = re.compile(
+    r"([\u4e00-\u9fff])不\1|是不是|能不能|要不要|会不会|行不行|好不好|对不对|可不可以|愿不愿意"
+)
+_EXPLICIT_CMD_NEG_RE = re.compile(r"不要|别|不用|不必|算了|取消|不准|不得|不许|不")
 # 「不要控制权/不需要控制权/不用控制权」属于正向释放控制权表达，不被否定门限拦截
 _SITE_LOCK_NEG_IDIOM_RE = re.compile(r"^(?:请|帮我|给我)?(?:不要|不需要|不用)(?:现场)?控制权$")
 # 分句标点（须夹在有效字符之间，避免 ASR 句尾孤立逗号误伤单句）或明确多步连接词：命中即交 LLM 拆解
@@ -119,6 +124,20 @@ def rules_enabled(cfg: dict | None) -> bool:
 def chitchat_enabled(cfg: dict | None) -> bool:
     nlu = (cfg or {}).get("nlu") or {}
     return bool(nlu.get("chitchat_enabled", True))
+
+
+def _is_negated_action_command(text: str, rule_first: dict | None) -> bool:
+    """判定句子是否为明确否定的控制/动作指令（如「不要前进」「算了别去p1」），避免误吞正反问闲聊。"""
+    if not isinstance(rule_first, dict):
+        return False
+    iname = str(rule_first.get("name") or "")
+    if not iname or iname == "UNKNOWN" or iname.startswith("QUERY_"):
+        return False
+    normed = norm(text)
+    s, _e = rule_first.get("span", (0, 0))
+    prefix = normed[: max(0, int(s))]
+    cleaned_prefix = _POLAR_QUESTION_RE.sub("", prefix)
+    return bool(_EXPLICIT_CMD_NEG_RE.search(cleaned_prefix))
 
 
 def _greedy_slot_polluted(first: dict) -> bool:
@@ -288,7 +307,8 @@ async def parse_intent(
     cfg = cfg if cfg is not None else (getattr(llm, "_cfg", None) if llm is not None else {})
     t_rule = time.perf_counter()
     via, intents = rule_route(text, cfg)
-    rule_candidate = intents[0]["name"] if intents else None
+    rule_first = intents[0] if intents else None
+    rule_candidate = rule_first["name"] if rule_first else None
     rule_fallback_reason: str | None = None
     rule_fallback_intents: list | None = None
     if via == "rule":
@@ -427,8 +447,8 @@ async def parse_intent(
             )
             _log("rule", text, [i["name"] for i in rule_fallback_intents])
             return rule_fallback_intents
-        # 仅在纯空意图（无丢弃的非法/缺槽指令）、未命中被否定的叉车动作且开关启用时采纳只读闲聊回复
-        negated_command = has_negation(text) and rule_candidate not in (None, "UNKNOWN")
+        # 仅在纯空意图（无丢弃的非法/缺槽指令）、非明确否定的动作指令且开关启用时采纳只读闲聊回复
+        negated_command = _is_negated_action_command(text, rule_first)
         chitchat_reply = (
             sanitize_chitchat_reply(info.get("reply"))
             if (chitchat_enabled(cfg) and not dropped and not negated_command)

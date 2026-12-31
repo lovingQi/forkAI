@@ -371,8 +371,20 @@ def main() -> int:
         r_chat_neg_q = client.post(
             "/api/voice/text", headers=headers, json={"text": "你是不是傻？", "channel": "cabin"}
         ).json()
+        r_chat_polar_goto = client.post(
+            "/api/voice/text", headers=headers, json={"text": "你想不想去旅游", "channel": "cabin"}
+        ).json()
+        r_chat_polar_chg = client.post(
+            "/api/voice/text", headers=headers, json={"text": "你充电费贵不贵", "channel": "cabin"}
+        ).json()
+        r_chat_neg_query = client.post(
+            "/api/voice/text", headers=headers, json={"text": "别查了随便告诉我个电量吧", "channel": "cabin"}
+        ).json()
         r_chat_neg_cmd = client.post(
             "/api/voice/text", headers=headers, json={"text": "不要前进", "channel": "cabin"}
+        ).json()
+        r_chat_neg_goto = client.post(
+            "/api/voice/text", headers=headers, json={"text": "算了别去p1了", "channel": "cabin"}
         ).json()
         cfg["nlu"]["chitchat_enabled"] = False
         r_chat_off = client.post(
@@ -439,8 +451,13 @@ def main() -> int:
             and r_chat_cabin.get("target") == "vehicle"
             and "不傻" in (r_chat_cabin.get("utterance") or "")
             and r_chat_neg_q.get("chitchat") is True
+            and r_chat_polar_goto.get("chitchat") is True
+            and r_chat_polar_chg.get("chitchat") is True
+            and r_chat_neg_query.get("chitchat") is True
             and r_chat_neg_cmd.get("utterance") == ""
             and not r_chat_neg_cmd.get("chitchat")
+            and r_chat_neg_goto.get("utterance") == ""
+            and not r_chat_neg_goto.get("chitchat")
             and r_chat_off.get("utterance") == ""
             and r_mid_chat.get("chitchat") is True
             and r_mid_chat.get("awaiting") is True
